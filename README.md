@@ -2,11 +2,9 @@
 
 **Stop overlays and background bloat from hooking into your games.**
 
-ZeroHook is a free Windows utility (PowerShell + WPF) that finds and blocks third-party overlay DLLs, Vulkan implicit layers, Xbox Game Bar capture, and vendor background bloat. It also shows you, live, which hook DLLs are actually loaded inside a running game.
+ZeroHook is a free Windows utility (PowerShell + WPF) that finds and blocks third-party overlay DLLs, Vulkan implicit layers, Xbox Game Bar capture, and vendor background bloat. It also shows you, live, which hook DLLs are actually loaded inside a running game or program, and explains your PC's crashes and driver errors in plain words.
 
 No tray icon, no background service. Everything is reversible with one click.
-
-![ZeroHook Main Interface](assets/preview.png)
 
 ---
 
@@ -20,11 +18,20 @@ $p = "$env:TEMP\ZeroHook.ps1"; irm "https://raw.githubusercontent.com/GS-ZeroHoo
 
 Prefer a portable app? Download **`ZeroHook.exe`** from the [Releases](../../releases) page.
 
-Then:
+---
 
-1. *(Optional)* Open **Exclusions List...** and tick anything you want to keep, such as RGB or controller software.
-2. Click **Block Overlay Hooks Only** (overlays, Vulkan layers, Game Bar) or **Block Everything** (also services, startup apps and tasks).
-3. Turn **Auto-Run: ON** so your blocks are re-applied automatically after every logon.
+![ZeroHook Main Interface](assets/preview.png)
+
+![ZeroHook Live DLL Hooks](assets/preview2.png)
+
+---
+
+## First Run
+
+1. *(Optional)* Open **Exclusions List...** and tick anything you want to keep. Quick selects cover RGB & peripherals, controllers, the Steam and Discord overlays, recording & streaming, FPS counters and more.
+2. Look through the options under the buttons (Steam Fossilize, AI assistant services, telemetry, Windows extras, background updaters). The **Guide** explains each one.
+3. Click **Block Overlay Hooks Only** (overlays, Vulkan layers, Game Bar) or **Block Everything** (also services, startup apps and tasks).
+4. Turn **Auto-Run: ON** so your blocks are re-applied automatically after every logon.
 
 ---
 
@@ -38,6 +45,9 @@ GPU software does the same. With the **NVIDIA App** or **GeForce Experience** in
 ZeroHook blocks those files at the Windows permission level, so they **can't be loaded** at all.
 
 > Blocking NVIDIA's or AMD's capture DLL also turns off their in-game overlay, Instant Replay and in-game recording. Your driver, game settings and performance features (DLSS, Reflex, G-Sync / FreeSync) are not affected.
+
+### Steam Fossilize can cost you every frame
+Steam's Fossilize Vulkan layer records the shaders a game builds. Normally that is cheap, but in some launches Steam turns on an extra recording mode that runs on every frame and hurts 1% lows. ZeroHook blocks it by default, and the Live DLL Hooks tab shows whether Steam turned that mode on for a running game.
 
 ### Set it once, forget it
 - **Nothing left running:** ZeroHook doesn't sit in the tray using CPU or RAM while you play.
@@ -53,30 +63,53 @@ ZeroHook blocks those files at the Windows permission level, so they **can't be 
 | **Overlay & hook DLLs**: Steam, Discord, Epic (EOS), EA, Ubisoft, GOG, Overwolf, OBS/Streamlabs, RTSS, NVIDIA and AMD capture, and more | Adds a *Deny Read & Execute* permission. No file is deleted or edited. | Permission removed |
 | **Vulkan implicit layers** (machine-wide and per-user) | Layer marked as disabled in the registry | Enabled |
 | **Xbox Game Bar / Game DVR** background capture | Capture settings turned off. **Windows Game Mode is never touched.** | Enabled |
-| **Vendor services**: MSI, ASUS, Corsair, Razer, Logitech, SteelSeries, NZXT, Gigabyte, SignalRGB, OneDrive, Dropbox, Adobe... | Set to *Manual* and stopped | Automatic and started |
-| **Startup entries & shortcuts** | Disabled the same way Task Manager does; shortcuts moved to a backup folder | Enabled / moved back |
-| **Vendor scheduled tasks** (never Microsoft tasks) | Disabled | Enabled |
+| **Vendor services**: MSI, ASUS, Corsair, Razer, Logitech, SteelSeries, NZXT, Gigabyte, SignalRGB, HP, Samsung, OneDrive, Dropbox, Adobe... | Set to *Manual* and stopped | Automatic and started |
+| **Startup entries & shortcuts** (RGB and peripheral apps, Overwolf, Adobe, OneDrive, Edge...) | Disabled the same way Task Manager does; shortcuts moved to a backup folder | Enabled / moved back |
+| **Vendor scheduled tasks** | Disabled | Enabled |
 
-- **Exclusions List:** items you tick are never blocked. Includes quick presets for **RGB control** and **controllers / DualSense**.
+### Options
+Each option applies straight away when you tick or untick it, and Block Everything and Auto-Run follow your choices. Unticking puts back only what ZeroHook changed.
+
+| Option | Default | What it does |
+|---|---|---|
+| **Block Steam Fossilize** | On | Blocks Steam's shader-recording Vulkan layer. Steam still downloads its shader pre-caches. |
+| **Block AI assistant services** | On | Sets the Claude and ChatGPT desktop apps' background services to Manual and stops Gemini starting with Windows. Chat keeps working. |
+| **Block telemetry** | On | Turns off tasks that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry, HP Insights Analytics, Autodesk's crash reporter, AppsFlyer tracking IDs. |
+| **Block Windows extras** | Off | Turns off Windows telemetry (DiagTrack and its tasks), tips and suggestions, Widgets / news feed and Phone Link in the background. |
+| **Block background updaters** | Off | Turns off Edge, Google, Brave, Opera, Firefox, Ubisoft, NVIDIA App, AMD, Zoom, Overwolf, Foxit, K-Lite and other background updaters. |
+| **RGB protector** *(experimental)* | Off | Your RGB apps stay blocked, but Auto-Run starts the ones you choose at sign-in, lets them set your lighting, then closes them again. Works with SignalRGB, Corsair iCUE, ASUS Armoury Crate / Aura and OpenRGB, with a **Test now** button. |
+
+- **Exclusions List:** items you tick are never blocked. Quick selects for RGB & peripherals, controllers, Steam and Discord overlays, recording & streaming, FPS counters, cloud storage, AI assistants and background updaters, each showing how many items it covers.
+- **Restore Selected / Restore Everything:** undo single items or everything at once, with the same quick selects.
 - **Overlay DLL Status:** shows, per app, which overlay DLLs were found, blocked or excluded.
-- **Restore Selected / Restore Everything:** undo single items or everything at once.
-- **Game library detection:** finds Steam libraries on any drive, plus Epic, GOG, EA, Ubisoft, Battle.net, Rockstar and Xbox games.
+- **Background Launchers:** lists overlay, RGB and cloud programs that are running right now (Steam, Discord, NVIDIA Overlay, NZXT CAM, SteelSeries GG ...), with a tip on how to stop each one. ZeroHook never closes programs itself.
+- **Game library detection:** finds Steam libraries on any drive, plus Epic, GOG, EA, Ubisoft, Battle.net, Rockstar and Xbox games. The list is remembered between launches, so ZeroHook opens about twice as fast.
 
 ### Live DLL Hooks
-Reads the actual list of DLLs loaded inside a running game, so you can confirm a block really worked.
+Reads the actual list of DLLs loaded inside a running game or program, so you can confirm a block really worked.
 
-- **Pick a game, lock onto the foreground window, or tick *Auto-attach to games*** to start watching automatically when a game opens.
-- **32-bit and 64-bit games** are both fully supported.
-- **Disk state for every hook:** `NOT BLOCKED` (with a one-click **[Block]** link), `BLOCKED ON DISK` (it was loaded before the block, so restart the game) or `EXCLUDED`.
-- **Real-Time Watch** catches hooks that load mid-game, even ones that load and unload quickly, and shows when each one loaded after game start.
-- **Other Third-Party DLLs:** flags DLLs from outside the game and Windows folders that aren't signed by Microsoft or the game's publisher, such as antivirus, recorders and renamed mod proxies.
-- **Mods recognised:** ReShade, OptiScaler, DXVK, DLSS / Streamline, FSR, XeSS, ASI Loader, Luma and more. These are shown for information only and never blocked.
+- **A plain verdict first:** "Nothing to worry about", or which overlays are loaded and not blocked, with **[Block all]** to block them in one click.
+- **Pick a process, lock onto the foreground window, or tick *Auto-attach to games*** to start watching automatically when a game opens. **32-bit and 64-bit** are both supported.
+- **Disk state for every hook:** `NOT BLOCKED` (with **[Block]** and **[Exclude]** links), `BLOCKED ON DISK` (loaded before the block, so restart the game) or `EXCLUDED`.
+- **Colour-coded groups:** red for overlays and capture, yellow for mods and third-party DLLs, grey for the game's own components (DLSS, FSR, XeSS, DirectX 12 runtime) and NVIDIA's DLSS updates from your driver, which start collapsed.
+- **Real-Time Watch** catches hooks that load mid-game, even ones that load and unload quickly, and keeps a timestamped **While watching** timeline.
+- **Mods recognised:** ReShade, ReLimiter, OptiScaler, DXVK, ASI Loader (with its plugin count), Luma and more. These are shown for information only and never blocked.
+- **Other Third-Party DLLs:** flags DLLs from outside the program's own folder and Windows that aren't signed by Microsoft or the program's publisher, such as antivirus or recording tools.
 - **Anti-cheat aware:** games protected by Easy Anti-Cheat, BattlEye, Vanguard and similar usually hide their DLL list. ZeroHook detects this and tells you, instead of showing an error.
 
-### Built-in troubleshooting
-- **Save Report:** saves a bug report as a `.txt` file you can attach in Discord or GitHub. User and computer names are masked automatically.
-- **Debug Mode:** detailed logging for 24 hours, including the next Auto-Run, then switches itself off. No restart needed.
-- **Guide:** an in-app explanation of every button and everything ZeroHook can block.
+### Windows Errors
+Crashes, freezes, graphics driver resets, blue screens, bad shutdowns and hardware errors recorded by Windows, explained in plain words.
+
+- Repeats of the same problem are grouped, with how many times it happened.
+- Click a type (crashes, freezes ...) to show only that type.
+- **Hide this app** for programs you don't care about; **NEW** marks problems since you last looked.
+- Read-only: ZeroHook never clears or changes Windows' logs.
+
+### Help, updates & troubleshooting
+- **Guide:** an in-app explanation of every option, tool and everything ZeroHook can block, plus common questions.
+- **Updates:** checks this repository's Releases when it opens (can be turned off) and installs a new version after you agree, or automatically if you tick **Install updates automatically**. **Patch notes** show what changed.
+- **Share System Scan:** saves an anonymized list of your services, background programs, tasks and startup entries, so you can send it to GS and help add new bloat and hooks.
+- **Diagnostics menu:** **Save Report** and **Copy Log for Dev** (user and computer names masked), **Open Logs**, and **Debug Mode** (detailed logging for 24 hours, including the next Auto-Run).
 
 ---
 
@@ -90,7 +123,7 @@ Every change is reversible:
 
 > **Note:** Restore switches items **on**. Services go back to *Automatic*, and startup entries and tasks are enabled, even if some of them were already off before you used ZeroHook.
 
-To undo just a few items, use **Restore Selected...** instead. If Auto-Run is on, also add those items to the Exclusions List, or they'll be blocked again at the next logon.
+To undo just a few items, use **Restore Selected...** instead. If Auto-Run is on, also add those items to the Exclusions List, or they'll be blocked again at the next logon. Unticking an option puts back what that option changed.
 
 ---
 
@@ -122,18 +155,20 @@ To undo just a few items, use **Restore Selected...** instead. If Auto-Run is on
 | Path | Contents |
 |---|---|
 | `%LOCALAPPDATA%\ZeroHook\exclusions.json` | Your Exclusions List |
+| `%LOCALAPPDATA%\ZeroHook\settings.json` | Your options and settings |
+| `%LOCALAPPDATA%\ZeroHook\store-games.json` | Remembered game library, for a faster launch |
 | `%LOCALAPPDATA%\ZeroHook\Logs\zerohook-current.log` | App log |
 | `%LOCALAPPDATA%\ZeroHook\Logs\zerohook-autoblock.log` | Auto-Run log |
 | `%LOCALAPPDATA%\ZeroHook\Logs\zerohook-report-*.txt` | Saved bug reports |
-| `%ProgramData%\ZeroHook\` | Copy of the script used by the Auto-Run task |
+| `%ProgramData%\ZeroHook\` | Copies used by the Auto-Run task |
 | `%ProgramData%\ZeroHook_StartupBackup\` | Startup shortcuts moved out by ZeroHook |
 
 ---
 
 ## Reporting a Bug
 
-1. *(Optional)* Click **Debug Mode**, then reproduce the problem.
-2. Click **Save Report**. Explorer opens on the report file.
+1. *(Optional)* Open **Diagnostics > Debug Mode**, then reproduce the problem.
+2. Click **Diagnostics > Save Report**. Explorer opens on the report file.
 3. Attach the file to a [GitHub issue](../../issues) or send it on Discord.
 
 User and computer names are masked in reports. Please check the file yourself before sharing it publicly.
@@ -143,7 +178,8 @@ User and computer names are masked in reports. Please check the file yourself be
 ## Important Notes
 
 - **Anti-cheat & launchers:** changing permissions on launcher or overlay DLLs can, in rare cases, trigger launcher integrity checks, anti-cheat warnings or crashes in some online games. If a game misbehaves, restore that app's DLLs with **Restore Selected...** and add them to the Exclusions List.
-- **Service side effects:** stopping vendor services can pause RGB sync, fan/pump curves, peripheral macros or cloud sync (OneDrive, Dropbox) until they're restored. Use the **RGB control** or **Controller / gamepad** presets in the Exclusions List to keep them running.
+- **Service side effects:** stopping vendor services can pause RGB sync, fan/pump curves, peripheral macros or cloud sync (OneDrive, Dropbox) until they're restored. Use the **RGB & peripherals** or **Controller / gamepad** quick selects in the Exclusions List to keep them running, or try **RGB protector**.
+- **Antivirus warnings:** some antivirus programs flag new or unsigned tools that change services and file permissions. Download ZeroHook only from this repository's Releases, where the full source is public.
 - **Fully auditable:** everything runs from the single `ZeroHook.ps1` script in this repository. Read it before you run it.
 
 ---
@@ -163,4 +199,4 @@ Every signed release is approved by hand before it is signed.
 
 ### Privacy
 
-ZeroHook does not collect or send personal data. When you open it, it asks GitHub (`api.github.com`) whether a newer release of this repository exists; nothing about you or your PC is sent. You can turn this off by unticking **Check for updates on start** (bottom right); ZeroHook then contacts GitHub only when you click **Check for updates**. Updates are downloaded only from this repository's Releases, and only after you agree (or after you tick **Install updates automatically**). Bug reports and system scans are saved on your PC and are only shared if you send them yourself.
+ZeroHook does not collect or send personal data. When you open it, it asks GitHub (`api.github.com`) whether a newer release of this repository exists; nothing about you or your PC is sent. You can turn this off by unticking **Check for updates on start** (bottom right); ZeroHook then contacts GitHub only when you click **Check for updates**. Updates are downloaded only from this repository's Releases, and only after you agree (or after you tick **Install updates automatically**). Windows Errors only reads Windows' own logs on your PC. Bug reports and system scans are saved on your PC and are only shared if you send them yourself.

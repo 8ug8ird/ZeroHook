@@ -35,9 +35,15 @@ $version = $Matches[1]
 $preRelease = if ($content -match '\$AppPreRelease\s*=\s*"([^"]*)"') { $Matches[1] } else { "" }
 $displayVersion = if ($preRelease) { "$version $preRelease" } else { $version }
 
-if (Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($OutputFile)) -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -ieq $OutputFile }) {
-    throw "$OutputFile is running. Close ZeroHook first."
+# ZeroHook runs as administrator, so from a normal window its path can't be read; check that the
+# exe can actually be replaced instead (a running copy, or an antivirus scan, keeps it locked)
+if (Test-Path -LiteralPath $OutputFile) {
+    try {
+        $fs = [System.IO.File]::Open($OutputFile, 'Open', 'ReadWrite', 'None')
+        $fs.Close()
+    } catch {
+        throw "$OutputFile is in use. Close ZeroHook (and any window started from it) and run the build again."
+    }
 }
 if (Test-Path -LiteralPath $OutputFile) {
     Copy-Item -LiteralPath $OutputFile -Destination "$OutputFile.bak" -Force
