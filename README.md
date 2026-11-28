@@ -13,7 +13,7 @@ No tray icon, no background service. Everything is reversible with one click.
 Open **PowerShell as Administrator** and run:
 
 ```powershell
-$p = "$env:TEMP\ZeroHook.ps1"; irm "https://raw.githubusercontent.com/GS-ZeroHook/ZeroHook/main/ZeroHook.ps1" -OutFile $p; powershell -NoProfile -ExecutionPolicy Bypass -File $p
+$p = "$env:TEMP\ZeroHook.ps1"; irm "https://github.com/GS-ZeroHook/ZeroHook/releases/latest/download/ZeroHook.ps1" -OutFile $p; powershell -NoProfile -ExecutionPolicy Bypass -File $p
 ```
 
 Prefer a portable app? Download **`ZeroHook.exe`** from the [Releases](../../releases) page.
