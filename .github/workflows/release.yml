@@ -90,6 +90,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
           draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           name: ZeroHook ${{ github.ref_name }}
