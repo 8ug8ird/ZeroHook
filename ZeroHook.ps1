@@ -865,10 +865,22 @@ $RgbProtectorProfiles = [ordered]@{
     "OPENRGB"   = @{ Name = "OpenRGB"; Match = "openrgb"; Processes = @("OpenRGB");
                      Exes = @("$env:ProgramFiles\OpenRGB\OpenRGB.exe", "${env:ProgramFiles(x86)}\OpenRGB\OpenRGB.exe", "$env:LOCALAPPDATA\Programs\OpenRGB\OpenRGB.exe");
                      Args = "--startminimized"; Wait = 20; NoLaunch = $false }
+    # MSI's LEDKeeper2 is started at sign-in by MSI's own task and stays running. Off by default (DefaultOff):
+    # while it is ticked, that task is turned off (see Sync-RgbMsiTask). AdoptRunning: if it is already
+    # running (the first sign-in after ticking it), it is closed instead of being skipped.
+    "MSI"       = @{ Name = "MSI Mystic Light"; Match = "ledkeeper2"; Processes = @("LEDKeeper2");
+                     Exes = @("${env:ProgramFiles(x86)}\MSI\MSI Center\Mystic Light\LEDKeeper2.exe", "$env:ProgramFiles\MSI\MSI Center\Mystic Light\LEDKeeper2.exe");
+                     Args = ""; Wait = 30; NoLaunch = $false; DefaultOff = $true; AdoptRunning = $true }
 }
-# MSI is left out on purpose: LEDKeeper2_Host is never blocked (see Get-UtilityServices and the startup
-# scans), and it re-applies the saved Mystic Light lighting at startup without MSI Center.
-$RgbMsiNote = "MSI is not listed on purpose: ZeroHook never blocks MSI's LEDKeeper2_Host, which re-applies your saved Mystic Light lighting (motherboard, and RAM or fans synced through Mystic Light) at startup. Changing the lighting still needs MSI Center."
+# MSI: Block Everything never touches LEDKeeper2_Host (see $NeverBlockRegex). Only RGB protector does, when
+# MSI Mystic Light is ticked.
+# Never blocked, whatever the patterns below match:
+#   LEDKeeper2_Host  re-applies the saved MSI Mystic Light lighting at startup
+#   MSI OLED Care    MSI Center's burn-in protection for OLED screens (a logon task, or a service on some
+#                    installs): it shifts and dims static parts of the screen, and blocking it could let
+#                    an OLED panel burn in without the user noticing
+$NeverBlockRegex = '(?i)LEDKeeper2_Host|MSI_OLED|\\OLED Care\\'
+$RgbMsiNote = "MSI Mystic Light is off by default: MSI's LEDKeeper2 applies your saved lighting at sign-in and then stays running in the background. Tick it to have it started and closed again like the others. While it is ticked, MSI's LEDKeeper2 sign-in task is turned off; untick it (or turn RGB protector or Auto-Run off) and the task is turned back on."
 $RgbProtectorMinWait = 10
 $RgbProtectorMaxWait = 180
 $RgbTestResultFile = Join-Path $env:TEMP "ZeroHook-RgbTest.json"
@@ -907,9 +919,15 @@ $OptionalBlockCategories = [ordered]@{
         # AF_counter_* / AF_uuid_* are AppsFlyer tracking IDs some apps write into the Run key (they are not programs)
         Run      = @("AF_counter_*", "AF_uuid_*")
         # "*Default Browser Agent*" also covers Firefox-based browsers such as Zen and LibreWolf
+        # Windows' own Customer Experience Improvement Program and Feedback tasks only collect usage data, and the
+        # SoftLanding tasks only schedule tips, suggestions and promotions, so they are here (on by default) and
+        # not under Windows extras: nothing stops working without them
         Tasks    = @("\Mozilla\*Default Browser Agent*", "\GoogleUserPEH\*",
                      "\Microsoft\Office\OfficeTelemetryAgent*", "\NvTmRep*", "\HP\Consent Manager Launcher*",
-                     "\StartAUEP")
+                     "\StartAUEP",
+                     "\Microsoft\Windows\Customer Experience Improvement Program\*",
+                     "\Microsoft\Windows\Feedback\Siuf\*",
+                     "\SoftLanding\*")
     }
     UPDATERS = @{
         Label    = "Block background updaters"
@@ -941,15 +959,13 @@ $OptionalBlockCategories = [ordered]@{
         # Windows telemetry service; set to Disabled (not Manual), because other parts of Windows start it on demand
         Services = @("DiagTrack")
         Run      = @()
-        # Windows telemetry tasks, plus the SoftLanding tasks that schedule tips, suggestions and promotions.
-        # Widgets / news feed and Phone Link are Windows policy settings ($WindowsPolicyItems).
+        # Windows telemetry tasks that other parts of Windows use (the Compatibility Appraiser is part of
+        # checking a PC for big Windows updates), so they stay opt-in. Widgets / news feed and Phone Link are
+        # Windows policy settings ($WindowsPolicyItems).
         Tasks    = @("\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser*",
                      "\Microsoft\Windows\Application Experience\ProgramDataUpdater",
-                     "\Microsoft\Windows\Customer Experience Improvement Program\*",
-                     "\Microsoft\Windows\Feedback\Siuf\*",
                      "\Microsoft\Windows\Autochk\Proxy",
-                     "\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector",
-                     "\SoftLanding\*")
+                     "\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector")
     }
 }
 
@@ -1063,7 +1079,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.1.2"
+$AppVersion             = "1.1.3"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -1085,6 +1101,25 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.1.3"
+        Date     = "November 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "Security: the RGB protector starts RGB apps without admin rights, the way Windows starts them at sign-in. Before, they inherited Auto-Run's admin rights, and SignalRGB's folder and the apps' startup entries can be changed by any program, so malware could have used them to get admin. A program installed in Program Files with its usual name (needed by OpenRGB for RAM and motherboard lighting) still starts as admin.",
+                "A small Reapply button on the Vulkan Layers card turns the layers off again right away. Steam turns its Vulkan layers back on every time it starts; Auto-Run already does this a minute after every sign-in.",
+                "Windows Errors shows mod logs for game crashes and freezes: when the game's folder has ReLimiter, UE4SS or ReShade logs, the card shows the warnings and errors from the session that crashed, the UE4SS mods and ReShade add-ons that were loaded, and the crash dump UE4SS saved, if any. ReLimiter's log is matched to the crash by process id. Xbox app and Game Pass games are found in XboxGames. The same lines go into Copy and Save Report. The logs are only read, never changed.",
+                "RGB protector: MSI Mystic Light can now be ticked (off by default). MSI's LEDKeeper2 applies your saved lighting at sign-in and then keeps running in the background (about 120 MB). When ticked, its sign-in task is turned off, and Auto-Run starts it, lets it set your lighting, and closes it. Untick it, or turn RGB protector or Auto-Run off, and the task is turned back on."
+            )
+            "Improved" = @(
+                "A progress bar above the activity log shows what ZeroHook is doing during Block Everything, Block Overlay Hooks Only, Restore Everything, Restore Selected, the scan at launch and Full Rescan. The log fills in as each item is done, and the window no longer freezes or shows 'Not responding' while it works.",
+                "While an action runs, the buttons that change things are greyed out, so it cannot be started twice.",
+                "MSI OLED Care (MSI Center's burn-in protection for OLED screens) is never blocked, so a future list change can't turn it off by accident.",
+                "RGB protector: ticking or unticking an app is saved right away (before, it was lost if you closed the window without Save). A yellow note warns when SignalRGB is ticked with Corsair iCUE or OpenRGB, which fight over the same devices. When only the Corsair service is left on the PC, without the iCUE app, it is no longer started next to SignalRGB, which closed it at once with a 'Conflicting Process Closed' message.",
+                "Block telemetry (on by default) now also turns off Windows' own feedback and Customer Experience Improvement Program tasks and the tasks that schedule tips and promotions. They used to be under Windows extras, which is off by default; nothing stops working without them. Windows extras keeps DiagTrack, the Compatibility Appraiser, Widgets and Phone Link."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.1.2"
         Date     = "November 2026"
@@ -3701,7 +3736,41 @@ function Set-RgbProtectorEnabled {
 function Get-RgbProtectorSelectedKeys {
     $s = Read-ZeroHookSettings
     if ($s -and $s.PSObject.Properties['RgbProtectorApps']) { return @($s.RgbProtectorApps | Where-Object { $RgbProtectorProfiles.Contains("$_") }) }
-    return @($RgbProtectorProfiles.Keys)
+    return @($RgbProtectorProfiles.Keys | Where-Object { -not $RgbProtectorProfiles[$_].DefaultOff })
+}
+
+# MSI Mystic Light: LEDKeeper2 normally runs from MSI's sign-in task ("MSI Task Host - LEDKeeper2_Host") and
+# stays in the background. While MSI is ticked, RGB protector is on and Auto-Run exists, that task is turned
+# off and Auto-Run starts LEDKeeper2 itself, then closes it. Otherwise the task is turned back on, but only if
+# ZeroHook turned it off (setting RgbMsiTaskOff), never one the user turned off. Returns a line for the log, or "".
+function Get-LedKeeperTasks {
+    return @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
+        $_.TaskName -match 'LEDKeeper2' -or @($_.Actions | Where-Object { "$($_.Execute)" -match 'LEDKeeper2\.exe' }).Count
+    })
+}
+
+function Sync-RgbMsiTask {
+    $msg = ""
+    try {
+        $want = [bool]((Get-RgbProtectorEnabled) -and (@(Get-RgbProtectorSelectedKeys) -contains "MSI") -and (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue))
+        $s = Read-ZeroHookSettings
+        $ours = [bool]($s -and $s.PSObject.Properties['RgbMsiTaskOff'] -and $s.RgbMsiTaskOff)
+        foreach ($t in @(Get-LedKeeperTasks)) {
+            try {
+                if ($want -and "$($t.State)" -ne "Disabled") {
+                    Disable-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName -ErrorAction Stop | Out-Null
+                    $msg = "MSI's LEDKeeper2 sign-in task is off. Auto-Run starts LEDKeeper2 at sign-in and closes it again."
+                    Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "Turned off task $($t.TaskPath)$($t.TaskName) (MSI Mystic Light ticked in RGB protector)."
+                } elseif (-not $want -and $ours -and "$($t.State)" -eq "Disabled") {
+                    Enable-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName -ErrorAction Stop | Out-Null
+                    $msg = "MSI's LEDKeeper2 sign-in task is on again, so LEDKeeper2 starts with Windows as before."
+                    Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "Turned task $($t.TaskPath)$($t.TaskName) back on (MSI Mystic Light no longer used by RGB protector)."
+                }
+            } catch { [void](Write-DiagnosticError -Source "RGB" -Context "Turn MSI LEDKeeper2 task $(if ($want) { 'off' } else { 'on' })" -Target "$($t.TaskPath)$($t.TaskName)" -ErrorRecord $_) }
+        }
+        if ($want -ne $ours) { Save-ZeroHookSetting -Name "RgbMsiTaskOff" -Value $want }
+    } catch { Write-DiagnosticSkip -Source "RGB" -Context "Sync MSI LEDKeeper2 task" -Target "LEDKeeper2_Host" -ErrorRecord $_ }
+    return $msg
 }
 
 function Get-RgbProtectorWait {
@@ -3776,15 +3845,95 @@ function Get-RgbProtectorApps {
     }
 }
 
+# iCUE with only CorsairDeviceControlService left (often after uninstalling iCUE) and no iCUE app.
+# When SignalRGB is also used, starting that service does nothing for the lighting: SignalRGB controls the
+# Corsair devices itself and closes the service right away ("Conflicting Process Closed").
+function Test-RgbIcueServiceOnly {
+    param($App)
+    return ($App -and $App.Key -eq "ICUE" -and -not $App.Launch -and @($App.Services).Count -gt 0)
+}
+$RgbIcueSkipDetail = "left out: only the Corsair service is installed, not the iCUE app, and SignalRGB (also ticked) controls Corsair devices and closes that service"
+
 # Short status shown next to each app in the RGB protector window
 function Get-RgbProtectorAppStatus {
     param($App)
     if (-not $App.Installed) { return "Not found on this PC" }
     if ($App.Excluded) { return "On your Exclusions List, so it already starts with Windows" }
+    if (Test-RgbIcueServiceOnly $App) { return "Found: only the Corsair service (CorsairDeviceControlService), not the iCUE app" }
+    if ($App.Key -eq "MSI" -and $App.Launch) { return "Found: starts LEDKeeper2.exe. While ticked, MSI's LEDKeeper2 sign-in task is turned off" }
     $parts = @()
     if ($App.Launch) { $parts += "starts $([IO.Path]::GetFileName($App.Launch.Exe))" }
     if ($App.Services.Count) { $parts += "$($App.Services.Count) service(s)" }
     return "Found: " + ($parts -join " + ")
+}
+
+# --- STARTING RGB APPS SAFELY ---
+# Auto-Run runs as admin, and a program it starts would be admin too. The RGB app's program often comes from
+# places any program the user runs can change (the startup entry under HKCU, SignalRGB in LOCALAPPDATA), so
+# starting it as admin would let malware get admin at the next sign-in. RGB apps normally start without admin
+# (Windows starts them from the startup entry that way), and their services, started by ZeroHook from
+# protected locations, do the hardware work. So a program keeps admin rights only when it is installed in
+# Program Files (only admins can change it), has the file name ZeroHook expects for that app, and gets only
+# plain switches like --startminimized. OpenRGB needs this for RAM and motherboard lighting.
+function Test-RgbAppMayRunAsAdmin {
+    param($App)
+    try {
+        $exe = [IO.Path]::GetFullPath("$($App.Launch.Exe)")
+        $inProgramFiles = $false
+        foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
+            if ($exe.StartsWith($root.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { $inProgramFiles = $true }
+        }
+        $known = @(@($App.Profile.Exes | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFileName($_) }) + @($App.Profile.Processes | ForEach-Object { "$_.exe" }))
+        $plainArgs = $true
+        foreach ($token in @("$($App.Launch.Args)" -split '\s+' | Where-Object { $_ })) {
+            if ($token -notmatch '^--?[A-Za-z][A-Za-z0-9_-]*$') { $plainArgs = $false }
+        }
+        return ($inProgramFiles -and ($known -contains [IO.Path]::GetFileName($exe)) -and $plainArgs)
+    } catch { return $false }
+}
+
+# Starts a program as the signed-in user without admin rights, through a short-lived scheduled task (the
+# usual way for an admin process to start something as the normal user). The task is removed once the
+# program is running; removing it does not close the program.
+function Start-ProcessWithoutAdmin {
+    param([string]$FilePath, [string]$Arguments, [string]$WorkingDirectory)
+    $taskName = "ZeroHook_StartApp_" + [guid]::NewGuid().ToString("N").Substring(0, 8)
+    $actionArgs = @{ Execute = $FilePath }
+    if ($Arguments) { $actionArgs.Argument = $Arguments }
+    if ($WorkingDirectory) { $actionArgs.WorkingDirectory = $WorkingDirectory }
+    $action = New-ScheduledTaskAction @actionArgs
+    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+    Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+    try {
+        Start-ScheduledTask -TaskName $taskName -ErrorAction Stop
+        # Wait until the task has started the program (up to 5 s)
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($sw.ElapsedMilliseconds -lt 5000) {
+            Start-Sleep -Milliseconds 200
+            $info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue
+            if ($info -and $info.LastRunTime -and $info.LastRunTime.Year -gt 2000) { break }
+        }
+        if ($info -and $info.LastTaskResult -notin @(0, 267009, 267011)) {
+            throw "Windows could not start $([IO.Path]::GetFileName($FilePath)) without admin rights (task result $($info.LastTaskResult))."
+        }
+    } finally {
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    }
+}
+
+# Starts one RGB app's program the safe way (see above). Returns how it was started, for the log.
+function Start-RgbAppProgram {
+    param($App, [string]$WorkingDirectory)
+    if (Test-RgbAppMayRunAsAdmin $App) {
+        $sp = @{ FilePath = $App.Launch.Exe; WorkingDirectory = $WorkingDirectory; WindowStyle = "Minimized"; ErrorAction = "Stop" }
+        if ($App.Launch.Args) { $sp.ArgumentList = $App.Launch.Args }
+        Start-Process @sp
+        return "as admin (installed in Program Files)"
+    }
+    Start-ProcessWithoutAdmin -FilePath $App.Launch.Exe -Arguments $App.Launch.Args -WorkingDirectory $WorkingDirectory
+    return "without admin rights"
 }
 
 # Starts the chosen RGB apps, waits while they set the lighting, then closes them and stops their services.
@@ -3793,13 +3942,25 @@ function Invoke-RgbProtectorApply {
     param([string[]]$Keys)
     $results = [System.Collections.Generic.List[object]]::new()
     $apps = @(Get-RgbProtectorApps | Where-Object { $Keys -contains $_.Key -and $_.Installed })
+    $withSignalRgb = [bool](@($apps | Where-Object { $_.Key -eq "SIGNALRGB" }).Count)
     $running = @()
     foreach ($app in $apps) {
+        if ($withSignalRgb -and (Test-RgbIcueServiceOnly $app)) {
+            Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "$($app.Name): $RgbIcueSkipDetail."
+            [void]$results.Add([PSCustomObject]@{ Key = $app.Key; Name = $app.Name; Status = "SKIPPED"; Detail = $RgbIcueSkipDetail })
+            continue
+        }
         if ($app.Excluded) {
             [void]$results.Add([PSCustomObject]@{ Key = $app.Key; Name = $app.Name; Status = "SKIPPED"; Detail = "it is on the Exclusions List, so it already starts with Windows" })
             continue
         }
         $already = @(Get-Process -Name $app.Profile.Processes -ErrorAction SilentlyContinue)
+        if ($already.Count -and $app.Profile.AdoptRunning) {
+            # Started by the app's own sign-in task (the first sign-in after ticking it): it has set the lighting, so close it soon
+            Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "$($app.Name) was already running; closing it in 5s."
+            $running += [PSCustomObject]@{ App = $app; Services = @(); Folder = $null; Deadline = [DateTime]::UtcNow.AddSeconds(5); Note = "it was already running (started by its own sign-in task), so it was closed" }
+            continue
+        }
         if ($already.Count) {
             [void]$results.Add([PSCustomObject]@{ Key = $app.Key; Name = $app.Name; Status = "SKIPPED"; Detail = "it is already running, so it was left open" })
             continue
@@ -3820,11 +3981,9 @@ function Invoke-RgbProtectorApply {
                 # Anything else running from this folder is closed later, so never use a shared one (Windows, Program Files, a drive root)
                 $shared = @("$env:SystemRoot", "$env:ProgramFiles", "${env:ProgramFiles(x86)}", "$env:LOCALAPPDATA", "$env:LOCALAPPDATA\Programs", "$env:APPDATA") | Where-Object { $_ }
                 if ($folder.Length -le 3 -or $folder.StartsWith("$env:SystemRoot", [StringComparison]::OrdinalIgnoreCase) -or (@($shared | Where-Object { $folder.TrimEnd('\') -eq $_.TrimEnd('\') }).Count)) { $folder = $null }
-                $sp = @{ FilePath = $app.Launch.Exe; WorkingDirectory = $workDir; WindowStyle = "Minimized"; ErrorAction = "Stop" }
-                if ($app.Launch.Args) { $sp.ArgumentList = $app.Launch.Args }
-                Start-Process @sp
+                $how = Start-RgbAppProgram -App $app -WorkingDirectory $workDir
             }
-            Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "Started $($app.Name) (program: $(if ($app.Launch) { Hide-Username ("$($app.Launch.Exe) $($app.Launch.Args)".Trim()) } else { 'none' }); services: $(if ($started.Count) { $started -join ', ' } else { 'none' })). Closing it in $($app.Wait)s."
+            Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "Started $($app.Name) (program: $(if ($app.Launch) { Hide-Username ("$($app.Launch.Exe) $($app.Launch.Args)".Trim()) + ", $how" } else { 'none' }); services: $(if ($started.Count) { $started -join ', ' } else { 'none' })). Closing it in $($app.Wait)s."
             $running += [PSCustomObject]@{ App = $app; Services = $started; Folder = $folder; Deadline = [DateTime]::UtcNow.AddSeconds($app.Wait) }
         } catch {
             $errCtx = Write-DiagnosticError -Source "RGB" -Context "Start $($app.Name)" -Target $app.Key -ErrorRecord $_
@@ -3851,7 +4010,7 @@ function Invoke-RgbProtectorApply {
             catch { Write-DiagnosticSkip -Source "RGB" -Context "Close process after applying lighting" -Target "$($proc.ProcessName) ($($proc.Id))" -ErrorRecord $_ }
         }
         if ($r.PSObject.Properties['Failed']) { continue }
-        $detail = "lighting applied, then closed after $($r.App.Wait)s ($closed process(es), $($r.Services.Count) service(s))"
+        $detail = if ($r.PSObject.Properties['Note']) { "$($r.Note) ($closed process(es))" } else { "lighting applied, then closed after $($r.App.Wait)s ($closed process(es), $($r.Services.Count) service(s))" }
         Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "$($r.App.Name): $detail."
         [void]$results.Add([PSCustomObject]@{ Key = $r.App.Key; Name = $r.App.Name; Status = "APPLIED"; Detail = $detail })
     }
@@ -4082,7 +4241,7 @@ function Get-UtilityServices {
     if ($null -eq $AllServices) { $AllServices = Get-Service -ErrorAction SilentlyContinue }
     $Matched = @()
     foreach ($Svc in $AllServices) {
-        if ($Svc.Name -match "LEDKeeper2_Host" -or $Svc.DisplayName -match "LEDKeeper2_Host") { continue }
+        if ($Svc.Name -match $NeverBlockRegex -or $Svc.DisplayName -match $NeverBlockRegex) { continue }
         $optKey = Get-OptionalCategoryKey -Kind "SVC" -Item $Svc
         if ($optKey) {
             if ($IncludeOptional -or (Get-OptionalCategoryEnabled $optKey)) { $Matched += $Svc }
@@ -4109,7 +4268,7 @@ function Get-UtilityStartupItems {
                 if ($Prop.Name -in @("PSPath", "PSParentPath", "PSChildName", "PSDrive", "PSProvider")) { continue }
                 $EntryName = [string]$Prop.Name
                 $EntryCmd = [string]$Prop.Value
-                if ($EntryName -match "LEDKeeper2_Host" -or $EntryCmd -match "LEDKeeper2_Host") { continue }
+                if ($EntryName -match $NeverBlockRegex -or $EntryCmd -match $NeverBlockRegex) { continue }
                 $optKey = Get-OptionalCategoryKey -Kind "RUN" -Item ([PSCustomObject]@{ Name = $EntryName; Command = $EntryCmd })
                 $wanted = if ($optKey) { $IncludeOptional -or (Get-OptionalCategoryEnabled $optKey) } else { ($EntryName -match $StartupKeywordRegex -or $EntryCmd -match $StartupKeywordRegex) }
                 if ($wanted) {
@@ -4134,7 +4293,7 @@ function Get-UtilityStartupShortcuts {
         if (Test-Path $Dir) {
             $Files = Get-ChildItem -Path $Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "desktop.ini" }
             foreach ($File in $Files) {
-                if ($File.Name -match "LEDKeeper2_Host") { continue }
+                if ($File.Name -match $NeverBlockRegex) { continue }
                 if ($File.Name -match $StartupKeywordRegex) {
                     $Found += [PSCustomObject]@{ Name = $File.Name; FullPath = $File.FullName; OrigFolder = $Dir; IsDisabled = $false }
                 }
@@ -4161,7 +4320,8 @@ function Get-UtilityScheduledTasks {
     $Matched = @()
     foreach ($Task in $AllTasks) {
         if ($Task.TaskName -eq $TaskName) { continue }
-        if ($Task.TaskName -match "LEDKeeper2_Host") { continue }
+        if ($Task.TaskName -match $NeverBlockRegex) { continue }
+        if (@($Task.Actions | Where-Object { "$($_.Execute)" -match $NeverBlockRegex }).Count) { continue }
         # Opt-in tasks first: 'Block Windows extras' includes a few of Windows' own tasks
         $optKey = Get-OptionalCategoryKey -Kind "TASK" -Item $Task
         if ($optKey) {
@@ -5506,6 +5666,9 @@ if ($AutoBlock) {
     $abStage = "start"
     Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Starting scheduled AutoBlock run (respecting exclusions). User context: $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)" -ForceTrim
     try {
+        # MSI's LEDKeeper2 task off or on to match RGB protector (an MSI Center update can turn it back on)
+        $msiSync = Sync-RgbMsiTask
+        if ($msiSync) { Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "[RGB] $msiSync" }
         # RGB protector first: the apps set the lighting, are closed again, and the blocks below then apply as usual
         if (Get-RgbProtectorEnabled) {
             $abStage = "RGB protector"
@@ -6496,11 +6659,17 @@ $ThemeResources
                             </StackPanel>
                         </Button>
                         <Button x:Name="CardVulkan" Grid.Row="0" Grid.Column="4" Style="{StaticResource CardButton}">
-                            <StackPanel>
-                                <TextBlock Text="VULKAN LAYERS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
-                                <TextBlock x:Name="TxtCardVulkanStatus" Text="SCANNING..." FontSize="17" FontWeight="Bold" Foreground="#E4E4E7" Margin="0,3,0,2"/>
-                                <TextBlock x:Name="TxtCardVulkanSub" Text="Implicit layers loaded into Vulkan games" FontSize="10.5" FontWeight="Normal" Foreground="#6B7280" TextTrimming="CharacterEllipsis"/>
-                            </StackPanel>
+                            <Grid>
+                                <StackPanel>
+                                    <TextBlock Text="VULKAN LAYERS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
+                                    <TextBlock x:Name="TxtCardVulkanStatus" Text="SCANNING..." FontSize="17" FontWeight="Bold" Foreground="#E4E4E7" Margin="0,3,0,2"/>
+                                    <TextBlock x:Name="TxtCardVulkanSub" Text="Implicit layers loaded into Vulkan games" FontSize="10.5" FontWeight="Normal" Foreground="#6B7280" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                                <!-- Small button in the corner; it sits over the card, so the card keeps its height -->
+                                <Button x:Name="BtnReapplyVulkan" Content="&#x21BB; Reapply" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                        Height="22" FontSize="11" Padding="8,0" Margin="0,-3,-6,0" Foreground="#38BDF8" Cursor="Hand"
+                                        ToolTip="Turn the Vulkan layers off again now. Steam turns its layers back on every time it starts; Auto-Run does this a minute after every sign-in, this button does it right away."/>
+                            </Grid>
                         </Button>
                         <Button x:Name="CardServices" Grid.Row="2" Grid.Column="0" Style="{StaticResource CardButton}">
                             <StackPanel>
@@ -6541,9 +6710,9 @@ $ThemeResources
                             <CheckBox x:Name="ChkBlockAiServices" Content="AI services" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block AI assistant services: sets the background services of the Claude and ChatGPT desktop apps (CoworkVMService, CodexSandboxService) to Manual and stops the Gemini app starting with Windows. Chat keeps working; their local agent workspace or sandbox may stop working until you untick this. On by default."/>
                             <CheckBox x:Name="ChkBlockTelemetry" Content="Telemetry" VerticalAlignment="Center" Margin="16,0,0,0"
-                                      ToolTip="Block telemetry: turns off things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry tasks, HP Insights Analytics, the AMD User Experience Program and AppsFlyer tracking IDs left in the startup list. Nothing else changes. On by default."/>
+                                      ToolTip="Block telemetry: turns off things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry tasks, HP Insights Analytics, the AMD User Experience Program, AppsFlyer tracking IDs left in the startup list, and Windows' own feedback and Customer Experience Improvement Program tasks and tips and promotions tasks. Nothing else changes. On by default."/>
                             <CheckBox x:Name="ChkBlockWindows" Content="Windows extras" VerticalAlignment="Center" Margin="16,0,0,0"
-                                      ToolTip="Block Windows extras: turns off Windows telemetry (DiagTrack and its tasks), Windows tips and suggestions, the Widgets board and news feed, and Phone Link running in the background. Widgets and Phone Link changes take effect after you sign out. Off by default."/>
+                                      ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, the Widgets board and news feed, and Phone Link running in the background. Widgets and Phone Link changes take effect after you sign out. Off by default."/>
                             <CheckBox x:Name="ChkBlockUpdaters" Content="Updaters" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet and Visual Studio updaters, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's updater service and Autodesk Access. Office still updates from File > Account. Firefox and Opera still update when opened; Chrome and Edge stop checking in the background (open their About page to update). Off by default."/>
                         </WrapPanel>
@@ -6564,6 +6733,7 @@ $ThemeResources
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
                             <DockPanel Grid.Row="0" Margin="0,0,0,10">
@@ -6580,7 +6750,14 @@ $ThemeResources
                                 <TextBlock x:Name="TxtLogHeader" Text="ACTIVITY &amp; SCAN LOG - ALL APPS &amp; ITEMS" FontSize="11.5" FontWeight="Bold"
                                            Foreground="{StaticResource Muted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                             </DockPanel>
-                            <RichTextBox x:Name="LogBox" Grid.Row="1" Background="#101013" Foreground="#D4D4D8" BorderThickness="0"
+                            <!-- Shown while a scan or a Block/Restore action runs -->
+                            <DockPanel x:Name="PnlProgress" Grid.Row="1" Margin="2,0,2,10" Visibility="Collapsed">
+                                <TextBlock x:Name="TxtProgress" DockPanel.Dock="Left" Width="300" FontSize="12" Foreground="#D4D4D8"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
+                                <ProgressBar x:Name="PrgAction" Height="6" VerticalAlignment="Center" Minimum="0" Maximum="1"
+                                             Background="#26262C" Foreground="#38BDF8" BorderThickness="0"/>
+                            </DockPanel>
+                            <RichTextBox x:Name="LogBox" Grid.Row="2" Background="#101013" Foreground="#D4D4D8" BorderThickness="0"
                                          FontFamily="Consolas" FontSize="12.5" IsReadOnly="True"
                                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Padding="8">
                                 <RichTextBox.Resources>
@@ -6711,6 +6888,7 @@ $BtnRefresh           = $Window.FindName("BtnRefresh")
 $CardTask             = $Window.FindName("CardTask")
 $CardDlls             = $Window.FindName("CardDlls")
 $CardVulkan           = $Window.FindName("CardVulkan")
+$BtnReapplyVulkan     = $Window.FindName("BtnReapplyVulkan")
 $CardServices         = $Window.FindName("CardServices")
 $CardStartup          = $Window.FindName("CardStartup")
 $CardLaunchers        = $Window.FindName("CardLaunchers")
@@ -6723,6 +6901,9 @@ $TxtCardStartupStatus = $Window.FindName("TxtCardStartupStatus")
 $TxtCardLauncherStatus= $Window.FindName("TxtCardLauncherStatus")
 
 $BtnBlockAll          = $Window.FindName("BtnBlockAll")
+$PnlProgress          = $Window.FindName("PnlProgress")
+$TxtProgress          = $Window.FindName("TxtProgress")
+$PrgAction            = $Window.FindName("PrgAction")
 $BtnCustomBlock       = $Window.FindName("BtnCustomBlock")
 $BtnRestoreAll        = $Window.FindName("BtnRestoreAll")
 $BtnBlockOverlaysOnly = $Window.FindName("BtnBlockOverlaysOnly")
@@ -8184,7 +8365,7 @@ $ThemeResources
         "Xbox Game Bar / DVR: turns off background capture. Windows Game Mode is not touched.",
         "Services: switches them to Manual start and stops them. Windows' own telemetry service (DiagTrack, under Windows extras) is set to Disabled instead, because Windows would otherwise start it again on demand.",
         "Startup entries: disables them the same way Task Manager does. Startup shortcuts are moved to a backup folder.",
-        "Scheduled tasks: disables matching non-Microsoft tasks, plus a few of Windows' own telemetry and tips tasks while Windows extras is ticked.",
+        "Scheduled tasks: disables matching non-Microsoft tasks, plus a few of Windows' own: its feedback, usage-data and tips tasks while Block telemetry is ticked, and its compatibility and disk data tasks while Windows extras is ticked.",
         "Windows settings (Windows extras): sets Windows policy values for Widgets and Phone Link. Unticking removes only the values ZeroHook added. If your Windows build doesn't allow a setting to be changed, ZeroHook shows NOT AVAILABLE and skips it until the next Windows update."
     )
     Add-GuideCard $how "Before you restore" @(
@@ -8217,7 +8398,14 @@ $ThemeResources
     if ($appFolderLines.Count -eq 0) { $appFolderLines = @("None found outside the default folders.") }
     Add-GuideCard $block "Apps found in custom folders" $appFolderLines -Detail "Found from uninstall entries, running launcher processes, Vulkan layer manifests and launcher registry values. Searched for overlay DLLs like the default folders."
     Add-GuideCard $block "Vulkan implicit layers" @("Layers whose name contains: $($BlockedLayerKeywords -join ', ')", "Steam Fossilize (Steam's shader-collection layer and its DLLs) is blocked while 'Block Steam Fossilize' is ticked (the default). It normally runs only while a game creates shaders; when Steam turns on pipeline-use recording it runs on every pipeline bind. The Live tab shows which Steam options a running game has. Currently: $(if (Get-BlockSteamFossilize) { 'blocked' } else { 'not blocked' }).") -Detail ($VulkanKeys -join "`n")
-    Add-GuideCard $block "Services ($($TargetServicePatterns.Count) name patterns)" @(($TargetServicePatterns -join ", "), "LEDKeeper2_Host is always skipped.", "The options add more services; their lists are further down.")
+    Add-GuideCard $block "Why RGB, fan and monitoring apps cost you 1% lows" @(
+        "Apps like iCUE, Armoury Crate, SignalRGB, MSI Center and NZXT CAM keep running while you play. To animate lighting and show temperatures, they read sensors and talk to your RAM, motherboard, fans and GPU many times a second.",
+        "Those reads often go over slow shared connections (the SMBus and the motherboard's embedded controller) or through the GPU driver. One read can take milliseconds and briefly hold up the driver or the CPU core your game is using.",
+        "Average FPS barely changes, so it is easy to miss, but the short stalls show up as frame-time spikes: worse 1% and 0.1% lows and microstutter.",
+        "ZeroHook sets their services to Manual and stops the apps starting with Windows, so nothing polls in the background unless you open the app yourself. If your lighting resets without them, the RGB protector applies it at sign-in and closes the app again.",
+        "Use an on-screen monitor (MSI Afterburner, HWiNFO)? Turning off the sensors you do not need, especially GPU power and embedded controller sensors, helps the same way."
+    )
+    Add-GuideCard $block "Services ($($TargetServicePatterns.Count) name patterns)" @(($TargetServicePatterns -join ", "), "Always skipped: MSI's LEDKeeper2_Host (re-applies your saved Mystic Light lighting) and MSI OLED Care (MSI Center's burn-in protection for OLED screens).", "The options add more services; their lists are further down.")
     Add-GuideCard $block "Startup entries, shortcuts and tasks" @("Names containing: $($StartupUtilityKeywords -join ', ')", "Short words ($($WholeWordStartupKeywords -join ', ')) only match as whole words.")
     Add-GuideCard $block "Background processes (listed only, never closed)" @(($LauncherProcesses -join ", "), "The activity log adds a tip when one of these is running: how to turn off NVIDIA Overlay in the NVIDIA app, or that an app whose startup is blocked can simply be closed or will be gone after a restart.")
     # What each option covers, from the same lists ZeroHook blocks with
@@ -8269,10 +8457,12 @@ $ThemeResources
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "AI"))
     Add-GuideCard $opt "Block telemetry (on by default)" @(
         "Turns off things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry tasks, HP Insights Analytics, the AMD User Experience Program and AppsFlyer tracking IDs.",
+        "Also Windows' own Customer Experience Improvement Program and feedback tasks, and the tasks that schedule Windows tips, suggestions and promotions.",
         "Nothing else changes."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "TELEMETRY"))
     Add-GuideCard $opt "Block Windows extras (off by default)" @(
-        "Turns off Windows telemetry (the DiagTrack service and its tasks), Windows tips and suggestions, the Widgets board and news feed, and Phone Link running in the background.",
+        "Turns off the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, the Widgets board and news feed, and Phone Link running in the background.",
+        "These change how Windows itself works, so they are off by default. Windows' tips and its feedback and usage-data tasks are under Block telemetry instead.",
         "Widgets and Phone Link changes take effect after you sign out or restart.",
         "Some Windows builds don't let anyone change the Widgets setting. ZeroHook then shows NOT AVAILABLE; turn Widgets off in Settings > Personalisation > Taskbar instead. Once you do, the list shows it as OFF IN WINDOWS SETTINGS."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "WINDOWS"))
@@ -8329,7 +8519,7 @@ $ThemeResources
     )
     Add-GuideCard $faq "My RGB lighting went back to rainbow or default" @(
         "Many RGB devices only keep your lighting while their app runs. If your device has onboard memory (for example Corsair Device Memory Mode), save your lighting there. Otherwise try RGB protector, or exclude the RGB app.",
-        "MSI Mystic Light keeps your saved lighting without any of this: ZeroHook never blocks MSI's LEDKeeper2_Host, which re-applies it at startup."
+        "MSI Mystic Light keeps your saved lighting without any of this: Block Everything never blocks MSI's LEDKeeper2_Host, which re-applies it at sign-in. It stays running afterwards; tick MSI Mystic Light in RGB protector to have it closed once the lighting is set."
     )
     Add-GuideCard $faq "Something I blocked came back" @(
         "App updates, reinstalls and Steam launches can switch items on again. Auto-Run blocks them again 60 seconds after each sign-in, or click Block again."
@@ -8558,6 +8748,7 @@ function ConvertTo-ProblemEvent {
     $p = [ordered]@{
         Time = $EventRecord.TimeCreated; Kind = $Kind; Title = ""; Explain = ""; Hint = $null
         App = ""; Module = ""; Code = ""; Details = @(); Raw = ""; GroupKey = ""
+        AppPath = ""; ProcessId = 0; StartTime = $null
     }
     $details = [System.Collections.Generic.List[string]]::new()
     switch ($Kind) {
@@ -8569,6 +8760,10 @@ function ConvertTo-ProblemEvent {
             $appPath = Get-EventPropText $EventRecord 10; $modPath = Get-EventPropText $EventRecord 11
             if (-not $app -and $msg -match '(?m)^\S.*?:\s*(\S+\.exe)') { $app = $Matches[1] }
             $p.App = $app; $p.Module = $mod; $p.Code = $code
+            # For the mod logs: which game session crashed
+            $p.AppPath = $appPath
+            $p.ProcessId = ConvertTo-EventProcessId (Get-EventPropText $EventRecord 8)
+            $p.StartTime = ConvertTo-EventStartTime (Get-EventPropText $EventRecord 9)
             $p.Title = "$(Get-FriendlyProgramName $app $appPath) crashed"
             $p.Explain = if ($CrashCodeExplanations.ContainsKey($code)) { $CrashCodeExplanations[$code] } elseif ($code) { "Error code 0x$code." } else { "Windows recorded a crash." }
             $p.Hint = Get-CrashModuleHint -Module $mod -ModulePath $modPath -AppName $app -AppPath $appPath
@@ -8580,9 +8775,13 @@ function ConvertTo-ProblemEvent {
             $app = Get-EventPropText $EventRecord 0; $ver = Get-EventPropText $EventRecord 1
             if (-not $app -and $msg -match '(\S+\.exe)') { $app = $Matches[1] }
             $p.App = $app
-            $p.Title = "$(Get-FriendlyProgramName $app '') stopped responding"
+            $hangPath = Get-EventPropText $EventRecord 5
+            if ($hangPath -match '^[A-Za-z]:\\') { $p.AppPath = $hangPath }
+            $p.ProcessId = ConvertTo-EventProcessId (Get-EventPropText $EventRecord 2)
+            $p.StartTime = ConvertTo-EventStartTime (Get-EventPropText $EventRecord 3)
+            $p.Title = "$(Get-FriendlyProgramName $app $p.AppPath) stopped responding"
             $p.Explain = "It froze and was closed, either by you or by Windows. A freeze is not a crash: the program got stuck, often while loading or waiting on a file, the network or another program."
-            $details.Add("Program: $app $ver")
+            $details.Add("Program: $app $ver"); if ($p.AppPath) { $details.Add("Path: $(Hide-Username $p.AppPath)") }
         }
         "DotNet" {
             $app = if ($msg -match '(?m)^\s*Application:\s*(.+?)\s*$') { $Matches[1] } else { "" }
@@ -8639,6 +8838,268 @@ function ConvertTo-ProblemEvent {
     return [PSCustomObject]$p
 }
 
+# --- MOD LOGS (ReLimiter, UE4SS, ReShade) ---
+# Modded games keep their own logs next to the game's exe. When a game crashes or freezes, ZeroHook reads
+# those logs (read only, never changed) and shows the lines that matter on the Windows Errors card.
+$Script:ModLogCache = @{}
+$Script:XboxContentCache = @{}
+# Warnings these tools write in every session, which say nothing about a crash
+$ModLogNoiseRegex = '(?i)Hardening: SetProcessInformation failed err=1|VRR poll:|G-Sync:|Ignoring LoadLibrary\(|OnInitPipelineLayout\('
+
+# Process id from a crash or freeze event (stored as hex, with or without 0x), 0 when missing
+function ConvertTo-EventProcessId {
+    param([string]$Text)
+    $t = ([string]$Text).Trim() -replace '^0x', ''
+    if ($t -notmatch '^[0-9a-fA-F]{1,8}$') { return 0 }
+    try { return [int][Convert]::ToInt64($t, 16) } catch { return 0 }
+}
+
+# Process start time from a crash or freeze event (a hex FILETIME), $null when missing
+function ConvertTo-EventStartTime {
+    param([string]$Text)
+    $t = ([string]$Text).Trim() -replace '^0x', ''
+    if ($t -notmatch '^[0-9a-fA-F]{12,16}$') { return $null }
+    try {
+        $time = [DateTime]::FromFileTime([Convert]::ToInt64($t, 16))
+        if ($time.Year -lt 2000 -or $time -gt (Get-Date).AddDays(1)) { return $null }
+        return $time
+    } catch { return $null }
+}
+
+# The game's folder. Xbox app / Game Pass games report a path in WindowsApps, but their files
+# are in <drive>:\XboxGames\<Game>\Content\..., so that path is looked up instead.
+function Get-ModLogFolder {
+    param([string]$AppPath)
+    $dir = ""
+    try { $dir = [IO.Path]::GetDirectoryName($AppPath) } catch { return "" }
+    if (-not $dir -or $dir -match '(?i)^[A-Z]:\\Windows(\\|$)') { return "" }
+    if ($dir -match '(?i)\\WindowsApps\\[^\\]+\\(.+)$') {
+        $rel = $Matches[1]
+        if ($Script:XboxContentCache.ContainsKey($rel)) { return $Script:XboxContentCache[$rel] }
+        $found = ""
+        foreach ($drive in @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [IO.DriveType]::Fixed -and $_.IsReady })) {
+            $root = Join-Path $drive.RootDirectory.FullName "XboxGames"
+            if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+            foreach ($game in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+                $cand = Join-Path (Join-Path $game.FullName "Content") $rel
+                if (Test-Path -LiteralPath $cand -PathType Container) { $found = $cand; break }
+            }
+            if ($found) { break }
+        }
+        $Script:XboxContentCache[$rel] = $found
+        if ($found) { return $found }
+    }
+    if (Test-Path -LiteralPath $dir -PathType Container) { return $dir }
+    return ""
+}
+
+# Whole text of a log the game may still have open (only the end when it is very large), $null when unreadable
+function Read-ModLogText {
+    param([string]$Path, [long]$MaxBytes = 4MB)
+    $fs = $null
+    try {
+        $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+        if ($fs.Length -gt $MaxBytes) { [void]$fs.Seek(-$MaxBytes, [IO.SeekOrigin]::End) }
+        $reader = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8, $true)
+        return $reader.ReadToEnd()
+    } catch {
+        return $null
+    } finally {
+        if ($fs) { $fs.Dispose() }
+    }
+}
+
+# The same message repeated becomes one line ending in "(x5)". Keeps the last $Max (closest to the crash).
+function Compress-ModLogLines {
+    param([string[]]$Lines, [int]$Max = 8)
+    $order = [System.Collections.Generic.List[string]]::new()
+    $count = @{}
+    foreach ($l in $Lines) {
+        $k = ([string]$l).Trim()
+        if (-not $k) { continue }
+        if ($k.Length -gt 220) { $k = $k.Substring(0, 217) + "..." }
+        if ($count.ContainsKey($k)) { $count[$k]++ } else { $count[$k] = 1; $order.Add($k) }
+    }
+    $out = @($order | ForEach-Object { if ($count[$_] -gt 1) { "$_  (x$($count[$_]))" } else { $_ } })
+    if ($out.Count -gt $Max) {
+        $skipped = $out.Count - $Max
+        $out = @("... $skipped earlier line$(if ($skipped -ne 1) { 's' }) not shown") + @($out | Select-Object -Last $Max)
+    }
+    return $out
+}
+
+function New-ModLogItem {
+    param([string]$Tool, [string]$Version, [string]$File, [string]$Match, [string[]]$Lines, [string[]]$Notes, [string]$Dump = "", [long]$DumpBytes = 0, [switch]$NoLog)
+    # NoLog: the tool's log for the crashed session is gone (a later launch replaced it), so no lines were read
+    return [PSCustomObject]@{
+        Tool = $Tool; Version = $Version; File = $File; Match = $Match
+        Lines = @($Lines | Where-Object { $_ }); Notes = @($Notes | Where-Object { $_ }); Dump = $Dump; DumpBytes = $DumpBytes; NoLog = [bool]$NoLog
+    }
+}
+
+# ReLimiter: relimiter_<exe>.log and .prev.log. The header has the game's process id, so the log
+# of the session that crashed is found exactly. Without a process id, the time is used.
+function Get-ReLimiterLogForProblem {
+    param([string]$Folder, [string]$ExeBase, [int]$ProcId, [DateTime]$Time)
+    $files = @(@("relimiter_$ExeBase.log", "relimiter_$ExeBase.prev.log") | ForEach-Object { Join-Path $Folder $_ } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | ForEach-Object { Get-Item -LiteralPath $_ } |
+        Sort-Object LastWriteTime -Descending)
+    $pick = $null; $text = $null; $match = ""
+    foreach ($f in $files) {
+        # Older than the crash by days: a different session, even if Windows reused the process id
+        if ($f.LastWriteTime -lt $Time.AddDays(-2) -or $f.LastWriteTime -gt $Time.AddDays(2)) { continue }
+        if ($ProcId) {
+            $t = Read-ModLogText $f.FullName
+            if ($t -and $t -match "\(PID $ProcId\)") { $pick = $f; $text = $t; $match = "same game session (PID $ProcId)"; break }
+        } elseif ($f.LastWriteTime -le $Time.AddMinutes(5) -and $f.LastWriteTime -ge $Time.AddHours(-6)) {
+            $pick = $f; $text = Read-ModLogText $f.FullName; $match = "last written $(Format-RelativeTime $f.LastWriteTime)"; break
+        }
+    }
+    if (-not $pick -or $null -eq $text) { return $null }
+    $all = @($text -split "\r?\n" | Where-Object { $_.Trim() })
+    $version = if ($text -match '(?m)^ReLimiter\s+(\d[\w.]*)') { $Matches[1] } else { "" }
+    $problems = @($all | Where-Object { $_ -match '\[(WARN|ERROR|FATAL)\]' -and $_ -notmatch $ModLogNoiseRegex } |
+        ForEach-Object { $_ -replace '^\[\s*[\d.]+\]\s*', '' })
+    $last = @($all | Where-Object { $_ -notmatch '^===' -and $_ -notmatch '^ReLimiter\s+\d' } | Select-Object -Last 1)
+    $notes = @()
+    if ($last.Count) { $notes += "Last line: $(($last[0] -replace '^\[\s*[\d.]+\]\s*', '').Trim())" }
+    return (New-ModLogItem -Tool "ReLimiter" -Version $version -File $pick.FullName -Match $match -Lines (Compress-ModLogLines $problems) -Notes $notes)
+}
+
+# UE4SS: ue4ss\UE4SS.log (or UE4SS.log next to the exe) holds the latest session only. UE4SS also saves
+# crash_<date>.dmp when it catches a crash, which is the strongest sign that this crash was seen by the mod loader.
+function Get-UE4SSLogForProblem {
+    param([string]$Folder, [DateTime]$Time, $StartTime)
+    $logPath = @((Join-Path $Folder "ue4ss\UE4SS.log"), (Join-Path $Folder "UE4SS.log")) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    # Crash dump within 3 minutes of the crash, from its file name or its file time. Crashes can be
+    # minutes apart, so the dump closest to this crash is used.
+    $dump = $null; $bestGap = [double]::MaxValue
+    foreach ($dumpDir in @((Join-Path $Folder "ue4ss"), $Folder)) {
+        if (-not (Test-Path -LiteralPath $dumpDir -PathType Container)) { continue }
+        foreach ($d in @(Get-ChildItem -LiteralPath $dumpDir -Filter "crash_*.dmp" -File -ErrorAction SilentlyContinue)) {
+            $nameTime = $null
+            if ($d.Name -match '^crash_(\d{4})_(\d\d)_(\d\d)_(\d\d)_(\d\d)_(\d\d)') {
+                try { $nameTime = [DateTime]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4], [int]$Matches[5], [int]$Matches[6]) } catch { }
+            }
+            $gap = [Math]::Abs(($d.LastWriteTime - $Time).TotalSeconds)
+            if ($nameTime) { $gap = [Math]::Min($gap, [Math]::Abs(($nameTime - $Time).TotalSeconds)) }
+            if ($gap -le 180 -and $gap -lt $bestGap) { $dump = $d; $bestGap = $gap }
+        }
+    }
+    if (-not $logPath -and -not $dump) { return $null }
+
+    $version = ""; $mods = @(); $problems = @(); $match = ""; $logFile = ""
+    if ($logPath) {
+        $text = Read-ModLogText $logPath
+        if ($text) {
+            $start = $null
+            if ($text -match '^\s*\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') {
+                try { $start = [DateTime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture) } catch { }
+            }
+            $sameSession = $false
+            if ($start) {
+                if ($StartTime) { $sameSession = [Math]::Abs(($start - $StartTime).TotalMinutes) -le 3 }
+                else { $sameSession = ($start -le $Time.AddMinutes(1) -and $start -ge $Time.AddHours(-12)) }
+            }
+            if ($sameSession) {
+                $logFile = $logPath
+                $match = "game started $($start.ToString('HH:mm'))"
+                if ($text -match '(?m)UE4SS - (v[^\r\n]*?)\s+-\s+Git SHA') { $version = $Matches[1].Trim() }
+                $mods = @([regex]::Matches($text, "(?m)(?:Starting (?:Lua|C\+\+) mod '([^']+)'|Mod '([^']+)' has enabled\.txt)") |
+                    ForEach-Object { if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value } } | Select-Object -Unique)
+                $problems = @($text -split "\r?\n" |
+                    Where-Object { $_ -match '(?i)\b(error|exception|fatal|failed|crash)\b' -and $_ -notmatch '=\s*0x[0-9A-Fa-f]+\s*$' -and $_ -notmatch '(?i)setCVar' } |
+                    ForEach-Object { $_ -replace '^\s*\[\d{4}-[^\]]*\]\s*', '' })
+            }
+        }
+    }
+    if (-not $logFile -and -not $dump) { return $null }
+    $notes = @()
+    if ($mods.Count) { $notes += "Mods loaded: $($mods -join ', ')" }
+    if (-not $logFile) { $match = "crash dump only (UE4SS.log was replaced by a later launch)" }
+    elseif ($dump) { $match += ", UE4SS caught this crash" }
+    return (New-ModLogItem -Tool "UE4SS" -Version $version -File $(if ($logFile) { $logFile } else { $dump.FullName }) -Match $match `
+        -Lines (Compress-ModLogLines $problems) -Notes $notes -Dump $(if ($dump) { $dump.FullName } else { "" }) -DumpBytes $(if ($dump) { $dump.Length } else { 0 }) -NoLog:(-not $logFile))
+}
+
+# ReShade: ReShade.log (this launch) and ReShade.log1 (the one before). Lines only have the time of day,
+# so the date comes from the file time.
+function Get-ReShadeLogForProblem {
+    param([string]$Folder, [string]$ExeName, [DateTime]$Time, $StartTime)
+    foreach ($name in @("ReShade.log", "ReShade.log1")) {
+        $path = Join-Path $Folder $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $f = Get-Item -LiteralPath $path
+        $text = Read-ModLogText $path
+        if (-not $text -or $text -notmatch '^\s*(\d\d):(\d\d):(\d\d)') { continue }
+        $start = $f.LastWriteTime.Date.AddHours([int]$Matches[1]).AddMinutes([int]$Matches[2]).AddSeconds([int]$Matches[3])
+        if ($start -gt $f.LastWriteTime.AddMinutes(1)) { $start = $start.AddDays(-1) }   # Started before midnight
+        $sameSession = if ($StartTime) { [Math]::Abs(($start - $StartTime).TotalMinutes) -le 3 } else { $start -le $Time.AddMinutes(1) -and $start -ge $Time.AddHours(-12) -and $f.LastWriteTime -ge $Time.AddMinutes(-1) }
+        if (-not $sameSession) { continue }
+        # ReShade also loads into helper programs in other folders; only use a log for this exe
+        if ($ExeName -and $text -match "into '([^']+)'" -and ([IO.Path]::GetFileName($Matches[1]) -ne $ExeName)) { continue }
+        $version = if ($text -match "ReShade version '([\d.]+)'") { $Matches[1] } else { "" }
+        $addons = @([regex]::Matches($text, 'Registered add-on "([^"]+)" v([\w.]+)') | ForEach-Object { if ($_.Groups[2].Value -match '^0(\.0)*$') { $_.Groups[1].Value } else { "$($_.Groups[1].Value) $($_.Groups[2].Value)" } } | Select-Object -Unique)
+        $problems = @($text -split "\r?\n" | Where-Object { $_ -match '\|\s*(ERROR|WARN)\s*\|' -and $_ -notmatch $ModLogNoiseRegex } |
+            ForEach-Object { $_ -replace '^[\d:]+\s+\[\s*\d+\]\s*\|\s*(\w+)\s*\|\s*', '[$1] ' })
+        $notes = @()
+        if ($addons.Count) { $notes += "Add-ons: $($addons -join ', ')" }
+        return (New-ModLogItem -Tool "ReShade" -Version $version -File $path -Match "game started $($start.ToString('HH:mm'))" -Lines (Compress-ModLogLines $problems) -Notes $notes)
+    }
+    # ReShade keeps only its last two logs, so after a few launches the crashed session's log is gone.
+    # Still say ReShade is installed and which add-ons are in the folder now.
+    $latest = Join-Path $Folder "ReShade.log"
+    if (Test-Path -LiteralPath $latest -PathType Leaf) {
+        $addonFiles = @(Get-ChildItem -LiteralPath $Folder -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @(".addon", ".addon64") } |
+            ForEach-Object { $_.BaseName } | Sort-Object -Unique)
+        $notes = @()
+        if ($addonFiles.Count) { $notes += "Add-ons in the game folder now: $($addonFiles -join ', ')" }
+        return (New-ModLogItem -Tool "ReShade" -File $latest -Match "installed, but its log was replaced by a later launch" -Notes $notes -NoLog)
+    }
+    return $null
+}
+
+# Mod logs for one crash or freeze (cached; Refresh clears the cache)
+function Get-ModLogsForProblem {
+    param($Problem)
+    if (-not $Problem -or $Problem.Kind -notin @("Crash", "Hang") -or -not $Problem.AppPath) { return @() }
+    $key = "$($Problem.AppPath)|$($Problem.Time.Ticks)|$($Problem.ProcessId)"
+    if ($Script:ModLogCache.ContainsKey($key)) { return @($Script:ModLogCache[$key]) }
+    $result = @()
+    try {
+        $folder = Get-ModLogFolder $Problem.AppPath
+        if ($folder) {
+            $exeName = [IO.Path]::GetFileName($Problem.AppPath)
+            $exeBase = [IO.Path]::GetFileNameWithoutExtension($Problem.AppPath)
+            $result = @(
+                (Get-ReLimiterLogForProblem -Folder $folder -ExeBase $exeBase -ProcId $Problem.ProcessId -Time $Problem.Time)
+                (Get-UE4SSLogForProblem -Folder $folder -Time $Problem.Time -StartTime $Problem.StartTime)
+                (Get-ReShadeLogForProblem -Folder $folder -ExeName $exeName -Time $Problem.Time -StartTime $Problem.StartTime)
+            ) | Where-Object { $_ }
+        }
+    } catch {
+        Write-DiagnosticSkip -Source "EVENTS" -Context "Read mod logs" -Target (Hide-Username $Problem.AppPath) -ErrorRecord $_
+    }
+    $Script:ModLogCache[$key] = @($result)
+    return @($result)
+}
+
+# Text for Copy, Copy All and bug reports
+function Format-ModLogText {
+    param([object[]]$Logs, [string]$Indent = "    ")
+    $lines = [System.Collections.Generic.List[string]]::new()
+    if (-not @($Logs).Count) { return @() }
+    $lines.Add("$($Indent)Mod logs:")
+    foreach ($l in $Logs) {
+        $lines.Add("$Indent  $($l.Tool)$(if ($l.Version) { " $($l.Version)" }) ($($l.Match)): $(Hide-Username $l.File)")
+        foreach ($n in $l.Notes) { $lines.Add("$Indent    $(Hide-Username $n)") }
+        if ($l.Lines.Count) { foreach ($x in $l.Lines) { $lines.Add("$Indent    > $(Hide-Username $x)") } }
+        elseif (-not $l.NoLog) { $lines.Add("$Indent    No warnings or errors") }
+        if ($l.Dump) { $lines.Add("$Indent    Crash dump: $(Hide-Username $l.Dump) ($([Math]::Round($l.DumpBytes / 1MB)) MB)") }
+    }
+    return $lines.ToArray()
+}
+
 # Problems from the last $Days days, newest first. Cached for 60 seconds per range.
 function Get-RecentProblemEvents {
     param([int]$Days = 7, [switch]$Force)
@@ -8689,6 +9150,7 @@ function Format-ProblemEventsText {
         $lines.Add("$($e.Time.ToString('yyyy-MM-dd HH:mm')) | $pill | $($e.Title)$(if ($g.Count -gt 1) { " | x$($g.Count) since $($g.First.ToString('yyyy-MM-dd HH:mm'))" })")
         foreach ($d in $e.Details) { $lines.Add("    $d") }
         if ($e.Hint) { $lines.Add("    Note: $($e.Hint.Text)") }
+        foreach ($m in @(Format-ModLogText -Logs @(Get-ModLogsForProblem $e))) { $lines.Add($m) }
     }
     return $lines.ToArray()
 }
@@ -9344,6 +9806,7 @@ $ThemeResources
 
     $render = {
         param([switch]$Force)
+        if ($Force) { $Script:ModLogCache = @{}; $Script:XboxContentCache = @{} }
         $days = $rangeDays[[Math]::Max(0, $cmbRange.SelectedIndex)]
         $groupFilter = $typeGroups[[Math]::Max(0, $cmbType.SelectedIndex)]
         $win.Cursor = [System.Windows.Input.Cursors]::Wait
@@ -9439,6 +9902,77 @@ $ThemeResources
             [void]$body.Children.Add((New-UiText -Text $whenText -Color "#9CA3AF" -Size 11.5))
             [void]$body.Children.Add((New-UiText -Text $e.Explain -Margin "0,5,0,0"))
             if ($e.Hint) { [void]$body.Children.Add((New-UiText -Text $e.Hint.Text -Color $e.Hint.Color -Margin "0,5,0,0")) }
+
+            # Logs from mod tools in the game's folder (ReLimiter, UE4SS, ReShade) for this game session
+            $modLogs = @(Get-ModLogsForProblem $e)
+            if ($modLogs.Count) {
+                $modBox = New-Object System.Windows.Controls.Border
+                $modBox.Background = $conv.ConvertFromString("#17171B")
+                $modBox.BorderBrush = $conv.ConvertFromString("#2C2C33")
+                $modBox.BorderThickness = New-Object System.Windows.Thickness(1)
+                $modBox.CornerRadius = New-Object System.Windows.CornerRadius(6)
+                $modBox.Padding = New-Object System.Windows.Thickness(10, 7, 10, 8)
+                $modBox.Margin = New-Object System.Windows.Thickness(0, 8, 0, 0)
+                $modStack = New-Object System.Windows.Controls.StackPanel
+                [void]$modStack.Children.Add((New-UiText -Text "Mod logs from the game's folder" -Color "#FFFFFF" -Size 12 -Bold))
+                foreach ($ml in $modLogs) {
+                    $head = New-Object System.Windows.Controls.DockPanel
+                    $head.Margin = New-Object System.Windows.Thickness(0, 7, 0, 0)
+                    $btnOpen = New-Object System.Windows.Controls.Button
+                    $btnOpen.Content = "Show file"
+                    $btnOpen.FontSize = 11
+                    $btnOpen.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
+                    $btnOpen.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                    $btnOpen.ToolTip = "Show $([IO.Path]::GetFileName($ml.File)) in File Explorer"
+                    $btnOpen.Tag = $ml.File
+                    $btnOpen.Add_Click({
+                        param($sender, $eventArgs)
+                        Invoke-UiAction "Windows errors: show mod log" {
+                            Start-Process -FilePath "explorer.exe" -ArgumentList "/select,`"$([string]$sender.Tag)`"" | Out-Null
+                        }
+                    })
+                    [System.Windows.Controls.DockPanel]::SetDock($btnOpen, [System.Windows.Controls.Dock]::Right)
+                    # A crash dump without its log has its own Show dump button below
+                    if ($ml.File -ne $ml.Dump) { [void]$head.Children.Add($btnOpen) }
+                    $headText = New-UiText -Text "$($ml.Tool)$(if ($ml.Version) { " $($ml.Version)" })  -  $($ml.Match)" -Color $BrushCyan -Size 12 -Bold
+                    $headText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                    [void]$head.Children.Add($headText)
+                    [void]$modStack.Children.Add($head)
+                    foreach ($n in $ml.Notes) { [void]$modStack.Children.Add((New-UiText -Text $n -Color "#9CA3AF" -Size 11.5 -Margin "0,2,0,0")) }
+                    if ($ml.Lines.Count) {
+                        [void]$modStack.Children.Add((New-UiText -Text ($ml.Lines -join "`n") -Color $BrushYellow -Size 11 -Mono -Margin "0,4,0,0"))
+                    } elseif ($ml.NoLog) {
+                        # Nothing was read, so say nothing about warnings
+                    } else {
+                        [void]$modStack.Children.Add((New-UiText -Text "No warnings or errors in this log." -Color "#9CA3AF" -Size 11.5 -Margin "0,2,0,0"))
+                    }
+                    if ($ml.Dump) {
+                        $dumpRow = New-Object System.Windows.Controls.DockPanel
+                        $dumpRow.Margin = New-Object System.Windows.Thickness(0, 5, 0, 0)
+                        $btnDump = New-Object System.Windows.Controls.Button
+                        $btnDump.Content = "Show dump"
+                        $btnDump.FontSize = 11
+                        $btnDump.Padding = New-Object System.Windows.Thickness(8, 1, 8, 1)
+                        $btnDump.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                        $btnDump.Tag = $ml.Dump
+                        $btnDump.Add_Click({
+                            param($sender, $eventArgs)
+                            Invoke-UiAction "Windows errors: show crash dump" {
+                                Start-Process -FilePath "explorer.exe" -ArgumentList "/select,`"$([string]$sender.Tag)`"" | Out-Null
+                            }
+                        })
+                        [System.Windows.Controls.DockPanel]::SetDock($btnDump, [System.Windows.Controls.Dock]::Right)
+                        [void]$dumpRow.Children.Add($btnDump)
+                        $dumpText = New-UiText -Text "UE4SS saved a crash dump at the moment of the crash: $([IO.Path]::GetFileName($ml.Dump)) ($([Math]::Round($ml.DumpBytes / 1MB)) MB). Send it to the mod's author if you report the crash." -Color $BrushRed -Size 11.5
+                        $dumpText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                        $dumpText.Margin = New-Object System.Windows.Thickness(0, 0, 10, 0)
+                        [void]$dumpRow.Children.Add($dumpText)
+                        [void]$modStack.Children.Add($dumpRow)
+                    }
+                }
+                $modBox.Child = $modStack
+                [void]$body.Children.Add($modBox)
+            }
 
             $detailBox = New-UiText -Text (($e.Details -join "`n") + "`n`n" + $e.Raw) -Color "#9CA3AF" -Size 11 -Mono -Margin "0,8,0,0"
             $detailBox.Visibility = [System.Windows.Visibility]::Collapsed
@@ -9579,7 +10113,11 @@ $ThemeResources
 
 function Invoke-RestoreTargets {
     param([object[]]$Targets, [string]$FailBadge = "FAILED RESTORE")
+    Set-UiProgressTotal @($Targets).Count
+    $done = 0
     foreach ($t in $Targets) {
+        Step-UiProgress -Text (Get-ProgressLabel $t.Kind -Restore) -Done $done
+        $done++
         try {
             if (Set-TargetRestored -Target $t) {
                 Add-Log -Badge "[$($RestoreBadges[$t.Kind])][$($t.App)] " -Message $t.LogName -BadgeColor "Green" -NoScroll
@@ -9921,12 +10459,16 @@ function Show-SelectiveRestoreDialog {
     Write-DiagnosticLog -Level "INFO" -Source "RESTORE" -Message "Restoring $($selected.Count) selected item(s) to default state." -ForceTrim
     Clear-Log "ACTIVITY LOG - RESTORING SELECTED ITEMS"
     Add-Log -Badge "[SELECTIVE RESTORE] " -Message "Restoring $($selected.Count) selected item(s) to default state..." -BadgeColor "Cyan" -NoScroll
-    Invoke-RestoreTargets -Targets $selected
-    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-        Add-Log -Badge "`n[IMPORTANT] " -Message "Auto-Run is ON: restored items are blocked again at next logon unless you also add them to the Exclusions List." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
-    }
-    Add-Log -Badge "`n=== SELECTIVE RESTORE COMPLETE ===" -BadgeColor "Cyan"
-    Update-Dashboard -Filter "NONE"
+    Start-UiProgress "Restoring..."
+    try {
+        Invoke-RestoreTargets -Targets $selected
+        if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+            Add-Log -Badge "`n[IMPORTANT] " -Message "Auto-Run is ON: restored items are blocked again at next logon unless you also add them to the Exclusions List." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
+        }
+        Add-Log -Badge "`n=== SELECTIVE RESTORE COMPLETE ===" -BadgeColor "Cyan"
+        Set-UiProgressWaiting "Refreshing status..."
+        Update-Dashboard -Filter "NONE"
+    } finally { Stop-UiProgress }
 }
 
 function Show-ExclusionsDialog {
@@ -10213,6 +10755,17 @@ function Render-PerAppSummary {
             $Entries += & $newEntry (Get-AppGroupName "$($Task.TaskPath)$($Task.TaskName)") "TASK" ("$($Task.TaskPath)$($Task.TaskName)".TrimStart('\')) "" `
                 $taskState $taskLevel "$($Task.TaskPath)$($Task.TaskName) [$($Task.State)]"
         }
+        # MSI LEDKeeper2: shown with what it does, not counted as something to block
+        $msiTicked = (Get-RgbProtectorEnabled) -and (@(Get-RgbProtectorSelectedKeys) -contains "MSI")
+        foreach ($Task in @($D.LedKeeperTasks)) {
+            if (-not $Task) { continue }
+            $off = ("$($Task.State)" -eq "Disabled")
+            if ($off -and $msiTicked) { $lkState = "OFF - RGB PROTECTOR STARTS AND CLOSES IT"; $lkLevel = "Optional" }
+            elseif ($off) { $lkState = "OFF - LIGHTING NOT SET AT SIGN-IN"; $lkLevel = "Optional" }
+            else { $lkState = "NOT BLOCKED - SETS YOUR LIGHTING"; $lkLevel = "Optional" }
+            $Entries += & $newEntry "MSI" "TASK" ("$($Task.TaskPath)$($Task.TaskName)".TrimStart('\')) "" `
+                $lkState $lkLevel "$($Task.TaskPath)$($Task.TaskName) [$($Task.State)]"
+        }
     }
     if ($CategoryFilter -in @("ALL", "STARTUP")) {
         $winOff = -not (Get-BlockWindowsExtras)
@@ -10374,19 +10927,126 @@ function Invoke-UiYield {
     try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
 }
 
+# --- PROGRESS BAR ---
+# A thin bar above the activity log while the launch scan or a Block/Restore action runs. The window repaints
+# after each item (so the log fills in live and Windows never calls ZeroHook "Not responding"), and the
+# buttons that change things are greyed out; Invoke-UiAction also refuses clicks while $Script:UiBusy is set.
+$Script:UiBusy = $false
+$Script:ProgressYieldSw = [System.Diagnostics.Stopwatch]::StartNew()
+$ProgressLockedControls = @("BtnBlockAll", "BtnBlockOverlaysOnly", "BtnCustomBlock", "BtnRestoreSelected", "BtnRestoreAll",
+                            "BtnToggleTask", "BtnGameLaunchers", "BtnRgbProtector", "BtnRefresh",
+                            "ChkBlockFossilize", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockUpdaters",
+                            "CmbAppFilter", "BtnQuickFilter", "BtnOverlayStatus", "BtnReapplyVulkan")
+
+function Set-ProgressControlsEnabled {
+    param([bool]$Enabled)
+    foreach ($n in $ProgressLockedControls) {
+        $c = $Window.FindName($n)
+        if ($c) { $c.IsEnabled = $Enabled }
+    }
+}
+
+function Start-UiProgress {
+    param([string]$Text, [int]$Total = 0)
+    $Script:UiBusy = $true
+    try {
+        $TxtProgress.Text = $Text
+        $PrgAction.IsIndeterminate = ($Total -le 0)
+        $PrgAction.Maximum = [Math]::Max(1, $Total)
+        $PrgAction.Value = 0
+        $PnlProgress.Visibility = [System.Windows.Visibility]::Visible
+        Set-ProgressControlsEnabled $false
+    } catch { Write-DiagnosticSkip -Source "UI" -Context "Show progress" -Target "PnlProgress" -ErrorRecord $_ }
+    Invoke-UiYield
+    $Script:ProgressYieldSw.Restart()
+}
+
+# Switches to a bar that fills item by item (after the list of items is known)
+function Set-UiProgressTotal {
+    param([int]$Total)
+    if (-not $Script:UiBusy) { return }
+    $PrgAction.IsIndeterminate = $false
+    $PrgAction.Maximum = [Math]::Max(1, $Total)
+    $PrgAction.Value = 0
+}
+
+# Moves the bar to $Done and shows what is being worked on. Repaints at most every 40 ms, so a long list
+# does not spend more time drawing than working.
+function Step-UiProgress {
+    param([string]$Text, [int]$Done = -1, [switch]$NoCount)
+    if (-not $Script:UiBusy) { return }
+    if ($Done -ge 0) { $PrgAction.Value = [Math]::Min($Done, $PrgAction.Maximum) }
+    $TxtProgress.Text = if ($NoCount -or $PrgAction.IsIndeterminate) { $Text } else { "$Text  ($([int]$PrgAction.Value + 1) / $([int]$PrgAction.Maximum))" }
+    if ($Script:ProgressYieldSw.ElapsedMilliseconds -ge 40) {
+        Invoke-UiYield
+        $Script:ProgressYieldSw.Restart()
+    }
+}
+
+# Back to a moving bar for a last step of unknown length (for example the status refresh)
+function Set-UiProgressWaiting {
+    param([string]$Text)
+    if (-not $Script:UiBusy) { return }
+    $PrgAction.IsIndeterminate = $true
+    $TxtProgress.Text = $Text
+    Invoke-UiYield
+    $Script:ProgressYieldSw.Restart()
+}
+
+function Stop-UiProgress {
+    $Script:UiBusy = $false
+    try {
+        $PnlProgress.Visibility = [System.Windows.Visibility]::Collapsed
+        $PrgAction.IsIndeterminate = $false
+        Set-ProgressControlsEnabled $true
+    } catch { Write-DiagnosticSkip -Source "UI" -Context "Hide progress" -Target "PnlProgress" -ErrorRecord $_ }
+}
+
+# What the bar says for each kind of item
+function Get-ProgressLabel {
+    param([string]$Kind, [switch]$Restore)
+    $verb = if ($Restore) { "Restoring" } else { "Blocking" }
+    switch ($Kind) {
+        "DLL"      { "$verb overlay DLLs" }
+        "VULKAN"   { "$verb Vulkan layers" }
+        "GAMEBAR"  { if ($Restore) { "Turning Game DVR back on" } else { "Turning off Game DVR" } }
+        "SVC"      { if ($Restore) { "Setting services back to automatic" } else { "Setting services to manual" } }
+        "RUN"      { "$verb startup apps" }
+        "SHORTCUT" { "$verb startup apps" }
+        "TASK"     { "$verb scheduled tasks" }
+        "REG"      { "$verb Windows extras" }
+        default    { "$verb items" }
+    }
+}
+
 function Update-Dashboard {
     # -Progressive (launch): each card is filled as soon as its part is scanned, and the window repaints
     # and takes input between parts, so it never looks frozen
     param([string]$Filter = "ALL", [switch]$ShowSteamTip, [switch]$RefreshStore, [switch]$Progressive)
     $steps = [System.Collections.Generic.List[string]]::new()
     $stepSw = [System.Diagnostics.Stopwatch]::StartNew()
+    # Launch: the progress bar moves one step per part of the scan and names the next part
+    $scanNext = @{ Store = "Reading scheduled tasks"; ReadTasks = "Checking Auto-Run"; AutoRunTask = "Checking overlay DLLs"
+                   DLLs = "Checking Vulkan layers"; Vulkan = "Checking services"; Services = "Checking startup apps"
+                   Startup = "Checking apps running in the background"; Launchers = "Checking Windows settings"; WindowsPolicies = "Building the log" }
+    $scanStoreFirst = ($RefreshStore -or (-not $Script:StoreScanCompleted))
+    # A hashtable, because & $step runs in its own scope and a plain counter would be reset each time
+    $scanState = @{ Done = 0 }
+    if ($Progressive) {
+        $firstText = if ($scanStoreFirst) { "Finding your installed games" } else { "Reading scheduled tasks" }
+        Start-UiProgress -Text "Scanning: $firstText..." -Total ($(if ($scanStoreFirst) { 9 } else { 8 }))
+    }
     $step = {
         param([string]$Name)
         [void]$steps.Add("$Name=$($stepSw.ElapsedMilliseconds)ms")
-        if ($Progressive) { Invoke-UiYield }
+        if ($Progressive) {
+            $scanState.Done++
+            try { $PrgAction.Value = $scanState.Done; if ($scanNext[$Name]) { $TxtProgress.Text = "Scanning: $($scanNext[$Name])..." } } catch { }
+            Invoke-UiYield
+        }
         $stepSw.Restart()
     }
-    if ($RefreshStore -or (-not $Script:StoreScanCompleted)) {
+    if ($scanStoreFirst) {
         $null = Get-InstalledStoreGames -Refresh
         & $step "Store"
     }
@@ -10443,6 +11103,7 @@ function Update-Dashboard {
     $DisabledLayers = @($VulkanLayers | Where-Object { $_.IsDisabled }).Count
     $KeptLayers = @($VulkanLayers | Where-Object { -not $_.IsDisabled -and (& $isKept "VULKAN|$($_.Key)|$($_.Name)") }).Count
     $TotalLayers = $VulkanLayers.Count - $KeptLayers
+    $BtnReapplyVulkan.Visibility = if ($VulkanLayers.Count -eq 0) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
     if ($VulkanLayers.Count -eq 0) { $TxtCardVulkanStatus.Text = "NONE FOUND"; $TxtCardVulkanStatus.Foreground = $BrushGreen }
     elseif ($DisabledLayers -eq $TotalLayers) { $TxtCardVulkanStatus.Text = "$DisabledLayers / $TotalLayers OFF"; $TxtCardVulkanStatus.Foreground = $BrushGreen }
     else { $TxtCardVulkanStatus.Text = "$DisabledLayers / $TotalLayers OFF"; $TxtCardVulkanStatus.Foreground = $BrushYellow }
@@ -10471,6 +11132,8 @@ function Update-Dashboard {
     & $step "Services"
 
     $VendorTasks = @(Get-UtilityScheduledTasks -AllTasks $AllTasks -IncludeOptional)
+    # MSI's LEDKeeper2 task: never blocked, but shown in the log (RGB protector can turn it off)
+    $LedKeeperTasks = @($AllTasks | Where-Object { $_.TaskName -match 'LEDKeeper2' -or @($_.Actions | Where-Object { "$($_.Execute)" -match 'LEDKeeper2\.exe' }).Count })
     # Opt-in startup entries and tasks only count while their setting is on
     $CountedRun = @($StartupItems | Where-Object { -not [string]::IsNullOrWhiteSpace("$($_.Command)") -and -not (Test-OptionalItemOff -Kind "RUN" -Item $_) })
     $CountedTasks = @($VendorTasks | Where-Object { -not (Test-OptionalItemOff -Kind "TASK" -Item $_) })
@@ -10505,7 +11168,7 @@ function Update-Dashboard {
     $Script:ScanData = @{
         Task = $Task; Dlls = $Dlls; VulkanLayers = $VulkanLayers; GameBarOff = $GameBarOff
         Services = $Services; StartupItems = $StartupItems; Shortcuts = $Shortcuts
-        VendorTasks = $VendorTasks; RunningProcs = $RunningProcs
+        VendorTasks = $VendorTasks; RunningProcs = $RunningProcs; LedKeeperTasks = $LedKeeperTasks
         WindowsPolicies = $WindowsPolicies
         StoreGamesCount = @($Script:DetectedStoreGames).Count
         Time = [DateTime]::UtcNow
@@ -10759,9 +11422,11 @@ function Invoke-ToggleRgbProtector {
     $enabled = $Enabled
     Set-RgbProtectorEnabled -Enabled $enabled
     Update-RgbProtectorButton
+    $msiSync = Sync-RgbMsiTask
     if (-not $enabled) {
         Clear-Log "ACTIVITY LOG - RGB PROTECTOR OFF"
         Add-Log -Badge "[SETTING] " -Message "RGB protector is off. Your RGB apps stay blocked and are no longer started at sign-in." -BadgeColor "Cyan"
+        if ($msiSync) { Add-Log -Badge "[RGB] " -Message $msiSync -BadgeColor "Purple" }
         return
     }
     Clear-Log "ACTIVITY LOG - RGB PROTECTOR ON (EXPERIMENTAL)"
@@ -10770,14 +11435,17 @@ function Invoke-ToggleRgbProtector {
     if ($apps.Count -eq 0) {
         Add-Log -Badge "[NOTE] " -Message "No ticked RGB app was found on this PC (supported: $(@($RgbProtectorProfiles.Values | ForEach-Object { $_.Name }) -join ', ')). Check the list in the RGB protector window." -BadgeColor "Yellow" -NoScroll
     }
+    $withSignalRgb = [bool](@($apps | Where-Object { $_.Key -eq "SIGNALRGB" }).Count)
     foreach ($a in $apps) {
         if ($a.Excluded) { Add-Log -Badge "[RGB][SKIPPED] " -Message "$($a.Name) - on your Exclusions List, so it already starts with Windows" -BadgeColor "Yellow" -NoScroll; continue }
+        if ($withSignalRgb -and (Test-RgbIcueServiceOnly $a)) { Add-Log -Badge "[RGB][SKIPPED] " -Message "$($a.Name) - $RgbIcueSkipDetail" -BadgeColor "Yellow" -NoScroll; continue }
         Add-Log -Badge "[RGB] " -Message "$($a.Name) - closes after $($a.Wait)s" -BadgeColor "Purple" -NoScroll
     }
     if (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) {
         Add-Log -Badge "[NOTE] " -Message "Auto-Run is off. RGB protector runs as part of Auto-Run, so turn Auto-Run on as well." -BadgeColor "Yellow" -NoScroll
     }
     Add-Log -Message "Animated effects, and devices that need the app running (many keyboards and mice), go back to their own default when the app closes. Use Test now in the RGB protector window to see the result." -MsgColor "Muted" -NoScroll
+    if ($msiSync) { Add-Log -Badge "[RGB] " -Message $msiSync -BadgeColor "Purple" -NoScroll }
     Add-Log -Message $RgbMsiNote -MsgColor "Muted" -NoScroll
     Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
 }
@@ -10829,7 +11497,7 @@ $ThemeResources
             <Button x:Name="BtnRgbSave" DockPanel.Dock="Right" Content="Save" Padding="22,4" Margin="8,0,0,0" VerticalAlignment="Center"/>
             <Button x:Name="BtnRgbTest" DockPanel.Dock="Right" Content="Test now" Padding="18,4" VerticalAlignment="Center" Foreground="#C084FC"
                     ToolTip="Saves, then starts the ticked apps, waits, and closes them, just like at sign-in"/>
-            <TextBlock x:Name="TxtRgbStatus" Text="Changes to the app list are kept when you click Save or Test now." FontSize="11.5" Foreground="{StaticResource Muted}"
+            <TextBlock x:Name="TxtRgbStatus" Text="Ticked apps are saved right away. Click Save after changing the seconds." FontSize="11.5" Foreground="{StaticResource Muted}"
                        TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,14,0"/>
         </DockPanel>
     </Grid>
@@ -10908,7 +11576,30 @@ $ThemeResources
 
     & $addHeading "YOUR RGB APPS" "#C084FC"
     $rows = @()
-    foreach ($a in @(Get-RgbProtectorApps)) {
+    # Yellow note when two ticked apps fight over the same devices (shown under the list)
+    $conflictNote = New-Object System.Windows.Controls.TextBlock
+    $conflictNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $conflictNote.FontSize = 12; $conflictNote.LineHeight = 17
+    $conflictNote.Foreground = $bc.ConvertFromString("#FBBF24"); $conflictNote.Margin = [System.Windows.Thickness]::new(6, 6, 0, 4)
+    # Keys to save: what is ticked, plus apps that aren't installed keep their earlier choice (for when they are installed later)
+    $tickedKeys = { $rows | Where-Object { ($_.Installed -and $_.Check.IsChecked) -or (-not $_.Installed -and $_.WasSelected) } | ForEach-Object { $_.Key } }
+    $updateConflict = {
+        $ticked = @($rows | Where-Object { $_.Check.IsChecked -and $_.Check.IsEnabled } | ForEach-Object { $_.Key })
+        $notes = @()
+        $icueServiceOnly = [bool](@($rows | Where-Object { $_.Key -eq "ICUE" -and $_.ServiceOnly }).Count)
+        if ($ticked -contains "SIGNALRGB" -and $ticked -contains "ICUE" -and $icueServiceOnly) {
+            $notes += "Corsair iCUE: only its service is installed here, not the iCUE app. SignalRGB controls Corsair devices and closes that service, so ZeroHook leaves iCUE out while SignalRGB is ticked. You can untick it."
+        } elseif ($ticked -contains "SIGNALRGB" -and $ticked -contains "ICUE") {
+            $notes += "SignalRGB also controls Corsair devices and closes iCUE's service (CorsairDeviceControlService) when both run, with a 'Conflicting Process Closed' message. Keep only one ticked unless you need iCUE for a device SignalRGB doesn't support."
+        }
+        if ($ticked -contains "SIGNALRGB" -and $ticked -contains "OPENRGB") {
+            $notes += "SignalRGB and OpenRGB both control the same RGB devices, so whichever sets the lighting last wins and the other may report a conflict. Keep only one ticked unless each one handles different devices."
+        }
+        $conflictNote.Text = $notes -join "`n`n"
+        $conflictNote.Visibility = if ($notes.Count) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    }
+    # Apps found on this PC first; apps that aren't installed are shown unticked and greyed out below them
+    $allApps = @(Get-RgbProtectorApps)
+    foreach ($a in @(@($allApps | Where-Object { $_.Installed }) + @($allApps | Where-Object { -not $_.Installed }))) {
         $g = New-Object System.Windows.Controls.Grid
         $g.Margin = [System.Windows.Thickness]::new(0, 4, 0, 6)
         $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
@@ -10916,7 +11607,7 @@ $ThemeResources
         [void]$g.ColumnDefinitions.Add($c1); [void]$g.ColumnDefinitions.Add($c2)
         $left = New-Object System.Windows.Controls.StackPanel
         $chk = New-Object System.Windows.Controls.CheckBox
-        $chk.Content = $a.Name; $chk.IsChecked = $a.Selected; $chk.IsEnabled = $a.Installed
+        $chk.Content = $a.Name; $chk.IsChecked = ($a.Selected -and $a.Installed); $chk.IsEnabled = $a.Installed
         $chk.FontSize = 13.5; $chk.FontWeight = [System.Windows.FontWeights]::SemiBold
         $info = New-Object System.Windows.Controls.TextBlock
         $info.Text = Get-RgbProtectorAppStatus $a
@@ -10938,8 +11629,23 @@ $ThemeResources
         [System.Windows.Controls.Grid]::SetColumn($left, 0); [System.Windows.Controls.Grid]::SetColumn($right, 1)
         [void]$g.Children.Add($left); [void]$g.Children.Add($right)
         [void]$panel.Children.Add($g)
-        $rows += [PSCustomObject]@{ Key = $a.Key; Check = $chk; Box = $box }
+        $rows += [PSCustomObject]@{ Key = $a.Key; Check = $chk; Box = $box; ServiceOnly = [bool](Test-RgbIcueServiceOnly $a); Installed = [bool]$a.Installed; WasSelected = [bool]$a.Selected }
+        $chk.Add_Click({
+            Invoke-UiAction "RGB protector: app ticked" -Quiet {
+                & $updateConflict
+                # Ticks are saved straight away, so closing the window never loses them
+                $keys = @(& $tickedKeys)
+                Save-ZeroHookSetting -Name "RgbProtectorApps" -Value @($keys)
+                Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "RGB protector apps: $(if ($keys.Count) { $keys -join ', ' } else { 'none' })."
+                $msiSync = Sync-RgbMsiTask
+                $shown = @($rows | Where-Object { $_.Installed -and $_.Check.IsChecked } | ForEach-Object { $_.Check.Content })
+                $status.Text = "Saved: $(if ($shown.Count) { $shown -join ', ' } else { 'no apps ticked' }).$(if ($msiSync) { " $msiSync" })"
+                $status.Foreground = $bc.ConvertFromString("#4ADE80")
+            }
+        })
     }
+    & $updateConflict
+    [void]$panel.Children.Add($conflictNote)
     $msiNote = New-Object System.Windows.Controls.TextBlock
     $msiNote.Text = $RgbMsiNote
     $msiNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $msiNote.FontSize = 12; $msiNote.LineHeight = 17
@@ -10949,7 +11655,7 @@ $ThemeResources
     $save = {
         $keys = @()
         foreach ($r in $rows) {
-            if ($r.Check.IsChecked) { $keys += $r.Key }
+            if (($r.Installed -and $r.Check.IsChecked) -or (-not $r.Installed -and $r.WasSelected)) { $keys += $r.Key }
             $n = 0
             if (-not [int]::TryParse($r.Box.Text.Trim(), [ref]$n)) { $n = [int]$RgbProtectorProfiles[$r.Key].Wait }
             $n = [Math]::Max($RgbProtectorMinWait, [Math]::Min($RgbProtectorMaxWait, $n))
@@ -10958,6 +11664,7 @@ $ThemeResources
         }
         Save-ZeroHookSetting -Name "RgbProtectorApps" -Value @($keys)
         Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "RGB protector apps: $(if ($keys.Count) { $keys -join ', ' } else { 'none' })."
+        [void](Sync-RgbMsiTask)
     }
 
     $win.FindName("BtnRgbSave").Add_Click({
@@ -11174,7 +11881,12 @@ function Invoke-ToggleUpdaters {
 function Invoke-BlockTargets {
     param([string[]]$Kinds)
     $ExcludedIds = @(Get-SavedExclusions)
-    foreach ($t in @(Get-BlockTargets -Kinds $Kinds -ExcludedIds $ExcludedIds)) {
+    $blockList = @(Get-BlockTargets -Kinds $Kinds -ExcludedIds $ExcludedIds)
+    Set-UiProgressTotal $blockList.Count
+    $done = 0
+    foreach ($t in $blockList) {
+        Step-UiProgress -Text (Get-ProgressLabel $t.Kind) -Done $done
+        $done++
         if ($t.Kind -eq "SHORTCUT" -and $t.IsBlocked) { continue }
         if ($t.KeptWith) {
             # Kept because the app still starts with Windows; put it back if an earlier block set it to Manual
@@ -11216,11 +11928,16 @@ function Invoke-BlockTargets {
 function Invoke-BlockOverlaysOnly {
     Clear-Log "ACTIVITY LOG - BLOCKING OVERLAY HOOKS ONLY"
     Add-Log -Badge "[OVERLAYS ONLY] " -Message "Blocking overlay/hook DLLs, Vulkan layers, and Game Bar/DVR (respecting exclusions)..." -BadgeColor "Cyan" -NoScroll
-    Invoke-BlockTargets -Kinds $OverlayTargetKinds
-    Add-SteamClientTipToLog -NoScroll
-    Enable-AutoRunAfterBlock
-    Add-Log -Badge "`n=== OVERLAY HOOKS BLOCK COMPLETE ===" -BadgeColor "Cyan"
-    Update-Dashboard -Filter "NONE"
+    Start-UiProgress "Finding overlay hooks..."
+    try {
+        Invoke-BlockTargets -Kinds $OverlayTargetKinds
+        Add-SteamClientTipToLog -NoScroll
+        Set-UiProgressWaiting "Checking Auto-Run..."
+        Enable-AutoRunAfterBlock
+        Add-Log -Badge "`n=== OVERLAY HOOKS BLOCK COMPLETE ===" -BadgeColor "Cyan"
+        Set-UiProgressWaiting "Refreshing status..."
+        Update-Dashboard -Filter "NONE"
+    } finally { Stop-UiProgress }
 }
 
 # --- FIRST LAUNCH WELCOME ---
@@ -11314,14 +12031,52 @@ function Enable-AutoRunAfterBlock {
     }
 }
 
+# The small Reapply button on the Vulkan card: Steam turns its layers back on at every start, and this
+# turns them off again without running a full Block action (respects the Exclusions List and Steam Fossilize)
+function Invoke-ReapplyVulkanBlock {
+    Clear-Log "ACTIVITY LOG - TURNING VULKAN LAYERS OFF AGAIN"
+    Start-UiProgress "Finding Vulkan layers..."
+    try {
+        Invoke-BlockTargets -Kinds @("VULKAN")
+        Add-Log -Badge "`n=== VULKAN LAYERS OFF ===" -BadgeColor "Cyan"
+        Set-UiProgressWaiting "Refreshing status..."
+        Update-Dashboard -Filter "NONE"
+    } finally { Stop-UiProgress }
+}
+
+# Block Everything never blocks MSI's LEDKeeper2 task; say so in the log, and whether RGB protector handles it
+function Add-LedKeeperBlockLog {
+    try {
+        $tasks = @(Get-LedKeeperTasks)
+        if (-not $tasks.Count) { return }
+        $msiTicked = (Get-RgbProtectorEnabled) -and (@(Get-RgbProtectorSelectedKeys) -contains "MSI")
+        foreach ($t in $tasks) {
+            $name = "$($t.TaskPath)$($t.TaskName)"
+            if ("$($t.State)" -eq "Disabled" -and $msiTicked) {
+                Add-Log -Badge "[RGB PROTECTOR][MSI] " -Message "$name - off; Auto-Run starts LEDKeeper2 at sign-in, lets it set your Mystic Light lighting, then closes it" -BadgeColor "Purple" -NoScroll
+            } elseif ("$($t.State)" -eq "Disabled") {
+                Add-Log -Badge "[NOT BLOCKED][MSI] " -Message "$name - turned off outside ZeroHook, so your Mystic Light lighting is not applied at sign-in" -BadgeColor "Yellow" -NoScroll
+            } else {
+                Add-Log -Badge "[NOT BLOCKED][MSI] " -Message "$name - sets your Mystic Light lighting at sign-in, then stays running. Tick MSI Mystic Light in RGB protector to have it closed afterwards." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll
+            }
+        }
+    } catch { Write-DiagnosticSkip -Source "BLOCK" -Context "Show MSI LEDKeeper2 task" -Target "LEDKeeper2_Host" -ErrorRecord $_ }
+}
+
 function Invoke-BlockEverything {
     Clear-Log "ACTIVITY LOG - BLOCKING EVERYTHING"
     Add-Log -Badge "[BLOCK ALL] " -Message "Applying full overlay, Vulkan, Game Bar, service, and startup blocks (respecting exclusions)..." -BadgeColor "Green" -NoScroll
-    Invoke-BlockTargets -Kinds $AllTargetKinds
-    Add-SteamClientTipToLog -NoScroll
-    Enable-AutoRunAfterBlock
-    Add-Log -Badge "`n=== BLOCK COMPLETE ===" -BadgeColor "Cyan"
-    Update-Dashboard -Filter "NONE"
+    Start-UiProgress "Finding what to block..."
+    try {
+        Invoke-BlockTargets -Kinds $AllTargetKinds
+        Add-LedKeeperBlockLog
+        Add-SteamClientTipToLog -NoScroll
+        Set-UiProgressWaiting "Checking Auto-Run..."
+        Enable-AutoRunAfterBlock
+        Add-Log -Badge "`n=== BLOCK COMPLETE ===" -BadgeColor "Cyan"
+        Set-UiProgressWaiting "Refreshing status..."
+        Update-Dashboard -Filter "NONE"
+    } finally { Stop-UiProgress }
 }
 
 function Invoke-RestoreEverything {
@@ -11336,12 +12091,16 @@ function Invoke-RestoreEverything {
     Write-DiagnosticLog -Level "INFO" -Source "RESTORE" -Message "User confirmed Restore Everything." -ForceTrim
     Clear-Log "ACTIVITY LOG - RESTORING EVERYTHING"
     Add-Log -Badge "[RESTORE ALL] " -Message "Restoring DLLs, Vulkan layers, Game Bar/DVR, services, and startup items..." -BadgeColor "Yellow" -NoScroll
+    Start-UiProgress "Removing Auto-Run..."
+    try {
 
     # Remove the auto-run task first, otherwise everything is blocked again at the next logon
     if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
         try {
             Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop
             Add-Log -Badge "[REMOVED] " -Message "Scheduled task '$TaskName' deleted." -BadgeColor "Green" -NoScroll
+            $msiSync = Sync-RgbMsiTask
+            if ($msiSync) { Add-Log -Badge "[RGB] " -Message $msiSync -BadgeColor "Purple" -NoScroll }
         } catch {
             $errCtx = Write-DiagnosticError -Source "RESTORE" -Context "Remove scheduled task" -Target $TaskName -ErrorRecord $_
             Add-Log -Badge "[FAILED TASK] " -Message "Could not remove '$TaskName': $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag
@@ -11349,10 +12108,13 @@ function Invoke-RestoreEverything {
     }
 
     # Restore what is currently blocked; Game Bar is written even if only one of its two values is off
+    Set-UiProgressWaiting "Finding what to restore..."
     Invoke-RestoreTargets -Targets @(Get-BlockTargets -IncludeOptional | Where-Object { $_.IsBlocked -or $_.Kind -eq "GAMEBAR" })
 
     Add-Log -Badge "`n=== RESTORE COMPLETE ===" -BadgeColor "Cyan"
+    Set-UiProgressWaiting "Refreshing status..."
     Update-Dashboard -Filter "NONE"
+    } finally { Stop-UiProgress }
 }
 
 # Creates (or replaces) the Auto-Run task for the copy of ZeroHook that is running now. Returns its target.
@@ -11372,6 +12134,7 @@ function Register-AutoBlockTask {
     $Principal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Highest
     Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal -Force -ErrorAction Stop | Out-Null
     Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Registered scheduled task '$TaskName' (User=$CurrentUser, Target=$(Hide-Username $targetPath), Delay=60s)." -ForceTrim
+    [void](Sync-RgbMsiTask)
     return $targetPath
 }
 
@@ -11440,6 +12203,8 @@ function Invoke-ToggleTask {
             try { Save-ZeroHookSetting -Name "AutoRunOffByUser" -Value $true } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save Auto-Run choice" -Target $SettingsFile -ErrorRecord $_ }
             Clear-Log "ACTIVITY LOG - STARTUP TASK REMOVED"
             Add-Log -Badge "[REMOVED] " -Message "Scheduled task '$TaskName' deleted." -BadgeColor "Yellow"
+            $msiSync = Sync-RgbMsiTask
+            if ($msiSync) { Add-Log -Badge "[RGB] " -Message $msiSync -BadgeColor "Purple" }
         } catch {
             $errCtx = Write-DiagnosticError -Source "TASK" -Context "Remove scheduled task" -Target $TaskName -ErrorRecord $_ -ForceTrim
             Update-AutoRunToggleButton
@@ -11493,6 +12258,11 @@ function Invoke-UiAction {
     # a second scan or a block action halfway through it
     if ($Script:LaunchScanRunning) {
         if (-not $Quiet) { try { Add-Log -Badge "[WAIT] " -Message "Still scanning, try again in a second." -BadgeColor "Yellow" -NoDiag } catch {} }
+        return
+    }
+    # A Block/Restore action is running and the window handles input between its items
+    if ($Script:UiBusy) {
+        if (-not $Quiet) { try { Add-Log -Badge "[WAIT] " -Message "Still working, try again when the bar above the log is gone." -BadgeColor "Yellow" -NoDiag } catch {} }
         return
     }
     try {
@@ -11636,7 +12406,8 @@ $BtnOverlayStatus.Add_Click({ Invoke-UiAction "Open overlay DLL status" { Show-O
 $BtnRefresh.Add_Click({
     Invoke-UiAction "Full rescan" {
         Write-DiagnosticLog -Level "INFO" -Source "UI" -Message "Manual Full Rescan triggered." -ForceTrim
-        Update-Dashboard -Filter $Script:CurrentCategoryFilter -RefreshStore
+        try { Update-Dashboard -Filter $Script:CurrentCategoryFilter -RefreshStore -Progressive }
+        finally { Stop-UiProgress }
         Refresh-HookProcessList -SelectFirstSilently
     }
 })
@@ -11656,6 +12427,8 @@ function Show-DashboardCategory {
 $CardTask.Add_Click({ Invoke-UiAction "Show task status" { Show-TaskStatus } })
 $CardDlls.Add_Click({ Invoke-UiAction "Show DLLs" { Show-DashboardCategory -Filter "DLLS" } })
 $CardVulkan.Add_Click({ Invoke-UiAction "Show Vulkan layers" { Show-DashboardCategory -Filter "VULKAN" } })
+# Handled, so the click does not also count as a click on the card around it
+$BtnReapplyVulkan.Add_Click({ param($s, $e) $e.Handled = $true; Invoke-UiAction "Reapply Vulkan layer block" { Invoke-ReapplyVulkanBlock } })
 $CardServices.Add_Click({ Invoke-UiAction "Show services" { Show-DashboardCategory -Filter "SERVICES" } })
 $CardStartup.Add_Click({ Invoke-UiAction "Show startup items" { Show-DashboardCategory -Filter "STARTUP" } })
 $CardLaunchers.Add_Click({ Invoke-UiAction "Show launchers" { Show-DashboardCategory -Filter "LAUNCHERS" } })
@@ -11975,6 +12748,12 @@ function Save-MainWindowBounds {
 
 try { Initialize-MainWindowBounds } catch { Write-DiagnosticSkip -Source "UI" -Context "Set window size" -Target "Window" -ErrorRecord $_ }
 $Window.Add_Closing({
+    # Closing halfway through a Block/Restore action would leave it half done; it only takes a few seconds
+    if ($Script:UiBusy -and -not $Script:LaunchScanRunning) {
+        $_.Cancel = $true
+        try { Add-Log -Badge "[WAIT] " -Message "ZeroHook closes when the current action is finished (the bar above the log)." -BadgeColor "Yellow" -NoDiag } catch {}
+        return
+    }
     try { Save-MainWindowBounds } catch { Write-DiagnosticSkip -Source "UI" -Context "Save window size" -Target "WindowBounds" -ErrorRecord $_ }
 })
 
@@ -12003,7 +12782,8 @@ $Window.Add_ContentRendered({
         Update-AutoRunScriptCopy
         # Saved store games make launch about a second faster; a stale list is refreshed once the window is idle
         $cacheAge = Import-StoreGamesCache
-        Update-Dashboard -Filter "ALL" -Progressive
+        try { Update-Dashboard -Filter "ALL" -Progressive }
+        finally { Stop-UiProgress }
         try { Repair-AutoBlockTaskTarget -Task $Script:ScanData.Task }
         catch { [void](Write-DiagnosticError -Source "TASK" -Context "Check Auto-Run target" -Target $TaskName -ErrorRecord $_) }
         Add-HookLog -Badge "[READY] " -Message "Choose a game from the list, or click 'Pick game window (3s)' and switch to the game. Then click 'Start watching' or 'Scan once'." -BadgeColor "Cyan"
