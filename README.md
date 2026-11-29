@@ -51,9 +51,18 @@ ZeroHook blocks those files at the Windows permission level, so they **can't be 
 ### Steam Fossilize can cost you every frame
 Steam's Fossilize Vulkan layer records the shaders a game builds. Normally that is cheap, but in some launches Steam turns on an extra recording mode that runs on every frame and hurts 1% lows. ZeroHook blocks it by default, and the Live DLL Hooks tab shows whether Steam turned that mode on for a running game.
 
+### RGB, fan and monitoring apps hurt your 1% lows
+Apps like Corsair iCUE, ASUS Armoury Crate, SignalRGB, MSI Center and NZXT CAM keep running while you play. To animate your lighting and show temperatures, they read sensors and talk to your RAM, motherboard, fans and GPU many times a second. Those reads often go over slow shared connections (the SMBus and the motherboard's embedded controller) or through the GPU driver, and a single read can take milliseconds and briefly hold up the driver or the CPU core your game is using.
+
+Your average FPS barely changes, which is why this is easy to miss. The short stalls show up as **frame-time spikes**: worse 1% and 0.1% lows and microstutter. Testers and vendors have traced stutter to exactly this, from sensor monitoring in iCUE to ASUS's lighting service and RGB sync apps.
+
+ZeroHook sets these services to Manual and stops the apps starting with Windows, so nothing polls in the background unless you open the app yourself. If your lighting resets without them, the **RGB protector** applies it at sign-in and closes the app again.
+
+> Use an on-screen monitor like MSI Afterburner or HWiNFO? Turning off the sensors you don't need (especially GPU power and embedded controller sensors) helps in the same way.
+
 ### Set it once, forget it
 - **Nothing left running:** ZeroHook doesn't sit in the tray using CPU or RAM while you play.
-- **Survives updates:** launcher updates can replace overlay files, and Steam re-enables its Vulkan layers every time it starts. The **Auto-Run** task (turned on by the Block buttons) re-applies your blocks 60 seconds after each logon and skips everything on your Exclusions List.
+- **Survives updates:** launcher updates can replace overlay files, and Steam re-enables its Vulkan layers every time it starts. The **Auto-Run** task (turned on by the Block buttons) re-applies your blocks 60 seconds after each logon and skips everything on your Exclusions List. To turn the Vulkan layers off again right away (for example after restarting Steam), click **Reapply** on the Vulkan Layers card.
 
 ---
 
@@ -76,11 +85,11 @@ Each option applies straight away when you tick or untick it, and Block Everythi
 |---|---|---|
 | **Block Steam Fossilize** | On | Blocks Steam's shader-recording Vulkan layer. Steam still downloads its shader pre-caches. |
 | **Block AI assistant services** | On | Sets the Claude and ChatGPT desktop apps' background services to Manual and stops Gemini starting with Windows. Chat keeps working. |
-| **Block telemetry** | On | Turns off tasks that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry, HP Insights Analytics, Autodesk's crash reporter, the AMD User Experience Program, AppsFlyer tracking IDs. |
-| **Block Windows extras** | Off | Turns off Windows telemetry (DiagTrack and its tasks), tips and suggestions, Widgets / news feed and Phone Link in the background. |
+| **Block telemetry** | On | Turns off tasks that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry, HP Insights Analytics, Autodesk's crash reporter, the AMD User Experience Program, AppsFlyer tracking IDs, and Windows' own feedback, Customer Experience Improvement Program and tips/promotions tasks. |
+| **Block Windows extras** | Off | Turns off the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, Widgets / news feed and Phone Link in the background. |
 | **Block background updaters** | Off | Turns off Edge, Google, Brave, Opera, Firefox, Ubisoft, NVIDIA App, AMD, Zoom, Overwolf, Foxit, K-Lite, Ryzen Master, Microsoft Office, OneDrive, Plex, MEGA, Autodesk Access and other background updaters. Office still updates from File > Account. |
 | **Game launchers** *(button)* | None | Choose which launchers may not start with Windows: Discord, EA app, Epic Games Launcher, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net. Each shows whether it starts with Windows now. Games still open their launcher when needed. Steam is never listed, because Auto-Run relies on it to keep Steam's Vulkan layers blocked. |
-| **RGB protector** *(experimental)* | Off | Your RGB apps stay blocked, but Auto-Run starts the ones you choose at sign-in, lets them set your lighting, then closes them again. Works with SignalRGB, Corsair iCUE, ASUS Armoury Crate / Aura and OpenRGB, with a **Test now** button. MSI is left out on purpose: ZeroHook never blocks MSI's `LEDKeeper2_Host`, which re-applies your saved Mystic Light lighting at startup. |
+| **RGB protector** *(experimental)* | Off | Your RGB apps stay blocked, but Auto-Run starts the ones you choose at sign-in, lets them set your lighting, then closes them again. Works with SignalRGB, Corsair iCUE, ASUS Armoury Crate / Aura, OpenRGB and MSI Mystic Light, with a **Test now** button. The apps start without admin rights, as they would at a normal sign-in; only a program installed in Program Files (such as OpenRGB, which needs it for RAM and motherboard lighting) starts as admin. **MSI Mystic Light** can be ticked too (off by default): MSI's LEDKeeper2 sets your saved lighting at sign-in but then stays running, so while it's ticked its sign-in task is turned off and Auto-Run starts and closes it instead. |
 
 - **Exclusions List:** items you tick are never blocked. Keeping an app's startup entry also keeps that app's services, so it doesn't ask for admin permission at every start. Quick selects for RGB & peripherals, controllers, Steam and Discord overlays, recording & streaming, FPS counters, cloud storage, AI assistants and background updaters, each showing how many items it covers.
 - **Restore Selected / Restore Everything:** undo single items or everything at once, with the same quick selects.
@@ -106,7 +115,8 @@ Crashes, freezes, graphics driver resets, blue screens, bad shutdowns and hardwa
 - Repeats of the same problem are grouped, with how many times it happened.
 - Click a type (crashes, freezes ...) to show only that type.
 - **Hide this app** for programs you don't care about; **NEW** marks problems since you last looked.
-- Read-only: ZeroHook never clears or changes Windows' logs.
+- **Mod logs:** when a modded game crashes or freezes, ZeroHook reads the **ReLimiter**, **UE4SS** and **ReShade** logs in the game's folder (Xbox app / Game Pass games included) and shows the warnings and errors from the session that crashed, the mods and add-ons that were loaded, and the crash dump UE4SS saved, if any.
+- Read-only: ZeroHook never clears or changes Windows' logs or the games' logs.
 
 ### Help, updates & troubleshooting
 - **Guide:** an in-app explanation of every option, tool and everything ZeroHook can block, plus common questions.
@@ -181,7 +191,7 @@ User and computer names are masked in reports. Please check the file yourself be
 ## Important Notes
 
 - **Anti-cheat & launchers:** changing permissions on launcher or overlay DLLs can, in rare cases, trigger launcher integrity checks, anti-cheat warnings or crashes in some online games. If a game misbehaves, restore that app's DLLs with **Restore Selected...** and add them to the Exclusions List.
-- **Service side effects:** stopping vendor services can pause RGB sync, fan/pump curves, peripheral macros or cloud sync (OneDrive, Dropbox) until they're restored. Use the **RGB & peripherals** or **Controller / gamepad** quick selects in the Exclusions List to keep them running, or try **RGB protector**. MSI Mystic Light lighting keeps working on its own, because ZeroHook never blocks MSI's `LEDKeeper2_Host`, which re-applies your saved lighting at startup (changing it still needs MSI Center).
+- **Service side effects:** stopping vendor services can pause RGB sync, fan/pump curves, peripheral macros or cloud sync (OneDrive, Dropbox) until they're restored. Use the **RGB & peripherals** or **Controller / gamepad** quick selects in the Exclusions List to keep them running, or try **RGB protector**. MSI Mystic Light lighting keeps working on its own, because Block Everything never blocks MSI's `LEDKeeper2_Host`, which re-applies your saved lighting at sign-in (changing it still needs MSI Center). LEDKeeper2 then stays running; tick MSI Mystic Light in RGB protector to have it closed once the lighting is set.
 - **Antivirus warnings:** some antivirus programs flag new or unsigned tools that change services and file permissions. Download ZeroHook only from this repository's Releases, where the full source is public.
 - **Fully auditable:** everything runs from the single `ZeroHook.ps1` script in this repository. Read it before you run it.
 
@@ -191,15 +201,15 @@ User and computer names are masked in reports. Please check the file yourself be
 
 Windows releases (`ZeroHook.exe`) are built from this repository by GitHub Actions ([release workflow](.github/workflows/release.yml)) from the tagged source, so the exe always matches the code you can read here. Each release also attaches `ZeroHook.ps1` and shows the SHA-256 of both files.
 
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). *(Applies once the project is accepted into the SignPath Foundation program; until then releases are unsigned.)*
+Releases are currently **not code-signed**, so Windows SmartScreen and some antivirus programs may warn about `ZeroHook.exe` the first time you run it. To check that your download is genuine, compare its SHA-256 with the one shown on the release page (`Get-FileHash .\ZeroHook.exe` in PowerShell), or run `ZeroHook.ps1` directly so you can read every line yourself. Signing will be added once a certificate is available for the project.
 
 | Role | Who |
 |---|---|
 | Committers and reviewers | GS ([GS-ZeroHook](https://github.com/GS-ZeroHook)) |
 | Approvers | GS ([GS-ZeroHook](https://github.com/GS-ZeroHook)) |
 
-Every signed release is approved by hand before it is signed.
+Every release is published by hand after its build has been reviewed.
 
 ### Privacy
 
-ZeroHook does not collect or send personal data. When you open it, it asks GitHub (`api.github.com`) whether a newer release of this repository exists; nothing about you or your PC is sent. You can turn this off by unticking **Check for updates on start** (bottom right); ZeroHook then contacts GitHub only when you click **Check for updates**. Updates are downloaded only from this repository's Releases, and only after you agree (or after you tick **Install updates automatically**). Windows Errors only reads Windows' own logs on your PC. Bug reports and system scans are saved on your PC and are only shared if you send them yourself.
+ZeroHook does not collect or send personal data. When you open it, it asks GitHub (`api.github.com`) whether a newer release of this repository exists; nothing about you or your PC is sent. You can turn this off by unticking **Check for updates on start** (bottom right); ZeroHook then contacts GitHub only when you click **Check for updates**. Updates are downloaded only from this repository's Releases, and only after you agree (or after you tick **Install updates automatically**). Windows Errors only reads Windows' own logs and the mod logs in your game folders, on your PC. Bug reports and system scans are saved on your PC and are only shared if you send them yourself.
