@@ -43,7 +43,9 @@ $LauncherProcesses = @(
     "NVIDIA Overlay", "nvsphelper64",
     "NZXT CAM", "SteelSeriesGG", "SteelSeriesGGEZ", "SteelSeriesEngine", "SteelSeriesPrism",
     # Xbox app running in the background, and HP's ad notifications ('HP Featured Offer')
-    "XboxPcAppFT", "XboxPcTray", "HPMediaNetwork"
+    "XboxPcAppFT", "XboxPcTray", "HPMediaNetwork",
+    # AMD Ryzen Master left open: it keeps reading the CPU's sensors through its driver while it runs
+    "AMD Ryzen Master"
 )
 
 $BaseSearchPaths = @(
@@ -104,6 +106,7 @@ $TargetDLLs = @(
     "RTSSHooks.dll", "RTSSHooks64.dll",
     "RTSSVkLayer32.dll", "RTSSVkLayer64.dll",
     "nvspcap.dll", "nvspcap64.dll", "amddvr64.dll",
+    "amdihk64.dll", "amdihk32.dll",
     "k_fps.dll", "k_fps64.dll",
     "DualSenseWirelessController.dll", "PS5Controller.dll"
 )
@@ -152,6 +155,9 @@ $LiveHookMap = @{
     "nvspcap.dll"                              = "NVIDIA"
     "nvspcap64.dll"                            = "NVIDIA"
     "amddvr64.dll"                             = "AMD"
+    # AMD Software's overlay hook, loaded into games by AMDRSServ.exe while AMD Software runs
+    "amdihk64.dll"                             = "AMD"
+    "amdihk32.dll"                             = "AMD"
 
     "relimiter.addon32"                        = "ReLimiter"
     "relimiter.addon64"                        = "ReLimiter"
@@ -629,10 +635,10 @@ $LiveHookFeatures = [ordered]@{
         Restart = "Restart the game if needed for a fresh module snapshot."
     }
     AMD = @{
-        Label   = "AMD Software In-Game Overlay / Instant Replay"
-        Off     = "AMD Software: Adrenalin Edition > Settings (Gear) > Preferences > disable In-Game Overlay."
-        Cost    = "Disables AMD overlay hotkey (Alt+R) and instant replay capture."
-        Restart = "Restart the game to verify."
+        Label   = "AMD Software overlay / Instant Replay"
+        Off     = "Tick Block: AMD overlay in ZeroHook, then restart Windows. AMD Software's background programs load this hook into games while they run; the In-Game Overlay switch in AMD Software only hides the overlay. To stop AMD Software's background programs too, tick Block: AMD Software."
+        Cost    = "AMD's in-game overlay, metrics overlay, recording and Instant Replay stop working. AMD Software and the graphics driver keep working."
+        Restart = "Restart Windows, then start the game again and check it here."
     }
     ReShade = @{
         Label   = "ReShade"
@@ -833,6 +839,26 @@ $DefaultBlockTelemetry = $true
 # Change this to $true to block them by default.
 $DefaultBlockUpdaters = $false
 
+# --- NZXT CAM (OPT-IN) ---
+# CAM also runs fan and pump curves, so it is not blocked unless the user ticks "Block NZXT CAM" in the
+# RGB protector window. PCs where an earlier version already blocked it keep it blocked (see Get-BlockNzxtCam).
+$DefaultBlockNzxtCam = $false
+
+# --- AMD SOFTWARE AT STARTUP (OPT-IN) ---
+# AMD Software's background programs (AMDRSServ.exe, amdow.exe) load AMD's overlay hook (amdihk64.dll) into games
+# while they run, whatever the In-Game Overlay switch says. Ticking "AMD Software" stops AMD Software starting with
+# Windows: the StartCN / StartCNBM tasks of the classic install, and the startup task of the Microsoft Store version.
+# The graphics driver is not touched. Off by default: AMD Software's metrics, recording and per-game controls then
+# need the app to be opened first.
+$DefaultBlockAmdSoftware = $false
+
+# --- AMD OVERLAY HOOK (OPT-IN) ---
+# Blocks only AMD's overlay hook (amdihk64.dll / amdihk32.dll, in System32, SysWOW64 and the driver's DriverStore
+# folder) the same way as NVIDIA's capture DLL, so AMD Software keeps running. Off by default until tested:
+# AMD Software's own Host Service (AMDRSServ.exe) loads this file too.
+$DefaultBlockAmdOverlay = $false
+$AmdSoftwarePackagePrefix = "AdvancedMicroDevicesInc-2.AMDRadeonSoftware_"
+
 # --- GAME LAUNCHERS AT STARTUP (OPT-IN, PER LAUNCHER) ---
 # The user picks which launchers may not start with Windows ('Game launchers' button). Games open their
 # launcher when needed, so nothing breaks. Steam is never listed: ZeroHook relies on Steam starting with
@@ -854,9 +880,10 @@ $DefaultRgbProtector = $false
 # Processes: process names closed after the wait (also anything running from the folder the app started from)
 # Exes:      used when no startup entry is found; Args go with them
 # NoLaunch:  the lighting comes from the app's services alone (ASUS LightingService), nothing to start
+# Tested:    confirmed working on real PCs (shown as TESTED in the RGB protector window; the others as NOT TESTED YET)
 $RgbProtectorProfiles = [ordered]@{
     "SIGNALRGB" = @{ Name = "SignalRGB"; Match = "signalrgb|vortxengine"; Processes = @("SignalRgb", "SignalRgbLauncher");
-                     Exes = @("$env:LOCALAPPDATA\VortxEngine\SignalRgbLauncher.exe"); Args = ""; Wait = 45; NoLaunch = $false }
+                     Exes = @("$env:LOCALAPPDATA\VortxEngine\SignalRgbLauncher.exe"); Args = ""; Wait = 45; NoLaunch = $false; Tested = $true }
     "ICUE"      = @{ Name = "Corsair iCUE"; Match = "corsair|icue"; Processes = @("iCUE", "iCUEDevicePluginHost");
                      Exes = @("$env:ProgramFiles\Corsair\Corsair iCUE5 Software\iCUE.exe", "$env:ProgramFiles\Corsair\CORSAIR iCUE 4 Software\iCUE.exe",
                               "${env:ProgramFiles(x86)}\Corsair\CORSAIR iCUE Software\iCUE.exe"); Args = ""; Wait = 45; NoLaunch = $false }
@@ -865,22 +892,50 @@ $RgbProtectorProfiles = [ordered]@{
     "OPENRGB"   = @{ Name = "OpenRGB"; Match = "openrgb"; Processes = @("OpenRGB");
                      Exes = @("$env:ProgramFiles\OpenRGB\OpenRGB.exe", "${env:ProgramFiles(x86)}\OpenRGB\OpenRGB.exe", "$env:LOCALAPPDATA\Programs\OpenRGB\OpenRGB.exe");
                      Args = "--startminimized"; Wait = 20; NoLaunch = $false }
-    # MSI's LEDKeeper2 is started at sign-in by MSI's own task and stays running. Off by default (DefaultOff):
-    # while it is ticked, that task is turned off (see Sync-RgbMsiTask). AdoptRunning: if it is already
-    # running (the first sign-in after ticking it), it is closed instead of being skipped.
+    # MSI's LEDKeeper2 is started at sign-in by MSI's own task ("MSI Task Host - LEDKeeper2_Host") and stays running.
+    # Block Everything turns that task off like any other startup item. AdoptRunning: if it is already running
+    # (the first sign-in before the task was blocked), it is closed instead of being skipped.
     "MSI"       = @{ Name = "MSI Mystic Light"; Match = "ledkeeper2"; Processes = @("LEDKeeper2");
                      Exes = @("${env:ProgramFiles(x86)}\MSI\MSI Center\Mystic Light\LEDKeeper2.exe", "$env:ProgramFiles\MSI\MSI Center\Mystic Light\LEDKeeper2.exe");
-                     Args = ""; Wait = 30; NoLaunch = $false; DefaultOff = $true; AdoptRunning = $true }
+                     Args = ""; Wait = 30; NoLaunch = $false; AdoptRunning = $true; Tested = $true }
+    # Gigabyte: RGB Fusion 2 (RGBFusion.exe, GvLedServices) or the RGB part of GIGABYTE Control Center (GCC.exe).
+    # Gigabyte boards keep the lighting in the board's own controller after the app is ended, which is how
+    # ZeroHook closes it (closing RGB Fusion the normal way can turn the lights off instead).
+    "GIGABYTE"  = @{ Name = "Gigabyte RGB Fusion / Control Center"; Match = "rgbfusion|rgb fusion|rgb_fusion|gvledservice|easytuneengineservice|\\gigabyte\\control center\\gcc\.exe|\\controlcenter\\gcc\.exe";
+                     Processes = @("RGBFusion", "RGB_Fusion", "GvLedServices", "Check_Kill", "Check_Live", "GCC");
+                     Exes = @("${env:ProgramFiles(x86)}\GIGABYTE\RGBFusion\RGBFusion.exe", "$env:ProgramFiles\GIGABYTE\RGBFusion\RGBFusion.exe",
+                              "$env:ProgramFiles\GIGABYTE\Control Center\GCC.exe", "$env:ProgramFiles\ControlCenter\GCC.exe");
+                     Args = ""; Wait = 30; NoLaunch = $false }
 }
-# MSI: Block Everything never touches LEDKeeper2_Host (see $NeverBlockRegex). Only RGB protector does, when
-# MSI Mystic Light is ticked.
+# RGB apps that RGB protector does not start, with the reason. Listed in the RGB protector window (no tick box)
+# so nobody thinks they were forgotten. Match: regex on ZeroHook's targets; Exes: install paths. Either shows "Found".
+#   NOT NEEDED    the hardware keeps the lighting without the app, so blocking it is all that's needed
+#   NOT POSSIBLE  the devices can't keep the lighting: it only shows while the app runs
+#   NOT INCLUDED  the app does more than lighting (fans, pumps), so closing it after sign-in isn't safe
+$RgbInfoOnlyApps = @(
+    @{ Name = "ASRock Polychrome Sync"; Kind = "NOT NEEDED"; Match = "polychrome|asrrgbled"
+       Exes = @("${env:ProgramFiles(x86)}\ASRock Utility\ASRRGBLED\Bin\AsrPolychromeRGB.exe")
+       Text = "ASRock boards keep the lighting set in Polychrome Sync on their own, even with the app closed or uninstalled. Block Everything is all you need." }
+    @{ Name = "Logitech G HUB"; Kind = "NOT NEEDED"; Match = "lghub|logitech g hub"; Exes = @("$env:ProgramFiles\LGHUB\lghub.exe")
+       Text = "Turn on On-Board Memory Mode for your device in G HUB (gear icon on the device's page). The device then keeps its lighting and settings without G HUB running." }
+    @{ Name = "Kingston FURY CTRL"; Kind = "NOT NEEDED"; Match = "fury ctrl|furyctrl|furycontroller"; Exes = @()
+       Text = "Set your Kingston FURY RGB memory from your motherboard's RGB app instead (MSI Mystic Light, ASUS Aura, Gigabyte RGB Fusion or ASRock Polychrome). Kingston supports all four, and RGB protector starts the MSI, ASUS and Gigabyte ones." }
+    @{ Name = "Razer Synapse"; Kind = "NOT POSSIBLE"; Match = "razer|synapse"; Exes = @()
+       Text = "Razer devices don't keep custom lighting in their memory: as soon as Synapse closes they go back to their built-in effect (usually spectrum cycling). To keep your Razer lighting, add Synapse to the Exclusions List." }
+    @{ Name = "SteelSeries GG"; Kind = "NOT POSSIBLE"; Match = "steelseries"; Exes = @()
+       Text = "GG's Prism lighting isn't saved on the devices, so it only shows while GG runs. To keep it, add GG to the Exclusions List." }
+    @{ Name = "Lian Li L-Connect 3"; Kind = "NOT INCLUDED"; Match = "l-connect|lian-li|lian_li"
+       Exes = @("$env:ProgramFiles\Lian-Li\L-Connect 3\L-Connect 3.exe", "$env:ProgramFiles\L-Connect 3\L-Connect 3.exe")
+       Text = "L-Connect 3 also controls your fan speeds. After it closes, the fans stay at the last speed it set, so closing it after sign-in could leave them slow while you play. ZeroHook leaves L-Connect 3 running." }
+    @{ Name = "NZXT CAM"; Kind = "NOT INCLUDED"; Match = "nzxt|(?<![a-z])cam(?![a-z])"; Exes = @(); OptKey = "NZXT"
+       Text = "CAM also runs your fan and pump curves, so it has to keep running, and ZeroHook doesn't block it. If you only use CAM for lighting (your cooling runs from the motherboard or BIOS), tick Block NZXT CAM." }
+)
 # Never blocked, whatever the patterns below match:
-#   LEDKeeper2_Host  re-applies the saved MSI Mystic Light lighting at startup
 #   MSI OLED Care    MSI Center's burn-in protection for OLED screens (a logon task, or a service on some
 #                    installs): it shifts and dims static parts of the screen, and blocking it could let
 #                    an OLED panel burn in without the user noticing
-$NeverBlockRegex = '(?i)LEDKeeper2_Host|MSI_OLED|\\OLED Care\\'
-$RgbMsiNote = "MSI Mystic Light is off by default: MSI's LEDKeeper2 applies your saved lighting at sign-in and then stays running in the background. Tick it to have it started and closed again like the others. While it is ticked, MSI's LEDKeeper2 sign-in task is turned off; untick it (or turn RGB protector or Auto-Run off) and the task is turned back on."
+$NeverBlockRegex = '(?i)MSI_OLED|\\OLED Care\\'
+$RgbMsiNote = "MSI Mystic Light: MSI's LEDKeeper2 sets your saved lighting at sign-in and then keeps running in the background (about 120 MB). Block Everything turns it off like the other RGB apps; keep MSI Mystic Light ticked here so your lighting is still set at sign-in."
 $RgbProtectorMinWait = 10
 $RgbProtectorMaxWait = 180
 $RgbTestResultFile = Join-Path $env:TEMP "ZeroHook-RgbTest.json"
@@ -923,7 +978,7 @@ $OptionalBlockCategories = [ordered]@{
         # SoftLanding tasks only schedule tips, suggestions and promotions, so they are here (on by default) and
         # not under Windows extras: nothing stops working without them
         Tasks    = @("\Mozilla\*Default Browser Agent*", "\GoogleUserPEH\*",
-                     "\Microsoft\Office\OfficeTelemetryAgent*", "\NvTmRep*", "\HP\Consent Manager Launcher*",
+                     "\Microsoft\Office\OfficeTelemetryAgent*", "\Microsoft\Office\Office Performance Monitor", "\NvTmRep*", "\HP\Consent Manager Launcher*",
                      "\StartAUEP",
                      "\Microsoft\Windows\Customer Experience Improvement Program\*",
                      "\Microsoft\Windows\Feedback\Siuf\*",
@@ -934,7 +989,8 @@ $OptionalBlockCategories = [ordered]@{
         Services = @("edgeupdate", "edgeupdatem", "GoogleUpdaterService*", "GoogleUpdaterInternalService*",
                      "gupdate", "gupdatem", "MozillaMaintenance", "brave", "bravem", "NordUpdaterService",
                      "OverwolfUpdater", "FoxitReaderUpdateService*", "FoxitPDFReaderUpdateService*",
-                     "PlexUpdateService", "OneDrive Updater Service")
+                     "PlexUpdateService", "OneDrive Updater Service",
+                     "IntuitUpdateService*")    # QuickBooks / TurboTax background updates (they still update when opened)
         Run      = @("GoogleUpdaterTaskUser*", "*\GoogleUpdater\*\updater.exe*",
                      "BrotherSoftwareUpdateNotification", "*\Brother\SoftwareUpdateNotification\*",
                      "CometUpdaterTaskUser*",
@@ -969,6 +1025,20 @@ $OptionalBlockCategories = [ordered]@{
     }
 }
 
+# NZXT CAM: fan and pump control as well as lighting, so opt-in (ticked on the NZXT CAM row in RGB protector)
+$OptionalBlockCategories["NZXT"] = @{
+    Label    = "Block NZXT CAM"
+    Services = @("NZXT*", "CAMHelper*", "CAMService")
+    Run      = @("NZXT.CAM", "*\NZXT CAM\*")
+    Tasks    = @("\NZXT*")
+}
+$OptionalBlockCategories["AMDSW"] = @{
+    Label    = "Block AMD Software at startup"
+    Services = @()
+    Run      = @("*AMDRadeonSoftware*")    # the Store version's startup task (listed as a startup entry, see Get-PackagedStartupItems)
+    Tasks    = @("\StartCN", "\StartCNBM")
+}
+
 # Game launchers the user can stop from starting with Windows. Each becomes its own opt-in category
 # (LAUNCHER_<key>), so it is blocked, restored and listed like the other options.
 $GameLauncherProfiles = [ordered]@{
@@ -978,7 +1048,7 @@ $GameLauncherProfiles = [ordered]@{
     "GOG"       = @{ Name = "GOG Galaxy";          Run = @("GalaxyClient", "*\GOG Galaxy\GalaxyClient.exe*") }
     "UBISOFT"   = @{ Name = "Ubisoft Connect";     Run = @("Ubisoft Game Launcher", "*\UbisoftConnect.exe*") }
     "RIOT"      = @{ Name = "Riot Client";         Run = @("RiotClient", "*\RiotClientServices.exe*") }
-    "BATTLENET" = @{ Name = "Battle.net";          Run = @("*\Battle.net Launcher.exe*") }
+    "BATTLENET" = @{ Name = "Battle.net";          Run = @("Battle.net", "*\Battle.net Launcher.exe*", "*\Battle.net\Battle.net.exe*") }
 }
 foreach ($glKey in $GameLauncherProfiles.Keys) {
     $OptionalBlockCategories["LAUNCHER_$glKey"] = @{
@@ -987,7 +1057,7 @@ foreach ($glKey in $GameLauncherProfiles.Keys) {
 }
 
 $StartupUtilityKeywords = @(
-    "msi center", "msicenter", "mystic light", "mysticlight", "mystic_light", "dragon center", "lightkeeper",
+    "msi center", "msicenter", "mystic light", "mysticlight", "mystic_light", "dragon center", "lightkeeper", "ledkeeper2",
     "kingston", "fury ctrl", "furyctrl", "furycontroller",
     "samsung magician", "samsungmagician",
     "armoury crate", "armourycrate", "aura", "asus", "rog live",
@@ -1079,7 +1149,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.1.3"
+$AppVersion             = "1.1.4"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -1101,6 +1171,31 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.1.4"
+        Date     = "November 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "RGB protector: Gigabyte RGB Fusion and the RGB part of GIGABYTE Control Center can now be started and closed like the other RGB apps. Gigabyte boards keep the lighting after the app is ended.",
+                "RGB protector: a new 'Other RGB apps' list explains why ASRock Polychrome Sync, Logitech G HUB and Kingston FURY CTRL aren't needed, why Razer Synapse and SteelSeries GG can't be supported (their devices only show custom lighting while the app runs), and why Lian Li L-Connect 3 and NZXT CAM are left running (they also control fans).",
+                "New option, Block: AMD overlay (shown only on PCs with AMD graphics). It blocks AMD's overlay hook (amdihk64.dll / amdihk32.dll) so it can't load into your games, the same way ZeroHook blocks NVIDIA's capture DLL. AMD Software keeps running; its in-game overlay, metrics overlay and recording stop working. Not tested yet.",
+                "New option, Block: AMD Software (shown only on PCs with AMD Software). It stops AMD Software starting with Windows, so its background programs don't load AMD's overlay hook (amdihk64.dll) into your games. AMD's own In-Game Overlay switch only hides the overlay. The graphics driver keeps working, and AMD's metrics, recording and per-game controls work again once you open AMD Software yourself. Works with the classic install and the Microsoft Store version. Not tested yet."
+            )
+            "Improved" = @(
+                "Live Hook now detects AMD's overlay hook (amdihk64.dll) in your games, and the crash analysis no longer mistakes it for part of the graphics driver.",
+                "RGB protector: apps confirmed working on real PCs (SignalRGB, MSI Mystic Light) are marked TESTED, the others NOT TESTED YET.",
+                "Auto-Run now applies all blocks first and starts your RGB apps after. Before, Steam's Vulkan layers and the other blocks waited until the RGB apps had finished (20 to 45 seconds), so a game started right after sign-in could still load with them on.",
+                "NZXT CAM is no longer blocked by default, because it also runs fan and pump curves. If you only use it for lighting, tick Block NZXT CAM on its row in the RGB protector window. PCs where an earlier version already blocked it keep it blocked.",
+                "Block telemetry now also covers Office Performance Monitor (collects Office diagnostic and performance data), and Background updaters covers Intuit Update Service (QuickBooks, TurboTax).",
+                "Background Launchers: AMD Ryzen Master is listed when it's left open, with a tip to close it before playing. It keeps reading the CPU's sensors while it runs; settings applied in it stay on after it closes.",
+                "Gigabyte: when GIGABYTE Update Service keeps coming back after every restart, the log explains how to turn off 'APP Center Download & Install' in the BIOS, which reinstalls it.",
+                "MSI Mystic Light now works like the other RGB apps. Block Everything turns off MSI's LEDKeeper2 sign-in task, which set your lighting and then kept running in the background (about 120 MB), and it shows under MSI in the Exclusions List and Restore Selected. MSI Mystic Light is ticked by default in RGB protector, so with RGB protector on your lighting is still set at sign-in."
+            )
+            "Fixed" = @(
+                "Block Battle.net at startup didn't find Battle.net's usual startup entry (Battle.net.exe), only the older Battle.net Launcher.exe one."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.1.3"
         Date     = "November 2026"
@@ -2937,7 +3032,7 @@ function Get-AppGroupName {
     if ([string]::IsNullOrWhiteSpace($Text)) { return "OTHER" }
     $s = $Text.ToLowerInvariant()
     if ($s -match "diagtrack|compatibility appraiser|programdataupdater|customer experience improvement|\\feedback\\siuf|\\autochk\\proxy|diskdiagnosticdatacollector|\\softlanding\\") { return "WINDOWS" }
-    if ($s -match "googleuserpeh|platform_experience_helper|default browser agent|officetelemetryagent|(?<![a-z])nvtmrep|hptouchpointanalytics|autodesk cer|cer_service|consent manager launcher|(?<![a-z])af_(counter|uuid)_|(?<![a-z])auep|startauep") { return "TELEMETRY" }
+    if ($s -match "googleuserpeh|platform_experience_helper|default browser agent|officetelemetryagent|office performance monitor|operfmon|(?<![a-z])nvtmrep|hptouchpointanalytics|autodesk cer|cer_service|consent manager launcher|(?<![a-z])af_(counter|uuid)_|(?<![a-z])auep|startauep") { return "TELEMETRY" }
     if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|onedrive updater service|adskaccesscore") { return "BACKGROUND UPDATERS" }
     if ($s -match "(?<![a-z])gemini(?![a-z])") { return "GEMINI" }
     if ($s -match "send to onenote|onenotem\.exe|office startup boost") { return "MICROSOFT OFFICE" }
@@ -2960,7 +3055,7 @@ function Get-AppGroupName {
     if ($s -match "(?<![a-z])obs(?![a-z])|streamlabs|graphics-hook") { return "OBS / STREAMLABS" }
     if ($s -match "rtss|rivatuner") { return "RTSS / RIVATUNER" }
     if ($s -match "nvidia|nvspcap") { return "NVIDIA" }
-    if ($s -match "\\amd\\|amddvr|startdvr|rsservcmd|radeonsoftware|amdrsserv|amdrssrcext") { return "AMD" }
+    if ($s -match "\\amd\\|amddvr|startdvr|(?<![a-z])startcn|amdihk|ryzen ?master|rsservcmd|radeonsoftware|amdrsserv|amdrssrcext") { return "AMD" }
     if ($s -match "hewlett-packard|hp support assistant|hpapphelpercap|hpdiagscap|hpnetworkcap|hpsysinfocap|hp comm recover|hpprintscandoctor|hpmedianetwork") { return "HP" }
     if ($s -match "mcafee") { return "MCAFEE" }
     if ($s -match "microsoftedgeautolaunch") { return "MICROSOFT EDGE" }
@@ -3542,6 +3637,21 @@ function Get-OverlayDLLs {
         }
     }
 
+    # AMD's overlay hook: System32 / SysWOW64 copies and the copies in the AMD display driver's DriverStore folders.
+    # Only looked for once 'AMD overlay' has been ticked (to block them, or to find copies to put back after unticking).
+    $amdOvlOn = [bool](Get-BlockAmdOverlay)
+    if ($amdOvlOn -or (Test-AmdOverlayEverSet)) {
+    foreach ($amdHook in @("$sys32Path\amdihk64.dll", "$sysWow64Path\amdihk32.dll")) {
+        if ($amdHook -and (Test-Path -LiteralPath $amdHook -PathType Leaf)) { & $addFile (Get-Item -LiteralPath $amdHook -ErrorAction SilentlyContinue) }
+    }
+    $repo = "$env:SystemRoot\System32\DriverStore\FileRepository"
+    foreach ($drvDir in @(Get-ChildItem -LiteralPath $repo -Directory -Filter "u*.inf_amd64_*" -ErrorAction SilentlyContinue)) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $drvDir.FullName -Recurse -Depth 1 -File -Filter "amdihk*.dll" -ErrorAction SilentlyContinue)) {
+            if ($f.Name -in @("amdihk64.dll", "amdihk32.dll")) { & $addFile $f }
+        }
+    }
+    }
+
     $Results = [System.Collections.Generic.List[object]]::new()
     foreach ($F in $Found) {
         $IsBlocked = $false
@@ -3555,6 +3665,8 @@ function Get-OverlayDLLs {
         } catch {
             [void](Write-DiagnosticError -Source "SCAN" -Context "Read DLL ACL" -Target $F.FullName -ErrorRecord $_)
         }
+        # With 'AMD overlay' unticked, only blocked copies are listed (so they can be put back); others are not counted
+        if (-not $IsBlocked -and -not $amdOvlOn -and (Test-IsAmdOverlayItem $F.Name)) { continue }
         [void]$Results.Add([PSCustomObject]@{ Name = $F.Name; FullName = $F.FullName; IsBlocked = $IsBlocked })
         Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "DLL $($F.Name) | Blocked=$IsBlocked | Size=$($F.Length) | Modified=$($F.LastWriteTime.ToString('yyyy-MM-dd')) | $($F.FullName)"
     }
@@ -3659,6 +3771,93 @@ function Set-BlockUpdaters {
     Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Block background updaters set to $Enabled." -ForceTrim
 }
 
+# Block NZXT CAM (opt-in). The first time, the setting follows what earlier versions did on this PC:
+# if CAM Service is already set to Manual or Disabled, CAM stays blocked; otherwise it is left running.
+function Get-BlockNzxtCam {
+    if ($Script:NzxtSettingCache -and ([DateTime]::UtcNow - $Script:NzxtSettingCache.Time).TotalSeconds -lt 10) {
+        return $Script:NzxtSettingCache.Value
+    }
+    $value = [bool]$DefaultBlockNzxtCam
+    $s = Read-ZeroHookSettings
+    if ($s -and $s.PSObject.Properties['BlockNzxtCam']) {
+        $value = [bool]$s.BlockNzxtCam
+    } else {
+        $cam = Get-Service -Name "CAMService" -ErrorAction SilentlyContinue
+        if ($cam) {
+            $value = ("$($cam.StartType)" -in @("Manual", "Disabled"))
+            try { Save-ZeroHookSetting -Name 'BlockNzxtCam' -Value $value } catch { }
+            Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Block NZXT CAM set to $value (CAM Service was $($cam.StartType))." -ForceTrim
+        }
+    }
+    $Script:NzxtSettingCache = [PSCustomObject]@{ Value = $value; Time = [DateTime]::UtcNow }
+    return $value
+}
+
+function Set-BlockNzxtCam {
+    param([bool]$Enabled)
+    Save-ZeroHookSetting -Name 'BlockNzxtCam' -Value $Enabled
+    $Script:NzxtSettingCache = [PSCustomObject]@{ Value = $Enabled; Time = [DateTime]::UtcNow }
+    Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Block NZXT CAM set to $Enabled." -ForceTrim
+}
+
+# Block AMD's overlay hook DLLs (opt-in). Cached for 10 seconds.
+function Get-BlockAmdOverlay {
+    if ($Script:AmdOvlSettingCache -and ([DateTime]::UtcNow - $Script:AmdOvlSettingCache.Time).TotalSeconds -lt 10) {
+        return $Script:AmdOvlSettingCache.Value
+    }
+    $value = [bool]$DefaultBlockAmdOverlay
+    $s = Read-ZeroHookSettings
+    if ($s -and $s.PSObject.Properties['BlockAmdOverlay']) { $value = [bool]$s.BlockAmdOverlay }
+    $Script:AmdOvlSettingCache = [PSCustomObject]@{ Value = $value; Time = [DateTime]::UtcNow }
+    return $value
+}
+
+function Set-BlockAmdOverlay {
+    param([bool]$Enabled)
+    Save-ZeroHookSetting -Name 'BlockAmdOverlay' -Value $Enabled
+    $Script:AmdOvlSettingCache = [PSCustomObject]@{ Value = $Enabled; Time = [DateTime]::UtcNow }
+    Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Block AMD overlay set to $Enabled." -ForceTrim
+}
+
+# True once the 'AMD overlay' checkbox has been used on this PC
+function Test-AmdOverlayEverSet {
+    $s = Read-ZeroHookSettings
+    return [bool]($s -and $s.PSObject.Properties['BlockAmdOverlay'])
+}
+
+function Test-IsAmdOverlayItem {
+    param([string]$Text)
+    return (-not [string]::IsNullOrWhiteSpace($Text)) -and ($Text -match '(?i)amdihk(32|64)\.dll')
+}
+
+# Block AMD Software at startup (opt-in). Cached for 10 seconds.
+function Get-BlockAmdSoftware {
+    if ($Script:AmdSwSettingCache -and ([DateTime]::UtcNow - $Script:AmdSwSettingCache.Time).TotalSeconds -lt 10) {
+        return $Script:AmdSwSettingCache.Value
+    }
+    $value = [bool]$DefaultBlockAmdSoftware
+    $s = Read-ZeroHookSettings
+    if ($s -and $s.PSObject.Properties['BlockAmdSoftware']) { $value = [bool]$s.BlockAmdSoftware }
+    $Script:AmdSwSettingCache = [PSCustomObject]@{ Value = $value; Time = [DateTime]::UtcNow }
+    return $value
+}
+
+function Set-BlockAmdSoftware {
+    param([bool]$Enabled)
+    Save-ZeroHookSetting -Name 'BlockAmdSoftware' -Value $Enabled
+    $Script:AmdSwSettingCache = [PSCustomObject]@{ Value = $Enabled; Time = [DateTime]::UtcNow }
+    Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Block AMD Software at startup set to $Enabled." -ForceTrim
+}
+
+# AMD Software installed: the classic install (Program Files\AMD\CNext) or the Microsoft Store version
+function Test-AmdSoftwareInstalled {
+    if (Test-Path -LiteralPath "$env:ProgramFiles\AMD\CNext\CNext\RadeonSoftware.exe") { return $true }
+    foreach ($root in @(Get-PackagedStartupRoots)) {
+        if (@(Get-ChildItem -Path $root -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like "$AmdSoftwarePackagePrefix*" }).Count) { return $true }
+    }
+    return [bool](Get-ChildItem -Path "$env:ProgramFiles\WindowsApps" -Directory -Filter "AdvancedMicroDevicesInc-2.AMDRadeonSoftware_*" -ErrorAction SilentlyContinue | Select-Object -First 1)
+}
+
 # Which game launchers (keys of $GameLauncherProfiles) may not start with Windows. Cached for 10 seconds.
 function Get-BlockedGameLaunchers {
     if ($Script:LaunchersSettingCache -and ([DateTime]::UtcNow - $Script:LaunchersSettingCache.Time).TotalSeconds -lt 10) {
@@ -3739,39 +3938,6 @@ function Get-RgbProtectorSelectedKeys {
     return @($RgbProtectorProfiles.Keys | Where-Object { -not $RgbProtectorProfiles[$_].DefaultOff })
 }
 
-# MSI Mystic Light: LEDKeeper2 normally runs from MSI's sign-in task ("MSI Task Host - LEDKeeper2_Host") and
-# stays in the background. While MSI is ticked, RGB protector is on and Auto-Run exists, that task is turned
-# off and Auto-Run starts LEDKeeper2 itself, then closes it. Otherwise the task is turned back on, but only if
-# ZeroHook turned it off (setting RgbMsiTaskOff), never one the user turned off. Returns a line for the log, or "".
-function Get-LedKeeperTasks {
-    return @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
-        $_.TaskName -match 'LEDKeeper2' -or @($_.Actions | Where-Object { "$($_.Execute)" -match 'LEDKeeper2\.exe' }).Count
-    })
-}
-
-function Sync-RgbMsiTask {
-    $msg = ""
-    try {
-        $want = [bool]((Get-RgbProtectorEnabled) -and (@(Get-RgbProtectorSelectedKeys) -contains "MSI") -and (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue))
-        $s = Read-ZeroHookSettings
-        $ours = [bool]($s -and $s.PSObject.Properties['RgbMsiTaskOff'] -and $s.RgbMsiTaskOff)
-        foreach ($t in @(Get-LedKeeperTasks)) {
-            try {
-                if ($want -and "$($t.State)" -ne "Disabled") {
-                    Disable-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName -ErrorAction Stop | Out-Null
-                    $msg = "MSI's LEDKeeper2 sign-in task is off. Auto-Run starts LEDKeeper2 at sign-in and closes it again."
-                    Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "Turned off task $($t.TaskPath)$($t.TaskName) (MSI Mystic Light ticked in RGB protector)."
-                } elseif (-not $want -and $ours -and "$($t.State)" -eq "Disabled") {
-                    Enable-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName -ErrorAction Stop | Out-Null
-                    $msg = "MSI's LEDKeeper2 sign-in task is on again, so LEDKeeper2 starts with Windows as before."
-                    Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "Turned task $($t.TaskPath)$($t.TaskName) back on (MSI Mystic Light no longer used by RGB protector)."
-                }
-            } catch { [void](Write-DiagnosticError -Source "RGB" -Context "Turn MSI LEDKeeper2 task $(if ($want) { 'off' } else { 'on' })" -Target "$($t.TaskPath)$($t.TaskName)" -ErrorRecord $_) }
-        }
-        if ($want -ne $ours) { Save-ZeroHookSetting -Name "RgbMsiTaskOff" -Value $want }
-    } catch { Write-DiagnosticSkip -Source "RGB" -Context "Sync MSI LEDKeeper2 task" -Target "LEDKeeper2_Host" -ErrorRecord $_ }
-    return $msg
-}
 
 function Get-RgbProtectorWait {
     param([string]$Key)
@@ -3806,13 +3972,20 @@ function Split-StartupCommand {
 }
 
 # The RGB apps ZeroHook knows, with what it found for each: its services, how to start it, and whether it can be used
+# Text an RGB app's Match regex is checked against: the target's name, details, command, file and (for tasks) program
+function Get-RgbTargetText {
+    param($Target)
+    $taskExe = if ($Target.Kind -eq "TASK") { @($Target.RawObject.Actions | ForEach-Object { "$($_.Execute)" }) -join " " } else { "" }
+    return "$($Target.Id) $($Target.DetailText) $($Target.RawObject.Command) $($Target.RawObject.FullPath) $taskExe"
+}
+
 function Get-RgbProtectorApps {
     param($Targets = $null)
-    if ($null -eq $Targets) { $Targets = @(Get-BlockTargets -Kinds @("SVC", "RUN", "SHORTCUT") -ExcludedIds @(Get-SavedExclusions)) }
+    if ($null -eq $Targets) { $Targets = @(Get-BlockTargets -Kinds @("SVC", "RUN", "SHORTCUT", "TASK") -ExcludedIds @(Get-SavedExclusions)) }
     $selected = @(Get-RgbProtectorSelectedKeys)
     foreach ($key in $RgbProtectorProfiles.Keys) {
         $p = $RgbProtectorProfiles[$key]
-        $mine = @($Targets | Where-Object { $_.Kind -in @("SVC", "RUN", "SHORTCUT") -and ("$($_.Id) $($_.DetailText) $($_.RawObject.Command) $($_.RawObject.FullPath)" -match $p.Match) })
+        $mine = @($Targets | Where-Object { $_.Kind -in @("SVC", "RUN", "SHORTCUT", "TASK") -and ((Get-RgbTargetText $_) -match $p.Match) })
         $services = @($mine | Where-Object { $_.Kind -eq "SVC" -and -not $_.IsExcluded })
         $launch = $null
         if (-not $p.NoLaunch) {
@@ -3828,6 +4001,18 @@ function Get-RgbProtectorApps {
                             $launch = [PSCustomObject]@{ Exe = $lnk.TargetPath; Args = "$($lnk.Arguments)"; From = "startup shortcut" }; break
                         }
                     } catch { Write-DiagnosticSkip -Source "RGB" -Context "Read startup shortcut" -Target $t.RawObject.FullPath -ErrorRecord $_ }
+                }
+            }
+            if (-not $launch) {
+                # Apps started by a scheduled task (MSI LEDKeeper2, GIGABYTE Control Center): the task's own program and arguments
+                foreach ($t in @($mine | Where-Object { $_.Kind -eq "TASK" })) {
+                    foreach ($act in @($t.RawObject.Actions)) {
+                        $exe = [Environment]::ExpandEnvironmentVariables("$($act.Execute)").Trim('"')
+                        if ($exe -and $exe -match '(?i)\.exe$' -and (Test-Path -LiteralPath $exe -PathType Leaf)) {
+                            $launch = [PSCustomObject]@{ Exe = $exe; Args = "$($act.Arguments)"; From = "scheduled task" }; break
+                        }
+                    }
+                    if ($launch) { break }
                 }
             }
             if (-not $launch) {
@@ -3860,7 +4045,6 @@ function Get-RgbProtectorAppStatus {
     if (-not $App.Installed) { return "Not found on this PC" }
     if ($App.Excluded) { return "On your Exclusions List, so it already starts with Windows" }
     if (Test-RgbIcueServiceOnly $App) { return "Found: only the Corsair service (CorsairDeviceControlService), not the iCUE app" }
-    if ($App.Key -eq "MSI" -and $App.Launch) { return "Found: starts LEDKeeper2.exe. While ticked, MSI's LEDKeeper2 sign-in task is turned off" }
     $parts = @()
     if ($App.Launch) { $parts += "starts $([IO.Path]::GetFileName($App.Launch.Exe))" }
     if ($App.Services.Count) { $parts += "$($App.Services.Count) service(s)" }
@@ -4165,6 +4349,8 @@ function Get-OptionalCategoryEnabled {
     if ($Key -eq "WINDOWS") { return [bool](Get-BlockWindowsExtras) }
     if ($Key -eq "TELEMETRY") { return [bool](Get-BlockTelemetry) }
     if ($Key -eq "UPDATERS") { return [bool](Get-BlockUpdaters) }
+    if ($Key -eq "NZXT") { return [bool](Get-BlockNzxtCam) }
+    if ($Key -eq "AMDSW") { return [bool](Get-BlockAmdSoftware) }
     if ($Key -like "LAUNCHER_*") { return (@(Get-BlockedGameLaunchers) -contains $Key.Substring(9)) }
     return $false
 }
@@ -4284,7 +4470,40 @@ function Get-UtilityStartupItems {
             }
         }
     }
+    foreach ($pkg in @(Get-PackagedStartupItems)) {
+        $optKey = Get-OptionalCategoryKey -Kind "RUN" -Item $pkg
+        if ($optKey -and ($IncludeOptional -or (Get-OptionalCategoryEnabled $optKey))) { $Items += $pkg }
+    }
     return $Items
+}
+
+# Where Windows keeps the on/off state of Microsoft Store apps' startup tasks (Task Manager > Startup apps).
+# Under SYSTEM, each signed-in user's classes hive (HKU\<SID>_Classes).
+function Get-PackagedStartupRoots {
+    $tail = "Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData"
+    $roots = @(Get-UserHiveRoots)
+    if ($roots.Count -eq 1 -and $roots[0] -eq "HKCU:") { return @("HKCU:\Software\Classes\$tail") }
+    return @($roots | ForEach-Object { "$($_)_Classes\$tail" })
+}
+
+# Startup tasks of the Store apps ZeroHook knows (only AMD Software for now), listed as startup entries.
+# State: 0 off, 1 turned off by the user, 2 on, 3 off by policy, 4 on by policy. Policy states are left alone.
+function Get-PackagedStartupItems {
+    $found = @()
+    foreach ($root in @(Get-PackagedStartupRoots)) {
+        foreach ($pkg in @(Get-ChildItem -Path $root -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like "$AmdSoftwarePackagePrefix*" })) {
+            foreach ($task in @(Get-ChildItem -LiteralPath $pkg.PSPath -ErrorAction SilentlyContinue)) {
+                $state = (Get-ItemProperty -LiteralPath $task.PSPath -Name "State" -ErrorAction SilentlyContinue).State
+                if ($null -eq $state -or [int]$state -in @(3, 4)) { continue }
+                $statePath = "$root\$($pkg.PSChildName)\$($task.PSChildName)"
+                $found += [PSCustomObject]@{
+                    Name = "AMD Software (Store app startup task $($task.PSChildName))"; Command = "$($pkg.PSChildName)\$($task.PSChildName)"
+                    RunPath = $root; ApprovedPath = $statePath; AppxStatePath = $statePath; IsDisabled = ([int]$state -ne 2)
+                }
+            }
+        }
+    }
+    return $found
 }
 
 function Get-UtilityStartupShortcuts {
@@ -4986,6 +5205,12 @@ function Get-HookDiskState {
         if ($optAcl) { foreach ($rule in $optAcl.Access) { if (Test-IsEveryoneDenyRule $rule) { return "BLOCKED" } } }
         return "OPTIONAL"
     }
+    if ((Test-IsAmdOverlayItem $name) -and -not (Get-BlockAmdOverlay)) {
+        $optAcl = $null
+        try { $optAcl = Get-Acl -LiteralPath $Path -ErrorAction Stop } catch { Write-DiagnosticSkip -Source "LIVEHOOK" -Context "Read AMD overlay DLL state" -Target $Path -ErrorRecord $_ }
+        if ($optAcl) { foreach ($rule in $optAcl.Access) { if (Test-IsEveryoneDenyRule $rule) { return "BLOCKED" } } }
+        return "OPTIONAL"
+    }
     $cached = $Script:DiskStateCache[$Path]
     if ($cached -and ([DateTime]::UtcNow - $cached.Time).TotalSeconds -lt 10) { return $cached.State }
     $state = "ACTIVE"
@@ -5089,12 +5314,12 @@ function Get-LiveHookFeatureKey {
     if ([string]::IsNullOrWhiteSpace($ModuleName)) { return $null }
     $name = $ModuleName.ToLowerInvariant()
 
-    # Ignore System32 / SysWOW64 modules except the NVIDIA and AMD capture DLLs
+    # Ignore System32 / SysWOW64 modules except the NVIDIA and AMD capture and overlay DLLs
     if (-not [string]::IsNullOrWhiteSpace($ModulePath)) {
         $modDir = [IO.Path]::GetDirectoryName($ModulePath)
         $sys32  = Join-Path $env:SystemRoot "System32"
         $sysWow = Join-Path $env:SystemRoot "SysWOW64"
-        if (($modDir -ieq $sys32 -or $modDir -ieq $sysWow) -and ($name -notin @("nvspcap.dll", "nvspcap64.dll", "amddvr64.dll"))) {
+        if (($modDir -ieq $sys32 -or $modDir -ieq $sysWow) -and ($name -notin @("nvspcap.dll", "nvspcap64.dll", "amddvr64.dll", "amdihk64.dll", "amdihk32.dll"))) {
             return $null
         }
     }
@@ -5331,6 +5556,7 @@ function Get-BlockTargets {
     if ($Kinds -contains "DLL") {
         foreach ($f in @(Get-OverlayDLLs)) {
             if ($skipFossilize -and (Test-IsSteamFossilizeItem $f.Name)) { continue }
+            if ((-not $IncludeOptional) -and (Test-IsAmdOverlayItem $f.Name) -and -not (Get-BlockAmdOverlay)) { continue }
             [void]$list.Add((New-BlockTarget -Id "DLL|$($f.FullName)" -Kind "DLL" -App (Get-AppGroupName "$($f.Name) $($f.FullName)") `
                 -DetailText "[Overlay DLL] $($f.Name)  ($(Hide-Username $f.FullName))" -LogName (Hide-Username $f.FullName) `
                 -IsBlocked $f.IsBlocked -RawObject $f -ExcludedIds $ExcludedIds))
@@ -5544,6 +5770,11 @@ function Set-TargetBlocked {
             Stop-ServiceQuick -Name $o.Name
         }
         "RUN" {
+            if ($o.PSObject.Properties['AppxStatePath'] -and $o.AppxStatePath) {
+                # 1 = turned off by the user, as Task Manager does
+                Set-ItemProperty -LiteralPath $o.AppxStatePath -Name "State" -Value 1 -Type DWord
+                return
+            }
             $disabledBytes = [byte[]](0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
             if (-not (Test-Path $o.ApprovedPath)) { New-Item -Path $o.ApprovedPath -Force | Out-Null }
             Set-ItemProperty -Path $o.ApprovedPath -Name $o.Name -Value $disabledBytes -Type Binary
@@ -5601,6 +5832,11 @@ function Set-TargetRestored {
             return $true
         }
         "RUN" {
+            if ($o.PSObject.Properties['AppxStatePath'] -and $o.AppxStatePath) {
+                if (-not (Test-Path -LiteralPath $o.AppxStatePath)) { return $false }
+                Set-ItemProperty -LiteralPath $o.AppxStatePath -Name "State" -Value 2 -Type DWord
+                return $true
+            }
             if (-not (Test-Path $o.ApprovedPath)) { return $false }
             $enabledBytes = [byte[]](0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
             Set-ItemProperty -Path $o.ApprovedPath -Name $o.Name -Value $enabledBytes -Type Binary
@@ -5629,6 +5865,24 @@ $null = Get-SavedExclusions
 
 # With the setting off, Steam Fossilize items blocked earlier (by an older ZeroHook, or before the
 # setting was turned off) are put back to default. -Quiet writes to the diagnostic log only.
+# With 'AMD overlay' unticked, AMD's overlay hook DLLs blocked earlier are put back
+function Restore-AmdOverlayTargets {
+    param([switch]$Quiet)
+    $restored = 0
+    $targets = @(Get-BlockTargets -Kinds @("DLL") -IncludeOptional | Where-Object { $_.IsBlocked -and (Test-IsAmdOverlayItem $_.Id) })
+    foreach ($t in $targets) {
+        try {
+            if (Set-TargetRestored -Target $t) { $restored++ }
+            Write-DiagnosticLog -Level "INFO" -Source "AMD" -Message "Restored, AMD overlay blocking is off: $($t.LogName)"
+            if (-not $Quiet) { Add-Log -Badge "[RESTORED][AMD] " -Message $t.LogName -BadgeColor "Cyan" -NoScroll -NoDiag }
+        } catch {
+            $errCtx = Write-DiagnosticError -Source "AMD" -Context "Restore DLL" -Target $t.Id -ErrorRecord $_
+            if (-not $Quiet) { Add-Log -Badge "[FAILED RESTORE][AMD] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag }
+        }
+    }
+    return $restored
+}
+
 function Restore-SteamFossilizeTargets {
     param([switch]$Quiet)
     $restored = 0
@@ -5666,19 +5920,6 @@ if ($AutoBlock) {
     $abStage = "start"
     Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Starting scheduled AutoBlock run (respecting exclusions). User context: $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)" -ForceTrim
     try {
-        # MSI's LEDKeeper2 task off or on to match RGB protector (an MSI Center update can turn it back on)
-        $msiSync = Sync-RgbMsiTask
-        if ($msiSync) { Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "[RGB] $msiSync" }
-        # RGB protector first: the apps set the lighting, are closed again, and the blocks below then apply as usual
-        if (Get-RgbProtectorEnabled) {
-            $abStage = "RGB protector"
-            try {
-                foreach ($r in @(Invoke-RgbProtectorApply -Keys @(Get-RgbProtectorSelectedKeys))) {
-                    $lvl = if ($r.Status -eq "FAILED") { "WARN" } else { "INFO" }
-                    Write-DiagnosticLog -Level $lvl -Source "AUTOBLOCK" -Message "[RGB $($r.Status)] $($r.Name) - $($r.Detail)"
-                }
-            } catch { [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "RGB protector" -Target "RgbProtector" -ErrorRecord $_) }
-        }
         $abStage = "load exclusions"
         $ExcludedIds = @(Get-SavedExclusions)
         $abStage = "find targets"
@@ -5690,6 +5931,12 @@ if ($AutoBlock) {
             $abStage = "restore Steam Fossilize"
             $fossilRestored = Restore-SteamFossilizeTargets -Quiet
             Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Steam Fossilize blocking is off; restored $fossilRestored item(s) blocked earlier."
+            $abStage = "apply blocks"
+        }
+        if (-not (Get-BlockAmdOverlay) -and (Test-AmdOverlayEverSet)) {
+            $abStage = "restore AMD overlay"
+            $amdRestored = Restore-AmdOverlayTargets -Quiet
+            if ($amdRestored) { Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "AMD overlay blocking is off; restored $amdRestored DLL(s) blocked earlier." }
             $abStage = "apply blocks"
         }
         foreach ($t in $abTargets) {
@@ -5731,6 +5978,18 @@ if ($AutoBlock) {
                 $errCount++
                 [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "Block $($t.Kind)" -Target $t.Id -ErrorRecord $_)
             }
+        }
+        # RGB protector last: the blocks above take about 2 seconds, so Steam's Vulkan layers and the rest are off
+        # before the apps get their 20-45 seconds. The apps start their own (now Manual) services, set the lighting,
+        # and are closed again with those services, which stay Manual.
+        if (Get-RgbProtectorEnabled) {
+            $abStage = "RGB protector"
+            try {
+                foreach ($r in @(Invoke-RgbProtectorApply -Keys @(Get-RgbProtectorSelectedKeys))) {
+                    $lvl = if ($r.Status -eq "FAILED") { "WARN" } else { "INFO" }
+                    Write-DiagnosticLog -Level $lvl -Source "AUTOBLOCK" -Message "[RGB $($r.Status)] $($r.Name) - $($r.Detail)"
+                }
+            } catch { [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "RGB protector" -Target "RgbProtector" -ErrorRecord $_) }
         }
         $abStage = "done"
         if ($errCount -gt 0) { $abExitCode = 2 }
@@ -6715,6 +6974,10 @@ $ThemeResources
                                       ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, the Widgets board and news feed, and Phone Link running in the background. Widgets and Phone Link changes take effect after you sign out. Off by default."/>
                             <CheckBox x:Name="ChkBlockUpdaters" Content="Updaters" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet and Visual Studio updaters, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's updater service and Autodesk Access. Office still updates from File > Account. Firefox and Opera still update when opened; Chrome and Edge stop checking in the background (open their About page to update). Off by default."/>
+                            <CheckBox x:Name="ChkBlockAmdOverlay" Content="AMD overlay" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
+                                      ToolTip="Block AMD overlay: blocks AMD's overlay hook (amdihk64.dll / amdihk32.dll) so it can't load into your games, the same way ZeroHook blocks NVIDIA's capture DLL. AMD Software keeps running with its tuning and per-game settings; its in-game overlay, metrics overlay and recording stop working. Restart Windows afterwards. Not tested yet."/>
+                            <CheckBox x:Name="ChkBlockAmdSoftware" Content="AMD Software" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
+                                      ToolTip="Block AMD Software at startup: stops AMD Software (Adrenalin) starting with Windows, so its background programs (AMDRSServ.exe, amdow.exe) don't load AMD's overlay hook (amdihk64.dll) into your games. AMD's In-Game Overlay switch only hides the overlay. Your graphics driver keeps working; AMD's metrics overlay, recording, Instant Replay and per-game controls work again once you open AMD Software yourself. If you undervolt or overclock your graphics card in AMD Software, leave this unticked: your tuning may not be applied at sign-in. Takes effect after a restart. Not tested yet."/>
                         </WrapPanel>
                         </DockPanel>
                         <Button x:Name="BtnBlockAll" Content="Block Everything" Background="#15803D" BorderBrush="#16A34A" Height="36" Padding="20,4"
@@ -6913,6 +7176,8 @@ $BtnFossilizeInfo     = $Window.FindName("BtnFossilizeInfo")
 $ChkBlockAiServices   = $Window.FindName("ChkBlockAiServices")
 $ChkBlockTelemetry    = $Window.FindName("ChkBlockTelemetry")
 $ChkBlockUpdaters     = $Window.FindName("ChkBlockUpdaters")
+$ChkBlockAmdSoftware  = $Window.FindName("ChkBlockAmdSoftware")
+$ChkBlockAmdOverlay   = $Window.FindName("ChkBlockAmdOverlay")
 $TxtCardDllSub        = $Window.FindName("TxtCardDllSub")
 $TxtCardVulkanSub     = $Window.FindName("TxtCardVulkanSub")
 $TxtCardSvcSub        = $Window.FindName("TxtCardSvcSub")
@@ -8212,7 +8477,7 @@ $OverlayApps = @(
        Folders = @("${env:ProgramFiles(x86)}\RivaTuner Statistics Server") },
     @{ Name = "NVIDIA"; Group = "NVIDIA"; Files = @("nvspcap.dll", "nvspcap64.dll")
        Folders = @("$env:ProgramFiles\NVIDIA Corporation") },
-    @{ Name = "AMD"; Group = "AMD"; Files = @("amddvr64.dll")
+    @{ Name = "AMD"; Group = "AMD"; Files = @("amddvr64.dll", "amdihk64.dll", "amdihk32.dll")
        Folders = @("$env:ProgramFiles\AMD") }
 )
 
@@ -8405,7 +8670,7 @@ $ThemeResources
         "ZeroHook sets their services to Manual and stops the apps starting with Windows, so nothing polls in the background unless you open the app yourself. If your lighting resets without them, the RGB protector applies it at sign-in and closes the app again.",
         "Use an on-screen monitor (MSI Afterburner, HWiNFO)? Turning off the sensors you do not need, especially GPU power and embedded controller sensors, helps the same way."
     )
-    Add-GuideCard $block "Services ($($TargetServicePatterns.Count) name patterns)" @(($TargetServicePatterns -join ", "), "Always skipped: MSI's LEDKeeper2_Host (re-applies your saved Mystic Light lighting) and MSI OLED Care (MSI Center's burn-in protection for OLED screens).", "The options add more services; their lists are further down.")
+    Add-GuideCard $block "Services ($($TargetServicePatterns.Count) name patterns)" @(($TargetServicePatterns -join ", "), "Always skipped: MSI OLED Care (MSI Center's burn-in protection for OLED screens).", "The options add more services; their lists are further down.")
     Add-GuideCard $block "Startup entries, shortcuts and tasks" @("Names containing: $($StartupUtilityKeywords -join ', ')", "Short words ($($WholeWordStartupKeywords -join ', ')) only match as whole words.")
     Add-GuideCard $block "Background processes (listed only, never closed)" @(($LauncherProcesses -join ", "), "The activity log adds a tip when one of these is running: how to turn off NVIDIA Overlay in the NVIDIA app, or that an app whose startup is blocked can simply be closed or will be gone after a restart.")
     # What each option covers, from the same lists ZeroHook blocks with
@@ -8422,7 +8687,7 @@ $ThemeResources
     Add-GuideCard $block "Option: Game launchers at startup" @($GameLauncherProfiles.Keys | ForEach-Object {
         "$($GameLauncherProfiles[$_].Name): $(@($GameLauncherProfiles[$_].Run) -join ', ')$(if (@(Get-BlockedGameLaunchers) -contains $_) { '  (blocked)' })"
     }) -Pill (New-GuideStatePill (@(Get-BlockedGameLaunchers).Count -gt 0))
-    Add-GuideCard $block "Option: RGB protector (experimental)" @("Never blocks anything itself. Starts these apps at sign-in, then closes them: $(@($RgbProtectorProfiles.Values | ForEach-Object { $_.Name }) -join ', ').", $RgbMsiNote) -Pill (New-GuideStatePill (Get-RgbProtectorEnabled))
+    Add-GuideCard $block "Option: RGB protector (experimental)" @("Never blocks anything itself. Starts these apps at sign-in, then closes them: $(@($RgbProtectorProfiles.Values | ForEach-Object { if ($_.Tested) { "$($_.Name) (tested)" } else { $_.Name } }) -join ', ').", "Not started, with the reason in the RGB protector window: $(@($RgbInfoOnlyApps | ForEach-Object { $_.Name }) -join ', ').", $RgbMsiNote) -Pill (New-GuideStatePill (Get-RgbProtectorEnabled))
 
     $tips = $InfoWin.FindName("TipsPanel")
     Add-GuideCard $tips "Steam client settings worth turning off" @(
@@ -8519,7 +8784,7 @@ $ThemeResources
     )
     Add-GuideCard $faq "My RGB lighting went back to rainbow or default" @(
         "Many RGB devices only keep your lighting while their app runs. If your device has onboard memory (for example Corsair Device Memory Mode), save your lighting there. Otherwise try RGB protector, or exclude the RGB app.",
-        "MSI Mystic Light keeps your saved lighting without any of this: Block Everything never blocks MSI's LEDKeeper2_Host, which re-applies it at sign-in. It stays running afterwards; tick MSI Mystic Light in RGB protector to have it closed once the lighting is set."
+        "MSI Mystic Light: LEDKeeper2 sets your saved lighting at sign-in and then keeps running. Block Everything turns it off like the other RGB apps, so keep MSI Mystic Light ticked in RGB protector to have your lighting set at sign-in."
     )
     Add-GuideCard $faq "Something I blocked came back" @(
         "App updates, reinstalls and Steam launches can switch items on again. Auto-Run blocks them again 60 seconds after each sign-in, or click Block again."
@@ -8573,7 +8838,7 @@ function Update-OverlayStatusPanel {
 
     foreach ($row in @($rows | Sort-Object Rank, { $_.App.Name })) {
         $files = @($row.Found | Sort-Object FullName | ForEach-Object {
-            $state = if ($_.IsBlocked) { "BLOCKED" } elseif (Test-ItemExcluded -Id "DLL|$($_.FullName)" -ExcludedIds $excludedIds) { "EXCLUDED" } elseif ((Test-IsSteamFossilizeItem $_.Name) -and -not (Get-BlockSteamFossilize)) { "OPTIONAL" } else { "ACTIVE" }
+            $state = if ($_.IsBlocked) { "BLOCKED" } elseif (Test-ItemExcluded -Id "DLL|$($_.FullName)" -ExcludedIds $excludedIds) { "EXCLUDED" } elseif ((Test-IsSteamFossilizeItem $_.Name) -and -not (Get-BlockSteamFossilize)) { "OPTIONAL" } elseif ((Test-IsAmdOverlayItem $_.Name) -and -not (Get-BlockAmdOverlay)) { "OPTIONAL" } else { "ACTIVE" }
             [PSCustomObject]@{ State = $state; Path = (Hide-Username $_.FullName) }
         })
         $blocked = @($files | Where-Object { $_.State -eq "BLOCKED" }).Count
@@ -8676,7 +8941,7 @@ $StopCodeNames = @{
 }
 
 # GPU driver user-mode and kernel modules (NVIDIA, AMD, Intel)
-$GpuDriverModuleRegex = '^(nvwgf2um|nvoglv|nvd3dum|nvgpucomp|nvlddmkm|nvcuda|amdxx|amdxc|atiumd|atidxx|amdvlk|aticfx|amdihk|igd|ig\d+icd|igvk|igxe|igc)'
+$GpuDriverModuleRegex = '^(nvwgf2um|nvoglv|nvd3dum|nvgpucomp|nvlddmkm|nvcuda|amdxx|amdxc|atiumd|atidxx|amdvlk|aticfx|igd|ig\d+icd|igvk|igxe|igc)'
 $WindowsRuntimeModules = @("ntdll.dll", "kernelbase.dll", "kernel32.dll", "ucrtbase.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "combase.dll", "user32.dll", "win32u.dll")
 
 function Get-EventPropText {
@@ -10755,17 +11020,6 @@ function Render-PerAppSummary {
             $Entries += & $newEntry (Get-AppGroupName "$($Task.TaskPath)$($Task.TaskName)") "TASK" ("$($Task.TaskPath)$($Task.TaskName)".TrimStart('\')) "" `
                 $taskState $taskLevel "$($Task.TaskPath)$($Task.TaskName) [$($Task.State)]"
         }
-        # MSI LEDKeeper2: shown with what it does, not counted as something to block
-        $msiTicked = (Get-RgbProtectorEnabled) -and (@(Get-RgbProtectorSelectedKeys) -contains "MSI")
-        foreach ($Task in @($D.LedKeeperTasks)) {
-            if (-not $Task) { continue }
-            $off = ("$($Task.State)" -eq "Disabled")
-            if ($off -and $msiTicked) { $lkState = "OFF - RGB PROTECTOR STARTS AND CLOSES IT"; $lkLevel = "Optional" }
-            elseif ($off) { $lkState = "OFF - LIGHTING NOT SET AT SIGN-IN"; $lkLevel = "Optional" }
-            else { $lkState = "NOT BLOCKED - SETS YOUR LIGHTING"; $lkLevel = "Optional" }
-            $Entries += & $newEntry "MSI" "TASK" ("$($Task.TaskPath)$($Task.TaskName)".TrimStart('\')) "" `
-                $lkState $lkLevel "$($Task.TaskPath)$($Task.TaskName) [$($Task.State)]"
-        }
     }
     if ($CategoryFilter -in @("ALL", "STARTUP")) {
         $winOff = -not (Get-BlockWindowsExtras)
@@ -10896,6 +11150,10 @@ function Render-PerAppSummary {
             if ($first.Kind -in @("GAMEBAR", "PROCESS")) { $line = $names } else { $line = "${kindLabel}: $names" }
             Add-Log -Badge "  [$($first.State)] " -Message $line -Detail $folderText -BadgeColor $col -MsgColor "Gray" -NoScroll -NoDiag
         }
+        # Gigabyte boards with 'APP Center Download & Install' on put GIGABYTE Update Service back from the BIOS at every start
+        if ($Grp.Name -eq "GIGABYTE" -and @($items | Where-Object { "$($_.Name)" -match '(?i)GigabyteUpdateService' }).Count) {
+            Add-Log -Badge "  [TIP] " -Message "If GIGABYTE Update Service keeps coming back after every restart, your motherboard installs it from the BIOS. Turn off 'APP Center Download & Install Configuration' in the BIOS (usually under Settings > IO Ports or Peripherals). Security researchers recommend turning it off too." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+        }
         # Running processes are never closed; say what the user can do about them
         if ($procs.Count -gt 0) {
             $procNames = @($procs | ForEach-Object { "$($_.Name)" })
@@ -10904,6 +11162,9 @@ function Render-PerAppSummary {
             }
             if (@($procNames | Where-Object { $_ -match '(?i)^XboxPc(AppFT|Tray)' }).Count) {
                 Add-Log -Badge "  [TIP] " -Message "The Xbox app keeps running in the background. To stop it, open the Xbox app > Settings > App and turn off 'Launch Xbox when I start my computer' and 'On close, minimize the app to the system tray' (or turn Xbox off in Windows Settings > Apps > Startup). Game Pass games still start without it running." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+            }
+            if (@($procNames | Where-Object { $_ -match '(?i)^AMD Ryzen Master' }).Count) {
+                Add-Log -Badge "  [TIP] " -Message "AMD Ryzen Master keeps reading your CPU's sensors while it is open, even minimized. Those constant reads can cost 1% lows, so close it before you play. Settings you applied in it stay on after you close it." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
             if (@($procNames | Where-Object { $_ -match '(?i)^HPMediaNetwork' }).Count) {
                 Add-Log -Badge "  [TIP] " -Message "HP Media Network shows HP's 'Featured Offer' ad notifications. Turn off offers in myHP > Privacy, or turn off its notifications in Windows Settings > System > Notifications." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
@@ -10935,7 +11196,7 @@ $Script:UiBusy = $false
 $Script:ProgressYieldSw = [System.Diagnostics.Stopwatch]::StartNew()
 $ProgressLockedControls = @("BtnBlockAll", "BtnBlockOverlaysOnly", "BtnCustomBlock", "BtnRestoreSelected", "BtnRestoreAll",
                             "BtnToggleTask", "BtnGameLaunchers", "BtnRgbProtector", "BtnRefresh",
-                            "ChkBlockFossilize", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockUpdaters",
+                            "ChkBlockFossilize", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockUpdaters", "ChkBlockAmdOverlay", "ChkBlockAmdSoftware",
                             "CmbAppFilter", "BtnQuickFilter", "BtnOverlayStatus", "BtnReapplyVulkan")
 
 function Set-ProgressControlsEnabled {
@@ -11132,8 +11393,6 @@ function Update-Dashboard {
     & $step "Services"
 
     $VendorTasks = @(Get-UtilityScheduledTasks -AllTasks $AllTasks -IncludeOptional)
-    # MSI's LEDKeeper2 task: never blocked, but shown in the log (RGB protector can turn it off)
-    $LedKeeperTasks = @($AllTasks | Where-Object { $_.TaskName -match 'LEDKeeper2' -or @($_.Actions | Where-Object { "$($_.Execute)" -match 'LEDKeeper2\.exe' }).Count })
     # Opt-in startup entries and tasks only count while their setting is on
     $CountedRun = @($StartupItems | Where-Object { -not [string]::IsNullOrWhiteSpace("$($_.Command)") -and -not (Test-OptionalItemOff -Kind "RUN" -Item $_) })
     $CountedTasks = @($VendorTasks | Where-Object { -not (Test-OptionalItemOff -Kind "TASK" -Item $_) })
@@ -11168,7 +11427,7 @@ function Update-Dashboard {
     $Script:ScanData = @{
         Task = $Task; Dlls = $Dlls; VulkanLayers = $VulkanLayers; GameBarOff = $GameBarOff
         Services = $Services; StartupItems = $StartupItems; Shortcuts = $Shortcuts
-        VendorTasks = $VendorTasks; RunningProcs = $RunningProcs; LedKeeperTasks = $LedKeeperTasks
+        VendorTasks = $VendorTasks; RunningProcs = $RunningProcs
         WindowsPolicies = $WindowsPolicies
         StoreGamesCount = @($Script:DetectedStoreGames).Count
         Time = [DateTime]::UtcNow
@@ -11422,11 +11681,9 @@ function Invoke-ToggleRgbProtector {
     $enabled = $Enabled
     Set-RgbProtectorEnabled -Enabled $enabled
     Update-RgbProtectorButton
-    $msiSync = Sync-RgbMsiTask
     if (-not $enabled) {
         Clear-Log "ACTIVITY LOG - RGB PROTECTOR OFF"
         Add-Log -Badge "[SETTING] " -Message "RGB protector is off. Your RGB apps stay blocked and are no longer started at sign-in." -BadgeColor "Cyan"
-        if ($msiSync) { Add-Log -Badge "[RGB] " -Message $msiSync -BadgeColor "Purple" }
         return
     }
     Clear-Log "ACTIVITY LOG - RGB PROTECTOR ON (EXPERIMENTAL)"
@@ -11445,8 +11702,7 @@ function Invoke-ToggleRgbProtector {
         Add-Log -Badge "[NOTE] " -Message "Auto-Run is off. RGB protector runs as part of Auto-Run, so turn Auto-Run on as well." -BadgeColor "Yellow" -NoScroll
     }
     Add-Log -Message "Animated effects, and devices that need the app running (many keyboards and mice), go back to their own default when the app closes. Use Test now in the RGB protector window to see the result." -MsgColor "Muted" -NoScroll
-    if ($msiSync) { Add-Log -Badge "[RGB] " -Message $msiSync -BadgeColor "Purple" -NoScroll }
-    Add-Log -Message $RgbMsiNote -MsgColor "Muted" -NoScroll
+    if (@($apps | Where-Object { $_.Key -eq "MSI" }).Count) { Add-Log -Message $RgbMsiNote -MsgColor "Muted" -NoScroll }
     Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
 }
 
@@ -11561,7 +11817,7 @@ $ThemeResources
     }
 
     & $addHeading "HOW IT WORKS" "#38BDF8"
-    & $addText "Your RGB apps stay blocked, so they don't run in the background while you play."
+    & $addText "Your RGB apps stay blocked, so they don't run in the background while you play. While running, they keep polling sensors and talking to your RAM, motherboard and fans to update lighting and temperatures. Those small, constant interruptions can cost 1% lows and cause uneven frame pacing."
     & $addText "About a minute after you sign in, Auto-Run starts the apps ticked below, waits while they send your lighting to your devices, then closes them and their services again."
     & $addText "Their startup entries stay off the whole time, so a crash or power cut changes nothing."
 
@@ -11571,7 +11827,7 @@ $ThemeResources
     & $addText "Your lighting appears about a minute after sign-in, not straight away."
 
     & $addHeading "TIP" "#4ADE80"
-    & $addText "If your devices have onboard memory (Corsair Device Memory Mode, Razer onboard profiles), save your lighting there. Then they keep it without the app."
+    & $addText "If your devices have onboard memory (Corsair Device Memory Mode, Logitech On-Board Memory Mode), save your lighting there. Then they keep it without the app."
     & $addText "Click Test now to see the result before your next restart. It works whether RGB protector is on or off."
 
     & $addHeading "YOUR RGB APPS" "#C084FC"
@@ -11598,7 +11854,8 @@ $ThemeResources
         $conflictNote.Visibility = if ($notes.Count) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
     }
     # Apps found on this PC first; apps that aren't installed are shown unticked and greyed out below them
-    $allApps = @(Get-RgbProtectorApps)
+    $rgbTargets = @(Get-BlockTargets -Kinds @("SVC", "RUN", "SHORTCUT", "TASK") -ExcludedIds @(Get-SavedExclusions))
+    $allApps = @(Get-RgbProtectorApps -Targets $rgbTargets)
     foreach ($a in @(@($allApps | Where-Object { $_.Installed }) + @($allApps | Where-Object { -not $_.Installed }))) {
         $g = New-Object System.Windows.Controls.Grid
         $g.Margin = [System.Windows.Thickness]::new(0, 4, 0, 6)
@@ -11607,7 +11864,17 @@ $ThemeResources
         [void]$g.ColumnDefinitions.Add($c1); [void]$g.ColumnDefinitions.Add($c2)
         $left = New-Object System.Windows.Controls.StackPanel
         $chk = New-Object System.Windows.Controls.CheckBox
-        $chk.Content = $a.Name; $chk.IsChecked = ($a.Selected -and $a.Installed); $chk.IsEnabled = $a.Installed
+        # Name with a TESTED / NOT TESTED YET pill: TESTED apps are confirmed working on real PCs
+        $nameRow = New-Object System.Windows.Controls.StackPanel
+        $nameRow.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+        $nameText = New-Object System.Windows.Controls.TextBlock
+        $nameText.Text = $a.Name; $nameText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [void]$nameRow.Children.Add($nameText)
+        $pill = if ($a.Profile.Tested) { New-UiPill -Text "TESTED" -Background "#14532D" -Foreground "#4ADE80" -Width 64 } else { New-UiPill -Text "NOT TESTED YET" -Background "#27272A" -Foreground "#A1A1AA" -Width 100 }
+        $pill.Margin = [System.Windows.Thickness]::new(10, 2, 0, 0); $pill.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $pill.ToolTip = if ($a.Profile.Tested) { "Confirmed working on real PCs." } else { "Should work the same way, but hasn't been confirmed on a real PC yet. Use Test now to check." }
+        [void]$nameRow.Children.Add($pill)
+        $chk.Content = $nameRow; $chk.IsChecked = ($a.Selected -and $a.Installed); $chk.IsEnabled = $a.Installed
         $chk.FontSize = 13.5; $chk.FontWeight = [System.Windows.FontWeights]::SemiBold
         $info = New-Object System.Windows.Controls.TextBlock
         $info.Text = Get-RgbProtectorAppStatus $a
@@ -11629,7 +11896,7 @@ $ThemeResources
         [System.Windows.Controls.Grid]::SetColumn($left, 0); [System.Windows.Controls.Grid]::SetColumn($right, 1)
         [void]$g.Children.Add($left); [void]$g.Children.Add($right)
         [void]$panel.Children.Add($g)
-        $rows += [PSCustomObject]@{ Key = $a.Key; Check = $chk; Box = $box; ServiceOnly = [bool](Test-RgbIcueServiceOnly $a); Installed = [bool]$a.Installed; WasSelected = [bool]$a.Selected }
+        $rows += [PSCustomObject]@{ Key = $a.Key; Check = $chk; Box = $box; ServiceOnly = [bool](Test-RgbIcueServiceOnly $a); Installed = [bool]$a.Installed; WasSelected = [bool]$a.Selected; Name = $a.Name }
         $chk.Add_Click({
             Invoke-UiAction "RGB protector: app ticked" -Quiet {
                 & $updateConflict
@@ -11637,20 +11904,96 @@ $ThemeResources
                 $keys = @(& $tickedKeys)
                 Save-ZeroHookSetting -Name "RgbProtectorApps" -Value @($keys)
                 Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "RGB protector apps: $(if ($keys.Count) { $keys -join ', ' } else { 'none' })."
-                $msiSync = Sync-RgbMsiTask
-                $shown = @($rows | Where-Object { $_.Installed -and $_.Check.IsChecked } | ForEach-Object { $_.Check.Content })
-                $status.Text = "Saved: $(if ($shown.Count) { $shown -join ', ' } else { 'no apps ticked' }).$(if ($msiSync) { " $msiSync" })"
+                $shown = @($rows | Where-Object { $_.Installed -and $_.Check.IsChecked } | ForEach-Object { $_.Name })
+                $status.Text = "Saved: $(if ($shown.Count) { $shown -join ', ' } else { 'no apps ticked' })."
                 $status.Foreground = $bc.ConvertFromString("#4ADE80")
             }
         })
     }
     & $updateConflict
     [void]$panel.Children.Add($conflictNote)
-    $msiNote = New-Object System.Windows.Controls.TextBlock
-    $msiNote.Text = $RgbMsiNote
-    $msiNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $msiNote.FontSize = 12; $msiNote.LineHeight = 17
-    $msiNote.Foreground = $bc.ConvertFromString("#9CA3AF"); $msiNote.Margin = [System.Windows.Thickness]::new(6, 6, 0, 4)
-    [void]$panel.Children.Add($msiNote)
+    if (@($allApps | Where-Object { $_.Key -eq "MSI" -and $_.Installed }).Count) {
+        $msiNote = New-Object System.Windows.Controls.TextBlock
+        $msiNote.Text = $RgbMsiNote
+        $msiNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $msiNote.FontSize = 12; $msiNote.LineHeight = 17
+        $msiNote.Foreground = $bc.ConvertFromString("#9CA3AF"); $msiNote.Margin = [System.Windows.Thickness]::new(6, 6, 0, 4)
+        [void]$panel.Children.Add($msiNote)
+    }
+
+    # RGB apps RGB protector doesn't start, with the reason, so nobody thinks they were forgotten (no tick box)
+    & $addHeading "OTHER RGB APPS" "#9CA3AF"
+    $infoIntro = New-Object System.Windows.Controls.TextBlock
+    $infoIntro.Text = "RGB protector doesn't start these. Here's why, and what to do instead."
+    $infoIntro.TextWrapping = [System.Windows.TextWrapping]::Wrap; $infoIntro.FontSize = 12.5
+    $infoIntro.Foreground = $bc.ConvertFromString("#D4D4D8"); $infoIntro.Margin = [System.Windows.Thickness]::new(6, 0, 0, 6)
+    [void]$panel.Children.Add($infoIntro)
+    $kindColors = @{
+        "NOT NEEDED"   = @{ Bg = "#0C4A6E"; Fg = "#38BDF8"; Tip = "The hardware keeps your lighting without the app, so blocking it is all that's needed." }
+        "NOT POSSIBLE" = @{ Bg = "#450A0A"; Fg = "#F87171"; Tip = "These devices only show your lighting while the app runs, so there is nothing to start and close." }
+        "NOT INCLUDED" = @{ Bg = "#422006"; Fg = "#FBBF24"; Tip = "The app does more than lighting (fans, pumps), so closing it after sign-in isn't safe." }
+    }
+    $infoRows = foreach ($ia in $RgbInfoOnlyApps) {
+        $hit = @($rgbTargets | Where-Object { (Get-RgbTargetText $_) -match $ia.Match }).Count
+        $hit += @($ia.Exes | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }).Count
+        [PSCustomObject]@{ App = $ia; Found = ($hit -gt 0) }
+    }
+    foreach ($ir in @(@($infoRows | Where-Object { $_.Found }) + @($infoRows | Where-Object { -not $_.Found }))) {
+        $ia = $ir.App
+        $infoBox = New-Object System.Windows.Controls.StackPanel
+        $infoBox.Margin = [System.Windows.Thickness]::new(6, 4, 0, 6)
+        $infoHead = New-Object System.Windows.Controls.StackPanel
+        $infoHead.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+        $nm = New-Object System.Windows.Controls.TextBlock
+        $nm.Text = $ia.Name; $nm.FontSize = 13.5; $nm.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $nm.Foreground = $bc.ConvertFromString($(if ($ir.Found) { "#E4E4E7" } else { "#9CA3AF" })); $nm.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [void]$infoHead.Children.Add($nm)
+        $kc = $kindColors[$ia.Kind]
+        $kp = New-UiPill -Text $ia.Kind -Background $kc.Bg -Foreground $kc.Fg -Width 96
+        $kp.Margin = [System.Windows.Thickness]::new(10, 2, 0, 0); $kp.VerticalAlignment = [System.Windows.VerticalAlignment]::Center; $kp.ToolTip = $kc.Tip
+        [void]$infoHead.Children.Add($kp)
+        $fd = New-Object System.Windows.Controls.TextBlock
+        $fd.Text = if ($ir.Found) { "Found on this PC" } else { "Not found on this PC" }
+        $fd.FontSize = 11.5; $fd.Margin = [System.Windows.Thickness]::new(10, 0, 0, 0); $fd.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $fd.Foreground = $bc.ConvertFromString($(if ($ir.Found) { "#4ADE80" } else { "#6B7280" }))
+        [void]$infoHead.Children.Add($fd)
+        [void]$infoBox.Children.Add($infoHead)
+        $why = New-Object System.Windows.Controls.TextBlock
+        $why.Text = $ia.Text; $why.TextWrapping = [System.Windows.TextWrapping]::Wrap; $why.FontSize = 12; $why.LineHeight = 17
+        $why.Foreground = $bc.ConvertFromString($(if ($ir.Found) { "#A1A1AA" } else { "#71717A" })); $why.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
+        [void]$infoBox.Children.Add($why)
+        # Opt-in block for an app ZeroHook leaves alone by default (NZXT CAM)
+        if ($ia.OptKey -and $ir.Found) {
+            $optChk = New-Object System.Windows.Controls.CheckBox
+            $optChk.Content = $OptionalBlockCategories[$ia.OptKey].Label
+            $optChk.IsChecked = [bool](Get-OptionalCategoryEnabled $ia.OptKey)
+            $optChk.FontSize = 12.5; $optChk.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+            $optChk.ToolTip = "Blocks it from starting with Windows, like the other RGB apps. Untick to put it back."
+            $optChk.Tag = $ia.OptKey
+            $optChk.Add_Click({
+                param($sender, $eventArgs)
+                Invoke-UiAction "RGB protector: block NZXT CAM" {
+                    $key = [string]$sender.Tag
+                    $on = [bool]$sender.IsChecked
+                    if ($key -eq "NZXT") { Set-BlockNzxtCam -Enabled $on }
+                    Clear-Log "ACTIVITY LOG - $($OptionalBlockCategories[$key].Label.ToUpper()) $(if ($on) { 'ON' } else { 'OFF' })"
+                    if ($on) {
+                        Add-Log -Badge "[SETTING] " -Message "Blocking NZXT CAM. If your fans or pump depend on CAM, untick this again." -BadgeColor "Cyan" -NoScroll
+                        [void](Invoke-BlockOptionalTargets -Key $key)
+                    } else {
+                        Add-Log -Badge "[SETTING] " -Message "NZXT CAM is no longer blocked. Restoring anything blocked earlier..." -BadgeColor "Cyan" -NoScroll
+                        $n = Restore-OptionalTargets -Key $key
+                        if ($n -eq 0) { Add-Log -Message "Nothing was blocked." -MsgColor "Muted" -NoScroll }
+                    }
+                    Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
+                    Update-Dashboard -Filter "NONE"
+                    $status.Text = "Saved: $($OptionalBlockCategories[$key].Label) $(if ($on) { 'on' } else { 'off' })."
+                    $status.Foreground = $bc.ConvertFromString("#4ADE80")
+                }
+            })
+            [void]$infoBox.Children.Add($optChk)
+        }
+        [void]$panel.Children.Add($infoBox)
+    }
 
     $save = {
         $keys = @()
@@ -11664,7 +12007,6 @@ $ThemeResources
         }
         Save-ZeroHookSetting -Name "RgbProtectorApps" -Value @($keys)
         Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "RGB protector apps: $(if ($keys.Count) { $keys -join ', ' } else { 'none' })."
-        [void](Sync-RgbMsiTask)
     }
 
     $win.FindName("BtnRgbSave").Add_Click({
@@ -11811,6 +12153,7 @@ function Invoke-ToggleOptionalCategory {
         "AI"        { Set-BlockAiServices -Enabled $Enabled }
         "TELEMETRY" { Set-BlockTelemetry -Enabled $Enabled }
         "UPDATERS"  { Set-BlockUpdaters -Enabled $Enabled }
+        "AMDSW"     { Set-BlockAmdSoftware -Enabled $Enabled }
         "WINDOWS"   { Set-BlockWindowsExtras -Enabled $Enabled }
     }
     if ($Enabled) {
@@ -11836,6 +12179,44 @@ function Invoke-ToggleAiServices {
         -OnText "Setting Claude and ChatGPT background services to Manual and turning off Gemini at startup..." `
         -OnNote "Chat keeps working. If their local agent workspace or sandbox stops working, untick this." `
         -NoneText "No Claude, ChatGPT or Gemini items found."
+}
+
+function Invoke-ToggleAmdOverlay {
+    $enabled = [bool]$ChkBlockAmdOverlay.IsChecked
+    Set-BlockAmdOverlay -Enabled $enabled
+    if ($enabled) {
+        Clear-Log "ACTIVITY LOG - AMD OVERLAY BLOCKING ON"
+        Add-Log -Badge "[SETTING] " -Message "Blocking AMD's overlay hook (amdihk64.dll / amdihk32.dll) so it can't load into your games..." -BadgeColor "Cyan" -NoScroll
+        $done = 0
+        $targets = @(Get-BlockTargets -Kinds @("DLL") -ExcludedIds @(Get-SavedExclusions) | Where-Object { Test-IsAmdOverlayItem $_.Id })
+        foreach ($t in $targets) {
+            if ($t.IsExcluded) { Add-Log -Badge "[EXCLUDED / KEPT SAFE] " -Message $t.LogName -BadgeColor "Yellow" -NoScroll; continue }
+            try {
+                if (-not $t.IsBlocked) { Set-TargetBlocked -Target $t }
+                $done++
+                Add-Log -Badge "[$(Get-BlockBadge $t)][AMD] " -Message $t.LogName -BadgeColor "Green" -NoScroll
+            } catch {
+                $errCtx = Write-DiagnosticError -Source "AMD" -Context "Block DLL" -Target $t.Id -ErrorRecord $_
+                Add-Log -Badge "[FAILED DLL][AMD] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag
+            }
+        }
+        if ($done -eq 0 -and -not $targets.Count) { Add-Log -Message "No AMD overlay DLLs found." -MsgColor "Muted" -NoScroll }
+        Add-Log -Message "Restart Windows: AMD Software and any open game keep the copy they already loaded until then. AMD Software keeps working; its in-game overlay, metrics overlay and recording don't." -MsgColor "Muted" -NoScroll
+    } else {
+        Clear-Log "ACTIVITY LOG - AMD OVERLAY BLOCKING OFF"
+        Add-Log -Badge "[SETTING] " -Message "AMD's overlay hook is no longer blocked. Restoring anything blocked earlier..." -BadgeColor "Cyan" -NoScroll
+        $n = Restore-AmdOverlayTargets
+        if ($n -eq 0) { Add-Log -Message "Nothing was blocked." -MsgColor "Muted" -NoScroll }
+    }
+    Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
+    Update-Dashboard -Filter "NONE"
+}
+
+function Invoke-ToggleAmdSoftware {
+    Invoke-ToggleOptionalCategory -Key "AMDSW" -Enabled ([bool]$ChkBlockAmdSoftware.IsChecked) -Title "AMD SOFTWARE" `
+        -OnText "Stopping AMD Software starting with Windows, so its overlay hook (amdihk64.dll) is not loaded into your games..." `
+        -OnNote "AMD Software keeps running until you restart or close it from the tray. Your graphics driver keeps working; open AMD Software yourself when you want its metrics, recording or per-game settings. If you undervolt or overclock your graphics card in AMD Software, untick this: your tuning may not be applied at sign-in." `
+        -NoneText "No AMD Software startup items found."
 }
 
 function Invoke-ToggleTelemetry {
@@ -12044,32 +12425,12 @@ function Invoke-ReapplyVulkanBlock {
     } finally { Stop-UiProgress }
 }
 
-# Block Everything never blocks MSI's LEDKeeper2 task; say so in the log, and whether RGB protector handles it
-function Add-LedKeeperBlockLog {
-    try {
-        $tasks = @(Get-LedKeeperTasks)
-        if (-not $tasks.Count) { return }
-        $msiTicked = (Get-RgbProtectorEnabled) -and (@(Get-RgbProtectorSelectedKeys) -contains "MSI")
-        foreach ($t in $tasks) {
-            $name = "$($t.TaskPath)$($t.TaskName)"
-            if ("$($t.State)" -eq "Disabled" -and $msiTicked) {
-                Add-Log -Badge "[RGB PROTECTOR][MSI] " -Message "$name - off; Auto-Run starts LEDKeeper2 at sign-in, lets it set your Mystic Light lighting, then closes it" -BadgeColor "Purple" -NoScroll
-            } elseif ("$($t.State)" -eq "Disabled") {
-                Add-Log -Badge "[NOT BLOCKED][MSI] " -Message "$name - turned off outside ZeroHook, so your Mystic Light lighting is not applied at sign-in" -BadgeColor "Yellow" -NoScroll
-            } else {
-                Add-Log -Badge "[NOT BLOCKED][MSI] " -Message "$name - sets your Mystic Light lighting at sign-in, then stays running. Tick MSI Mystic Light in RGB protector to have it closed afterwards." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll
-            }
-        }
-    } catch { Write-DiagnosticSkip -Source "BLOCK" -Context "Show MSI LEDKeeper2 task" -Target "LEDKeeper2_Host" -ErrorRecord $_ }
-}
-
 function Invoke-BlockEverything {
     Clear-Log "ACTIVITY LOG - BLOCKING EVERYTHING"
     Add-Log -Badge "[BLOCK ALL] " -Message "Applying full overlay, Vulkan, Game Bar, service, and startup blocks (respecting exclusions)..." -BadgeColor "Green" -NoScroll
     Start-UiProgress "Finding what to block..."
     try {
         Invoke-BlockTargets -Kinds $AllTargetKinds
-        Add-LedKeeperBlockLog
         Add-SteamClientTipToLog -NoScroll
         Set-UiProgressWaiting "Checking Auto-Run..."
         Enable-AutoRunAfterBlock
@@ -12099,8 +12460,6 @@ function Invoke-RestoreEverything {
         try {
             Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop
             Add-Log -Badge "[REMOVED] " -Message "Scheduled task '$TaskName' deleted." -BadgeColor "Green" -NoScroll
-            $msiSync = Sync-RgbMsiTask
-            if ($msiSync) { Add-Log -Badge "[RGB] " -Message $msiSync -BadgeColor "Purple" -NoScroll }
         } catch {
             $errCtx = Write-DiagnosticError -Source "RESTORE" -Context "Remove scheduled task" -Target $TaskName -ErrorRecord $_
             Add-Log -Badge "[FAILED TASK] " -Message "Could not remove '$TaskName': $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag
@@ -12134,7 +12493,6 @@ function Register-AutoBlockTask {
     $Principal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Highest
     Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal -Force -ErrorAction Stop | Out-Null
     Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Registered scheduled task '$TaskName' (User=$CurrentUser, Target=$(Hide-Username $targetPath), Delay=60s)." -ForceTrim
-    [void](Sync-RgbMsiTask)
     return $targetPath
 }
 
@@ -12203,8 +12561,6 @@ function Invoke-ToggleTask {
             try { Save-ZeroHookSetting -Name "AutoRunOffByUser" -Value $true } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save Auto-Run choice" -Target $SettingsFile -ErrorRecord $_ }
             Clear-Log "ACTIVITY LOG - STARTUP TASK REMOVED"
             Add-Log -Badge "[REMOVED] " -Message "Scheduled task '$TaskName' deleted." -BadgeColor "Yellow"
-            $msiSync = Sync-RgbMsiTask
-            if ($msiSync) { Add-Log -Badge "[RGB] " -Message $msiSync -BadgeColor "Purple" }
         } catch {
             $errCtx = Write-DiagnosticError -Source "TASK" -Context "Remove scheduled task" -Target $TaskName -ErrorRecord $_ -ForceTrim
             Update-AutoRunToggleButton
@@ -12449,6 +12805,15 @@ $ChkBlockWindows.IsChecked = [bool](Get-BlockWindowsExtras)
 $ChkBlockWindows.Add_Click({ Invoke-UiAction "Toggle Windows extras blocking" { Invoke-ToggleWindowsExtras } })
 $ChkBlockUpdaters.IsChecked = [bool](Get-BlockUpdaters)
 $ChkBlockUpdaters.Add_Click({ Invoke-UiAction "Toggle background updaters blocking" { Invoke-ToggleUpdaters } })
+$ChkBlockAmdSoftware.IsChecked = [bool](Get-BlockAmdSoftware)
+$ChkBlockAmdOverlay.IsChecked = [bool](Get-BlockAmdOverlay)
+try {
+    $amdSw = [bool](Test-AmdSoftwareInstalled)
+    if ($ChkBlockAmdSoftware.IsChecked -or $amdSw) { $ChkBlockAmdSoftware.Visibility = "Visible" }
+    if ($ChkBlockAmdOverlay.IsChecked -or $amdSw -or (Test-Path -LiteralPath "$env:SystemRoot\System32\amdihk64.dll")) { $ChkBlockAmdOverlay.Visibility = "Visible" }
+} catch { Write-DiagnosticSkip -Source "AMD" -Context "Check AMD Software installed" -Target "AMD Software" -ErrorRecord $_ }
+$ChkBlockAmdOverlay.Add_Click({ Invoke-UiAction "Toggle AMD overlay blocking" { Invoke-ToggleAmdOverlay } })
+$ChkBlockAmdSoftware.Add_Click({ Invoke-UiAction "Toggle AMD Software at startup" { Invoke-ToggleAmdSoftware } })
 Update-GameLaunchersButton
 $BtnGameLaunchers.Add_Click({ Invoke-UiAction "Show game launchers" { Show-GameLaunchersWindow } })
 Update-RgbProtectorButton
