@@ -4,7 +4,10 @@ param(
     # Started by 'Test now' in the RGB protector window: applies the RGB apps once, writes the result, exits
     [switch]$RgbTest,
     # Testing only: shows the first-launch welcome window even if ZeroHook was used before
-    [switch]$ShowWelcome
+    [switch]$ShowWelcome,
+    # Set by Auto-Run when it has just updated its own copy: applies the new version's blocks, without the
+    # RGB protector (already done by the run before) and without another update check
+    [switch]$AfterUpdate
 )
 
 # Captured at script scope: inside a function $MyInvocation describes the function, not the script.
@@ -45,7 +48,9 @@ $LauncherProcesses = @(
     # Xbox app running in the background, and HP's ad notifications ('HP Featured Offer')
     "XboxPcAppFT", "XboxPcTray", "HPMediaNetwork",
     # AMD Ryzen Master left open: it keeps reading the CPU's sensors through its driver while it runs
-    "AMD Ryzen Master"
+    "AMD Ryzen Master",
+    # Windows Widgets board and its news feed, still running when Windows doesn't let ZeroHook turn Widgets off
+    "WidgetBoard", "MicrosoftStartFeedProvider"
 )
 
 $BaseSearchPaths = @(
@@ -158,6 +163,12 @@ $LiveHookMap = @{
     # AMD Software's overlay hook, loaded into games by AMDRSServ.exe while AMD Software runs
     "amdihk64.dll"                             = "AMD"
     "amdihk32.dll"                             = "AMD"
+
+    # NVIDIA's telemetry library, loaded by the game's DLSS runtime (not injected; listed with the driver components)
+    "nvtelemetryapi64.dll"                     = "NvidiaTelemetry"
+    "nvtelemetryapi32.dll"                     = "NvidiaTelemetry"
+    "nvtelemetrybridge64.dll"                  = "NvidiaTelemetry"
+    "nvtelemetrybridge32.dll"                  = "NvidiaTelemetry"
 
     "relimiter.addon32"                        = "ReLimiter"
     "relimiter.addon64"                        = "ReLimiter"
@@ -291,6 +302,7 @@ $CollapsibleHookCategories = @(
     "BFIMod",
     "LocalProxy",
     "NvidiaNgx",
+    "NvidiaTelemetry",
     "Unrecognised"
 )
 
@@ -440,6 +452,10 @@ $LiveHookDllShortDescriptions = @{
     "xefg_kernels.dll"                         = "DLSSG mod XeFG kernels"
     "bfipresentervk.dll"                       = "Black Frame Insertion (Vulkan, 64-bit)"
     "bfipresentervk32.dll"                     = "Black Frame Insertion (Vulkan, 32-bit)"
+    "nvtelemetryapi64.dll"                     = "NVIDIA Telemetry API, loaded by the game's DLSS runtime"
+    "nvtelemetryapi32.dll"                     = "NVIDIA Telemetry API, loaded by the game's DLSS runtime"
+    "nvtelemetrybridge64.dll"                  = "NVIDIA Telemetry Bridge, loaded with NVIDIA's telemetry API"
+    "nvtelemetrybridge32.dll"                  = "NVIDIA Telemetry Bridge, loaded with NVIDIA's telemetry API"
 }
 
 # Groups whose DLLs games ship themselves (upscalers, frame generation, the DirectX 12 runtime).
@@ -447,7 +463,8 @@ $LiveHookDllShortDescriptions = @{
 $GameComponentHookCategories = @("DLSSStreamline", "FSR", "XeSS", "D3D12Runtime")
 # The NVIDIA driver's own DLSS / Streamline updates, loaded from %ProgramData%\NVIDIA\NGX. Shown with the
 # game's components (grey) and not counted as outside hooks.
-$DriverComponentHookCategories = @("NvidiaNgx")
+# NVIDIA's telemetry library is loaded by DLSS itself, so it is listed with them too.
+$DriverComponentHookCategories = @("NvidiaNgx", "NvidiaTelemetry")
 # What each NGX model folder is (sl_dlss_g_0 -> DLSS Frame Generation)
 $NgxModelNames = [ordered]@{
     "sl_dlss_g" = "DLSS Frame Generation"; "sl_dlss_d" = "DLSS Ray Reconstruction"; "sl_dlss" = "DLSS Super Resolution"
@@ -754,6 +771,12 @@ $LiveHookFeatures = [ordered]@{
         Cost    = "Depends on the program; some (antivirus, accessibility tools) are expected."
         Restart = "Restart the game after changing the owning program."
     }
+    NvidiaTelemetry = @{
+        Label   = "NVIDIA telemetry (loaded by DLSS)"
+        Off     = "The game's DLSS runtime loads NVIDIA's telemetry library; it isn't injected by an app. To keep it out of games, tick Block: NVIDIA telemetry in ZeroHook and restart Windows (not tested yet). DLSS keeps working without it."
+        Cost    = "None known: DLSS works without it. NVIDIA no longer gets usage data from your games."
+        Restart = "Restart Windows, then start the game again and check it here."
+    }
     NvidiaNgx = @{
         Label   = "NVIDIA DLSS model updates (from your driver)"
         Off     = "Nothing to do: the NVIDIA driver downloads these DLSS and Streamline updates and loads them on purpose."
@@ -857,6 +880,12 @@ $DefaultBlockAmdSoftware = $false
 # folder) the same way as NVIDIA's capture DLL, so AMD Software keeps running. Off by default until tested:
 # AMD Software's own Host Service (AMDRSServ.exe) loads this file too.
 $DefaultBlockAmdOverlay = $false
+
+# --- NVIDIA TELEMETRY IN GAMES (OPT-IN) ---
+# DLSS loads NVIDIA's telemetry library (NvTelemetry\NvTelemetryAPI64.dll and its bridge) into games. Blocked the
+# same way as NVIDIA's capture DLL when ticked. Off by default until tested: NVIDIA's background services and the
+# NVIDIA App may load these files too.
+$DefaultBlockNvTelemetry = $false
 $AmdSoftwarePackagePrefix = "AdvancedMicroDevicesInc-2.AMDRadeonSoftware_"
 
 # --- GAME LAUNCHERS AT STARTUP (OPT-IN, PER LAUNCHER) ---
@@ -955,6 +984,10 @@ $WindowsPolicyItems = @(
         Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy"; ValueName = "LetAppsRunInBackground_ForceDenyTheseApps"; Type = "MultiAdd"; Value = "Microsoft.YourPhone_8wekyb3d8bbwe" }
     [PSCustomObject]@{ Id = "CrossDeviceBackground"; Name = "Cross Device service running in the background"
         Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy"; ValueName = "LetAppsRunInBackground_ForceDenyTheseApps"; Type = "MultiAdd"; Value = "MicrosoftWindows.CrossDevice_cw5n1h2txyewy" }
+    # 'Do not show Windows tips' (SoftLanding). Part of 'Block telemetry', not Windows extras: Windows turns its
+    # \SoftLanding\...\SoftLandingCreativeManagementTask back on by itself, so disabling the task alone doesn't last.
+    [PSCustomObject]@{ Id = "TipsPolicy"; Name = "Windows tips and suggestions (SoftLanding)"; Category = "TELEMETRY"
+        Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent"; ValueName = "DisableSoftLanding"; Type = "DWord"; Value = 1 }
 )
 
 # Items that are only blocked while their checkbox is ticked. Patterns use -like:
@@ -1035,8 +1068,11 @@ $OptionalBlockCategories["NZXT"] = @{
 $OptionalBlockCategories["AMDSW"] = @{
     Label    = "Block AMD Software at startup"
     Services = @()
-    Run      = @("*AMDRadeonSoftware*")    # the Store version's startup task (listed as a startup entry, see Get-PackagedStartupItems)
-    Tasks    = @("\StartCN", "\StartCNBM")
+    # *AMDRadeonSoftware*: the Store version's startup task (listed as a startup entry, see Get-PackagedStartupItems).
+    # AMDNoiseSuppression: AMD's microphone noise filter, started with Windows by AMD Software.
+    Run      = @("*AMDRadeonSoftware*", "AMDNoiseSuppression", "*\AMD\ANR\AMDNoiseSuppression.exe*")
+    # AMDRyzenMasterSDKTask: starts cpumetricsserver.exe, the CPU readings for AMD Software's metrics and overlay
+    Tasks    = @("\StartCN", "\StartCNBM", "\AMDRyzenMasterSDKTask")
 }
 
 # Game launchers the user can stop from starting with Windows. Each becomes its own opt-in category
@@ -1149,7 +1185,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.1.4"
+$AppVersion             = "1.1.5"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -1162,6 +1198,8 @@ $AppBuildLabel          = "v$AppDisplayVersion"
 # without the user clicking Yes. Tag releases like v1.1.2 or v1.1.2-beta1 and attach ZeroHook.exe.
 $UpdateRepo             = "GS-ZeroHook/ZeroHook"
 $UpdateCheckHours       = 6
+# Auto-Run checks for a new version at sign-in at most this often (only with "Install updates automatically" ticked)
+$AutoRunUpdateHours     = 12
 # "Install updates automatically" (bottom-right checkbox). Off by default: users are asked before anything is installed.
 $DefaultAutoInstallUpdates = $false
 # "Check for updates on start" (bottom-right checkbox). When off, ZeroHook never contacts GitHub on its own;
@@ -1171,6 +1209,23 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.1.5"
+        Date     = "November 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "Auto-Run updates itself. With 'Install updates automatically' ticked, Auto-Run checks GitHub at sign-in (at most every 12 hours), installs the new version into its own copy and applies the new version's blocks straight away, so new blocks reach your PC even if you don't open ZeroHook. Your exclusions are kept. ZeroHook itself still updates when you open it.",
+                "New option, Block: NVIDIA telemetry (shown on PCs with NVIDIA's telemetry installed). Blocks NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into games, the same way ZeroHook blocks NVIDIA's capture DLL. DLSS keeps working. Not tested yet."
+            )
+            "Improved" = @(
+                "Block telemetry now also sets Windows' 'Do not show Windows tips' policy. Windows kept turning its SoftLanding tips task back on after ZeroHook turned it off, so it showed as active again.",
+                "Background Launchers: Windows Widgets and its news feed are listed when they're running, with a tip on turning Widgets off in the taskbar settings.",
+                "Block: AMD Software now also stops AMD Noise Suppression (microphone filter) starting with Windows and turns off AMD's CPU metrics task (AMDRyzenMasterSDKTask).",
+                "Overlay status explains Discord: its in-game overlay is now a separate window on top of the game, not a DLL, so it is turned off in Discord's settings. A PC without Discord's hook DLL shows NO HOOK DLL instead of a warning.",
+                "Live Hook recognises NVIDIA's telemetry library (NvTelemetryAPI64.dll), which the game's DLSS loads, and lists it with the driver components instead of under other DLLs. 64-bit DLLs such as NvTelemetryAPI64.dll are no longer called renamed."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.1.4"
         Date     = "November 2026"
@@ -3031,7 +3086,7 @@ function Get-AppGroupName {
     param([string]$Text)
     if ([string]::IsNullOrWhiteSpace($Text)) { return "OTHER" }
     $s = $Text.ToLowerInvariant()
-    if ($s -match "diagtrack|compatibility appraiser|programdataupdater|customer experience improvement|\\feedback\\siuf|\\autochk\\proxy|diskdiagnosticdatacollector|\\softlanding\\") { return "WINDOWS" }
+    if ($s -match "diagtrack|(?<![a-z])widgetboard|microsoftstartfeedprovider|compatibility appraiser|programdataupdater|customer experience improvement|\\feedback\\siuf|\\autochk\\proxy|diskdiagnosticdatacollector|\\softlanding\\") { return "WINDOWS" }
     if ($s -match "googleuserpeh|platform_experience_helper|default browser agent|officetelemetryagent|office performance monitor|operfmon|(?<![a-z])nvtmrep|hptouchpointanalytics|autodesk cer|cer_service|consent manager launcher|(?<![a-z])af_(counter|uuid)_|(?<![a-z])auep|startauep") { return "TELEMETRY" }
     if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|onedrive updater service|adskaccesscore") { return "BACKGROUND UPDATERS" }
     if ($s -match "(?<![a-z])gemini(?![a-z])") { return "GEMINI" }
@@ -3651,6 +3706,15 @@ function Get-OverlayDLLs {
         }
     }
     }
+    # NVIDIA's telemetry library, only looked for once 'NVIDIA telemetry' has been ticked
+    $nvTelOn = [bool](Get-BlockNvTelemetry)
+    if ($nvTelOn -or (Test-NvTelemetryEverSet)) {
+        $nvTelDir = "$env:ProgramFiles\NVIDIA Corporation\NvTelemetry"
+        foreach ($n in @("NvTelemetryAPI64.dll", "NvTelemetryAPI32.dll", "NvTelemetryBridge64.dll", "NvTelemetryBridge32.dll")) {
+            $cand = Join-Path $nvTelDir $n
+            if (Test-Path -LiteralPath $cand -PathType Leaf) { & $addFile (Get-Item -LiteralPath $cand -ErrorAction SilentlyContinue) }
+        }
+    }
 
     $Results = [System.Collections.Generic.List[object]]::new()
     foreach ($F in $Found) {
@@ -3667,6 +3731,7 @@ function Get-OverlayDLLs {
         }
         # With 'AMD overlay' unticked, only blocked copies are listed (so they can be put back); others are not counted
         if (-not $IsBlocked -and -not $amdOvlOn -and (Test-IsAmdOverlayItem $F.Name)) { continue }
+        if (-not $IsBlocked -and -not $nvTelOn -and (Test-IsNvTelemetryItem $F.Name)) { continue }
         [void]$Results.Add([PSCustomObject]@{ Name = $F.Name; FullName = $F.FullName; IsBlocked = $IsBlocked })
         Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "DLL $($F.Name) | Blocked=$IsBlocked | Size=$($F.Length) | Modified=$($F.LastWriteTime.ToString('yyyy-MM-dd')) | $($F.FullName)"
     }
@@ -3817,6 +3882,35 @@ function Set-BlockAmdOverlay {
     Save-ZeroHookSetting -Name 'BlockAmdOverlay' -Value $Enabled
     $Script:AmdOvlSettingCache = [PSCustomObject]@{ Value = $Enabled; Time = [DateTime]::UtcNow }
     Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Block AMD overlay set to $Enabled." -ForceTrim
+}
+
+# Block NVIDIA's telemetry DLLs in games (opt-in). Cached for 10 seconds.
+function Get-BlockNvTelemetry {
+    if ($Script:NvTelSettingCache -and ([DateTime]::UtcNow - $Script:NvTelSettingCache.Time).TotalSeconds -lt 10) {
+        return $Script:NvTelSettingCache.Value
+    }
+    $value = [bool]$DefaultBlockNvTelemetry
+    $s = Read-ZeroHookSettings
+    if ($s -and $s.PSObject.Properties['BlockNvTelemetry']) { $value = [bool]$s.BlockNvTelemetry }
+    $Script:NvTelSettingCache = [PSCustomObject]@{ Value = $value; Time = [DateTime]::UtcNow }
+    return $value
+}
+
+function Set-BlockNvTelemetry {
+    param([bool]$Enabled)
+    Save-ZeroHookSetting -Name 'BlockNvTelemetry' -Value $Enabled
+    $Script:NvTelSettingCache = [PSCustomObject]@{ Value = $Enabled; Time = [DateTime]::UtcNow }
+    Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Block NVIDIA telemetry set to $Enabled." -ForceTrim
+}
+
+function Test-NvTelemetryEverSet {
+    $s = Read-ZeroHookSettings
+    return [bool]($s -and $s.PSObject.Properties['BlockNvTelemetry'])
+}
+
+function Test-IsNvTelemetryItem {
+    param([string]$Text)
+    return (-not [string]::IsNullOrWhiteSpace($Text)) -and ($Text -match '(?i)nvtelemetry(api|bridge)(32|64)\.dll')
 }
 
 # True once the 'AMD overlay' checkbox has been used on this PC
@@ -4224,7 +4318,8 @@ function Get-WindowsPolicyItems {
         $blocked = if ($item.Type -eq "MultiAdd") { @($cur) -contains $item.Value } else { ($null -ne $cur) -and ([int]$cur -eq [int]$item.Value) }
         [PSCustomObject]@{
             Id = $item.Id; Name = $item.Name; Path = $item.Path; ValueName = $item.ValueName
-            Type = $item.Type; Value = $item.Value; IsBlocked = [bool]$blocked; Category = "WINDOWS"
+            Type = $item.Type; Value = $item.Value; IsBlocked = [bool]$blocked
+            Category = $(if ($item.PSObject.Properties['Category'] -and $item.Category) { [string]$item.Category } else { "WINDOWS" })
             IsProtected = (@($protected) -contains "$($item.Id)@$build")
             # Turned off by the user in Windows Settings (the taskbar switch), which works even when the policy can't be set
             OffInSettings = (Test-WindowsSettingUserOff -Id $item.Id)
@@ -5041,7 +5136,10 @@ function Format-ModuleFileInfo {
     if ($Info.SignatureChecked) {
         $parts += if ($Info.Signer -and $Info.SignatureStatus -eq "Valid") { "signed: $($Info.Signer)" } elseif ($Info.Signer) { "signature $($Info.SignatureStatus): $($Info.Signer)" } else { "not signed" }
     }
-    if ($Info.OriginalFilename -and $ModuleName -and ($Info.OriginalFilename -replace '\.mui$', '') -ine $ModuleName) {
+    # NvTelemetryAPI.dll shipped as NvTelemetryAPI64.dll is the 64-bit build, not a renamed file
+    $origBase = (($Info.OriginalFilename -replace '\.mui$', '') -replace '\.dll$', '')
+    $modBase = ($ModuleName -replace '\.dll$', '') -replace '(32|64)$', ''
+    if ($Info.OriginalFilename -and $ModuleName -and ($Info.OriginalFilename -replace '\.mui$', '') -ine $ModuleName -and $origBase -ine $modBase) {
         $parts += "renamed, original name $($Info.OriginalFilename)"
     }
     return ($parts -join ", ")
@@ -5557,6 +5655,7 @@ function Get-BlockTargets {
         foreach ($f in @(Get-OverlayDLLs)) {
             if ($skipFossilize -and (Test-IsSteamFossilizeItem $f.Name)) { continue }
             if ((-not $IncludeOptional) -and (Test-IsAmdOverlayItem $f.Name) -and -not (Get-BlockAmdOverlay)) { continue }
+            if ((-not $IncludeOptional) -and (Test-IsNvTelemetryItem $f.Name) -and -not (Get-BlockNvTelemetry)) { continue }
             [void]$list.Add((New-BlockTarget -Id "DLL|$($f.FullName)" -Kind "DLL" -App (Get-AppGroupName "$($f.Name) $($f.FullName)") `
                 -DetailText "[Overlay DLL] $($f.Name)  ($(Hide-Username $f.FullName))" -LogName (Hide-Username $f.FullName) `
                 -IsBlocked $f.IsBlocked -RawObject $f -ExcludedIds $ExcludedIds))
@@ -5603,8 +5702,9 @@ function Get-BlockTargets {
                 -IsBlocked ($task.State -eq "Disabled") -RawObject $task -ExcludedIds $ExcludedIds))
         }
     }
-    if ($Kinds -contains "REG" -and ($IncludeOptional -or (Get-BlockWindowsExtras))) {
+    if ($Kinds -contains "REG") {
         foreach ($pol in @(Get-WindowsPolicyItems)) {
+            if (-not $IncludeOptional -and -not (Get-OptionalCategoryEnabled $pol.Category)) { continue }
             if ($pol.IsProtected -and -not $pol.IsBlocked) { continue }
             [void]$list.Add((New-BlockTarget -Id "REG|$($pol.Id)" -Kind "REG" -App "WINDOWS" `
                 -DetailText "[Windows setting] $($pol.Name)" -LogName $pol.Name `
@@ -5883,6 +5983,24 @@ function Restore-AmdOverlayTargets {
     return $restored
 }
 
+# With 'NVIDIA telemetry' unticked, the telemetry DLLs blocked earlier are put back
+function Restore-NvTelemetryTargets {
+    param([switch]$Quiet)
+    $restored = 0
+    $targets = @(Get-BlockTargets -Kinds @("DLL") -IncludeOptional | Where-Object { $_.IsBlocked -and (Test-IsNvTelemetryItem $_.Id) })
+    foreach ($t in $targets) {
+        try {
+            if (Set-TargetRestored -Target $t) { $restored++ }
+            Write-DiagnosticLog -Level "INFO" -Source "NVIDIA" -Message "Restored, NVIDIA telemetry blocking is off: $($t.LogName)"
+            if (-not $Quiet) { Add-Log -Badge "[RESTORED][NVIDIA] " -Message $t.LogName -BadgeColor "Cyan" -NoScroll -NoDiag }
+        } catch {
+            $errCtx = Write-DiagnosticError -Source "NVIDIA" -Context "Restore DLL" -Target $t.Id -ErrorRecord $_
+            if (-not $Quiet) { Add-Log -Badge "[FAILED RESTORE][NVIDIA] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag }
+        }
+    }
+    return $restored
+}
+
 function Restore-SteamFossilizeTargets {
     param([switch]$Quiet)
     $restored = 0
@@ -5898,6 +6016,185 @@ function Restore-SteamFossilizeTargets {
         }
     }
     return $restored
+}
+
+# --- UPDATER (shared by the app and Auto-Run) ---
+# Parses "1.1.1", "v1.1.1", "v.1.0.6", "1.1.1 beta1" or "v1.1.2-rc.2" into numbers plus an optional pre-release tag.
+function ConvertTo-ZeroHookVersion {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    if ($Text -notmatch '^\s*[vV]?\.?\s*(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?\s*[-_ ]?\s*(?:([A-Za-z]+)\s*\.?\s*(\d*))?') { return $null }
+    $nums = @([int]$Matches[1], [int]$Matches[2], $(if ($Matches[3]) { [int]$Matches[3] } else { 0 }), $(if ($Matches[4]) { [int]$Matches[4] } else { 0 }))
+    $pre = if ($Matches[5]) { $Matches[5].ToLowerInvariant() } else { "" }
+    $preNum = if ($Matches[6]) { [int]$Matches[6] } else { 0 }
+    return [PSCustomObject]@{ Numbers = $nums; Pre = $pre; PreNum = $preNum }
+}
+
+# 1 if A is newer than B, -1 if older, 0 if the same. A release is newer than any pre-release of the same number.
+function Compare-ZeroHookVersion {
+    param($A, $B)
+    for ($i = 0; $i -lt 4; $i++) {
+        if ($A.Numbers[$i] -gt $B.Numbers[$i]) { return 1 }
+        if ($A.Numbers[$i] -lt $B.Numbers[$i]) { return -1 }
+    }
+    if (-not $A.Pre -and -not $B.Pre) { return 0 }
+    if (-not $A.Pre) { return 1 }
+    if (-not $B.Pre) { return -1 }
+    $rank = @{ alpha = 1; a = 1; beta = 2; b = 2; pre = 3; preview = 3; rc = 4 }
+    $ra = if ($rank.ContainsKey($A.Pre)) { $rank[$A.Pre] } else { 0 }
+    $rb = if ($rank.ContainsKey($B.Pre)) { $rank[$B.Pre] } else { 0 }
+    if ($ra -ne $rb) { return [Math]::Sign($ra - $rb) }
+    return [Math]::Sign($A.PreNum - $B.PreNum)
+}
+
+# Refuses a download that does not match GitHub's SHA-256 for the file, or does not look like ZeroHook
+function Test-UpdateDownload {
+    param([string]$Path, $Asset, [string]$Kind)
+    $item = Get-Item -LiteralPath $Path -ErrorAction Stop
+    if ($Asset -and $Asset.size -and $item.Length -ne [long]$Asset.size) { throw "Download is incomplete ($($item.Length) of $($Asset.size) bytes)." }
+    if ($Asset -and "$($Asset.digest)" -match '^sha256:([0-9a-fA-F]{64})$') {
+        $expected = $Matches[1]
+        $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+        if ($actual -ine $expected) { throw "Downloaded file does not match GitHub's checksum." }
+    }
+    if ($Kind -eq "EXE") {
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        if ($bytes.Length -lt 100KB -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "Downloaded file is not a valid program." }
+        if ("$($item.VersionInfo.ProductName)" -ne "ZeroHook") { throw "Downloaded program is not ZeroHook (product name '$($item.VersionInfo.ProductName)')." }
+    } else {
+        $text = [System.IO.File]::ReadAllText($Path)
+        if ($text.Length -lt 100000 -or $text -notmatch '\$AppVersion\s*=' -or $text -notmatch 'ZeroHook_AutoBlock') { throw "Downloaded script does not look like ZeroHook." }
+        $parseErrors = $null
+        [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$parseErrors)
+        if (@($parseErrors).Count -gt 0) { throw "Downloaded script has errors: $($parseErrors[0].Message)" }
+    }
+}
+
+function Get-CheckForUpdates {
+    $s = Read-ZeroHookSettings
+    if ($s -and $s.PSObject.Properties['CheckForUpdates']) { return [bool]$s.CheckForUpdates }
+    return [bool]$DefaultCheckForUpdates
+}
+
+function Get-AutoInstallUpdates {
+    $s = Read-ZeroHookSettings
+    if ($s -and $s.PSObject.Properties['AutoInstallUpdates']) { return [bool]$s.AutoInstallUpdates }
+    return [bool]$DefaultAutoInstallUpdates
+}
+
+# The newest release on GitHub that is newer than this version, or $null. Pre-releases count only when this
+# version is a pre-release itself.
+function Get-NewestZeroHookRelease {
+    param([string]$Json)
+    $current = ConvertTo-ZeroHookVersion $AppDisplayVersion
+    $includePre = [bool]$current.Pre
+    $best = $null; $bestVer = $null
+    foreach ($rel in @((ConvertFrom-Json $Json) | ForEach-Object { $_ })) {
+        if ($rel.draft) { continue }
+        if ($rel.prerelease -and -not $includePre) { continue }
+        $v = ConvertTo-ZeroHookVersion ([string]$rel.tag_name)
+        if (-not $v) { continue }
+        if ((Compare-ZeroHookVersion $v $current) -le 0) { continue }
+        if (-not $best -or (Compare-ZeroHookVersion $v $bestVer) -gt 0) { $best = $rel; $bestVer = $v }
+    }
+    return $best
+}
+
+# Auto-Run keeps its own copy of ZeroHook up to date, so new blocks and fixes reach PCs where the app is rarely
+# opened. Only when "Check for updates on start" and "Install updates automatically" are both ticked, at most every
+# $AutoRunUpdateHours hours, and only Auto-Run's protected copy in ProgramData is replaced, never the ZeroHook.exe
+# the user starts (the app updates itself the next time it opens). Downloads get the same checks as the app's
+# updater; a new exe must also be signed like this one when this one is signed. Returns the new copy's path, or
+# $null when nothing was installed.
+function Invoke-AutoRunUpdate {
+    $hostInfo = Get-HostRuntimeInfo
+    $isExe = [bool]$hostInfo.IsPortableExe
+    $target = if ($isExe) { $hostInfo.ExePath } else { $hostInfo.SourceScriptPath }
+    # Left over from the last update; that exe is no longer running
+    if ($isExe -and $target -and (Test-Path -LiteralPath "$target.old")) { Remove-Item -LiteralPath "$target.old" -Force -ErrorAction SilentlyContinue }
+    if (-not (Get-CheckForUpdates) -or -not (Get-AutoInstallUpdates)) {
+        Write-DiagnosticLog -Level "DEBUG" -Source "UPDATE" -Message "Auto-Run update check skipped: 'Install updates automatically' or 'Check for updates on start' is off."
+        return $null
+    }
+    if (-not $target -or ($target -ne $LocalExePath -and $target -ne $LocalScriptPath)) {
+        Write-DiagnosticLog -Level "DEBUG" -Source "UPDATE" -Message "Auto-Run update check skipped: Auto-Run is not running its own copy ($(Hide-Username "$target"))."
+        return $null
+    }
+    $s = Read-ZeroHookSettings
+    if ($s -and $s.PSObject.Properties['LastAutoRunUpdateCheckUtc']) {
+        $last = [DateTime]::MinValue
+        if ([DateTime]::TryParse([string]$s.LastAutoRunUpdateCheckUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$last) -and
+            ([DateTime]::UtcNow - $last.ToUniversalTime()).TotalHours -lt $AutoRunUpdateHours) { return $null }
+    }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $headers = @{ 'User-Agent' = 'ZeroHook-Updater' }
+    # The network may not be up yet a minute after sign-in: one more try 20 seconds later
+    $json = $null
+    for ($try = 1; $try -le 2 -and -not $json; $try++) {
+        try {
+            $json = [string](Invoke-WebRequest -Uri "https://api.github.com/repos/$UpdateRepo/releases?per_page=20" -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop `
+                -Headers @{ 'User-Agent' = 'ZeroHook-Updater'; 'Accept' = 'application/vnd.github+json' }).Content
+        } catch {
+            if ($try -ge 2) {
+                Write-DiagnosticLog -Level "WARN" -Source "UPDATE" -Message "Auto-Run could not reach GitHub to check for updates; it tries again at the next sign-in. ($($_.Exception.Message))" -ForceTrim
+                return $null
+            }
+            Start-Sleep -Seconds 20
+        }
+    }
+    Save-ZeroHookSetting -Name 'LastAutoRunUpdateCheckUtc' -Value ([DateTime]::UtcNow.ToString("o"))
+    $rel = Get-NewestZeroHookRelease -Json $json
+    if (-not $rel) {
+        Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Auto-Run update check: up to date (v$AppDisplayVersion)."
+        return $null
+    }
+    $tag = [string]$rel.tag_name
+    $label = $tag.TrimStart('v', 'V', '.')
+    # Never install the same release twice: if it did not change the version, leave it to the user
+    if ($s -and $s.PSObject.Properties['LastAutoRunInstalledTag'] -and [string]$s.LastAutoRunInstalledTag -eq $tag) {
+        Write-DiagnosticLog -Level "WARN" -Source "UPDATE" -Message "Auto-Run skipped $tag`: it was installed before but the version did not change." -ForceTrim
+        return $null
+    }
+    Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Auto-Run is installing ZeroHook $tag (was v$AppDisplayVersion)." -ForceTrim
+    $assets = @($rel.assets)
+    $newFile = "$target.update"
+    try {
+        if ($isExe) {
+            $asset = @($assets | Where-Object { $_.name -ieq "ZeroHook.exe" }) + @($assets | Where-Object { $_.name -match '(?i)^ZeroHook.*\.exe$' }) | Select-Object -First 1
+            if (-not $asset) { throw "Release $tag has no ZeroHook.exe attached." }
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $newFile -UseBasicParsing -TimeoutSec 120 -Headers $headers -ErrorAction Stop
+            Test-UpdateDownload -Path $newFile -Asset $asset -Kind "EXE"
+            # Runs as admin with nobody watching, so a signed copy is only replaced by one with the same signer
+            $mySig = Get-AuthenticodeSignature -LiteralPath $target
+            if ($mySig.Status -eq 'Valid' -and $mySig.SignerCertificate) {
+                $newSig = Get-AuthenticodeSignature -LiteralPath $newFile
+                if ($newSig.Status -ne 'Valid' -or -not $newSig.SignerCertificate -or $newSig.SignerCertificate.Subject -ne $mySig.SignerCertificate.Subject) {
+                    throw "Downloaded program is not signed like this copy of ZeroHook (signature: $($newSig.Status))."
+                }
+            }
+            $oldFile = "$target.old"
+            if (Test-Path -LiteralPath $oldFile) { Remove-Item -LiteralPath $oldFile -Force -ErrorAction Stop }
+            # A running exe can be renamed but not overwritten: move it aside, put the new one in its place
+            [System.IO.File]::Move($target, $oldFile)
+            try { [System.IO.File]::Move($newFile, $target) } catch { [System.IO.File]::Move($oldFile, $target); throw }
+        } else {
+            $asset = @($assets | Where-Object { $_.name -ieq "ZeroHook.ps1" }) | Select-Object -First 1
+            $url = if ($asset) { $asset.browser_download_url } else { "https://raw.githubusercontent.com/$UpdateRepo/$tag/ZeroHook.ps1" }
+            Invoke-WebRequest -Uri $url -OutFile $newFile -UseBasicParsing -TimeoutSec 120 -Headers $headers -ErrorAction Stop
+            Test-UpdateDownload -Path $newFile -Asset $asset -Kind "PS1"
+            Copy-Item -LiteralPath $target -Destination "$target.bak" -Force -ErrorAction Stop
+            Copy-Item -LiteralPath $newFile -Destination $target -Force -ErrorAction Stop
+            Remove-Item -LiteralPath $newFile -Force -ErrorAction SilentlyContinue
+        }
+    } catch {
+        if (Test-Path -LiteralPath $newFile) { Remove-Item -LiteralPath $newFile -Force -ErrorAction SilentlyContinue }
+        # Tried again at the next check ($AutoRunUpdateHours hours), not at every sign-in
+        [void](Write-DiagnosticError -Source "UPDATE" -Context "Auto-Run update (nothing was changed)" -Target $tag -ErrorRecord $_ -ForceTrim)
+        return $null
+    }
+    Save-ZeroHookSetting -Name 'LastAutoRunInstalledTag' -Value $tag
+    Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Auto-Run updated its copy of ZeroHook to v$label ($(Hide-Username $target)); applying the new version's blocks now. ZeroHook itself updates the next time it is opened." -ForceTrim
+    return $target
 }
 
 if ($RgbTest) {
@@ -5918,7 +6215,8 @@ if ($AutoBlock) {
     $newlyBlocked = 0
     $reapplied = 0
     $abStage = "start"
-    Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Starting scheduled AutoBlock run (respecting exclusions). User context: $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)" -ForceTrim
+    $abWhat = if ($AfterUpdate) { "after Auto-Run updated to v$AppDisplayVersion, " } else { "" }
+    Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Starting scheduled AutoBlock run ($($abWhat)respecting exclusions). User context: $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)" -ForceTrim
     try {
         $abStage = "load exclusions"
         $ExcludedIds = @(Get-SavedExclusions)
@@ -5931,6 +6229,12 @@ if ($AutoBlock) {
             $abStage = "restore Steam Fossilize"
             $fossilRestored = Restore-SteamFossilizeTargets -Quiet
             Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Steam Fossilize blocking is off; restored $fossilRestored item(s) blocked earlier."
+            $abStage = "apply blocks"
+        }
+        if (-not (Get-BlockNvTelemetry) -and (Test-NvTelemetryEverSet)) {
+            $abStage = "restore NVIDIA telemetry"
+            $nvRestored = Restore-NvTelemetryTargets -Quiet
+            if ($nvRestored) { Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "NVIDIA telemetry blocking is off; restored $nvRestored DLL(s) blocked earlier." }
             $abStage = "apply blocks"
         }
         if (-not (Get-BlockAmdOverlay) -and (Test-AmdOverlayEverSet)) {
@@ -5982,7 +6286,7 @@ if ($AutoBlock) {
         # RGB protector last: the blocks above take about 2 seconds, so Steam's Vulkan layers and the rest are off
         # before the apps get their 20-45 seconds. The apps start their own (now Manual) services, set the lighting,
         # and are closed again with those services, which stay Manual.
-        if (Get-RgbProtectorEnabled) {
+        if ((Get-RgbProtectorEnabled) -and -not $AfterUpdate) {
             $abStage = "RGB protector"
             try {
                 foreach ($r in @(Invoke-RgbProtectorApply -Keys @(Get-RgbProtectorSelectedKeys))) {
@@ -6000,7 +6304,27 @@ if ($AutoBlock) {
         $abSw.Stop()
         $finalLevel = if ($abExitCode -eq 1) { "ERROR" } elseif ($errCount -gt 0) { "WARN" } else { "INFO" }
         $outcome = if ($abExitCode -eq 1) { "FAILED at '$abStage'" } else { "OK" }
+        if ($AfterUpdate -and $abExitCode -ne 1) {
+            Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Applied $newlyBlocked new block(s) from the update to v$AppDisplayVersion." -ForceTrim
+        }
         Write-DiagnosticLog -Level $finalLevel -Source "AUTOBLOCK" -Message "Completed scheduled AutoBlock run in $($abSw.ElapsedMilliseconds)ms (Result: $outcome, Newly blocked: $newlyBlocked, Re-applied: $reapplied, Excluded skipped: $skippedCount, Errors: $errCount, ExitCode: $abExitCode)." -ForceTrim
+    }
+    # Keeps Auto-Run's own copy up to date (see Invoke-AutoRunUpdate). When a new version was installed it runs
+    # straight away, so its new blocks apply from this sign-in. Not after an update run, so it never loops.
+    if (-not $AfterUpdate) {
+        try {
+            $abUpdated = Invoke-AutoRunUpdate
+            if ($abUpdated) {
+                if ($abUpdated -like '*.exe') {
+                    Start-Process -FilePath $abUpdated -ArgumentList @("-AutoBlock", "-AfterUpdate") -WorkingDirectory $LocalInstallDir -WindowStyle Hidden -ErrorAction Stop
+                } else {
+                    $abPsExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+                    Start-Process -FilePath $abPsExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$abUpdated`" -AutoBlock -AfterUpdate" -WorkingDirectory $LocalInstallDir -WindowStyle Hidden -ErrorAction Stop
+                }
+            }
+        } catch {
+            [void](Write-DiagnosticError -Source "UPDATE" -Context "Auto-Run update" -Target $UpdateRepo -ErrorRecord $_ -ForceTrim)
+        }
     }
     exit $abExitCode
 }
@@ -6831,7 +7155,7 @@ $ThemeResources
             <CheckBox x:Name="ChkCheckUpdates" Content="Check for updates on start" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0"
                       ToolTip="When ZeroHook opens, ask GitHub whether a newer version exists (nothing about you or your PC is sent). Untick to never contact GitHub unless you click 'Check for updates' at the top."/>
             <CheckBox x:Name="ChkAutoUpdate" Content="Install updates automatically" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0"
-                      ToolTip="When ZeroHook opens and a newer version is on GitHub, install it and restart without asking. Off by default: ZeroHook shows 'Update available' and asks first."/>
+                      ToolTip="When ZeroHook opens and a newer version is on GitHub, install it and restart without asking. Auto-Run also keeps its own copy up to date at sign-in (checked at most every 12 hours), so new blocks apply even if you don't open ZeroHook. Off by default: ZeroHook shows 'Update available' and asks first."/>
             <Button x:Name="BtnAboutInfo" Content="Guide" Padding="10,2" FontSize="11" Foreground="#38BDF8" Margin="0,0,8,0"
                     ToolTip="How ZeroHook works and everything it can block"/>
             <Button x:Name="BtnPatchNotes" Padding="10,2" FontSize="11"
@@ -6974,10 +7298,12 @@ $ThemeResources
                                       ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, the Widgets board and news feed, and Phone Link running in the background. Widgets and Phone Link changes take effect after you sign out. Off by default."/>
                             <CheckBox x:Name="ChkBlockUpdaters" Content="Updaters" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet and Visual Studio updaters, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's updater service and Autodesk Access. Office still updates from File > Account. Firefox and Opera still update when opened; Chrome and Edge stop checking in the background (open their About page to update). Off by default."/>
+                            <CheckBox x:Name="ChkBlockNvTelemetry" Content="NVIDIA telemetry" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
+                                      ToolTip="Block NVIDIA telemetry in games: blocks NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into your games, the same way ZeroHook blocks NVIDIA's capture DLL. DLSS keeps working. Restart Windows afterwards. Not tested yet: if the NVIDIA App or a game acts up, untick it."/>
                             <CheckBox x:Name="ChkBlockAmdOverlay" Content="AMD overlay" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
                                       ToolTip="Block AMD overlay: blocks AMD's overlay hook (amdihk64.dll / amdihk32.dll) so it can't load into your games, the same way ZeroHook blocks NVIDIA's capture DLL. AMD Software keeps running with its tuning and per-game settings; its in-game overlay, metrics overlay and recording stop working. Restart Windows afterwards. Not tested yet."/>
                             <CheckBox x:Name="ChkBlockAmdSoftware" Content="AMD Software" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
-                                      ToolTip="Block AMD Software at startup: stops AMD Software (Adrenalin) starting with Windows, so its background programs (AMDRSServ.exe, amdow.exe) don't load AMD's overlay hook (amdihk64.dll) into your games. AMD's In-Game Overlay switch only hides the overlay. Your graphics driver keeps working; AMD's metrics overlay, recording, Instant Replay and per-game controls work again once you open AMD Software yourself. If you undervolt or overclock your graphics card in AMD Software, leave this unticked: your tuning may not be applied at sign-in. Takes effect after a restart. Not tested yet."/>
+                                      ToolTip="Block AMD Software at startup: stops AMD Software (Adrenalin) starting with Windows, so its background programs (AMDRSServ.exe, amdow.exe) don't load AMD's overlay hook (amdihk64.dll) into your games. AMD's In-Game Overlay switch only hides the overlay. Also stops AMD Noise Suppression (microphone filter) starting with Windows and the CPU metrics task. Your graphics driver keeps working; AMD's metrics overlay, recording, Instant Replay and per-game controls work again once you open AMD Software yourself. If you undervolt or overclock your graphics card in AMD Software, leave this unticked: your tuning may not be applied at sign-in. Takes effect after a restart. Not tested yet."/>
                         </WrapPanel>
                         </DockPanel>
                         <Button x:Name="BtnBlockAll" Content="Block Everything" Background="#15803D" BorderBrush="#16A34A" Height="36" Padding="20,4"
@@ -7178,6 +7504,7 @@ $ChkBlockTelemetry    = $Window.FindName("ChkBlockTelemetry")
 $ChkBlockUpdaters     = $Window.FindName("ChkBlockUpdaters")
 $ChkBlockAmdSoftware  = $Window.FindName("ChkBlockAmdSoftware")
 $ChkBlockAmdOverlay   = $Window.FindName("ChkBlockAmdOverlay")
+$ChkBlockNvTelemetry  = $Window.FindName("ChkBlockNvTelemetry")
 $TxtCardDllSub        = $Window.FindName("TxtCardDllSub")
 $TxtCardVulkanSub     = $Window.FindName("TxtCardVulkanSub")
 $TxtCardSvcSub        = $Window.FindName("TxtCardSvcSub")
@@ -7518,6 +7845,19 @@ function Update-AutoRunScriptCopy {
         $utf8 = New-Object System.Text.UTF8Encoding($false)
         if ((Test-Path -LiteralPath $LocalScriptPath) -and
             ([System.IO.File]::ReadAllText($hostInfo.SourceScriptPath, $utf8) -ceq [System.IO.File]::ReadAllText($LocalScriptPath, $utf8))) { return }
+        # Auto-Run may have updated its copy by itself: an older script never replaces a newer copy
+        if (Test-Path -LiteralPath $LocalScriptPath) {
+            $copyText = [System.IO.File]::ReadAllText($LocalScriptPath, $utf8)
+            if ($copyText -match '(?m)^\$AppVersion\s*=\s*"([^"]+)"') {
+                $copyLabel = $Matches[1]
+                if ($copyText -match '(?m)^\$AppPreRelease\s*=\s*"([^"]*)"' -and $Matches[1]) { $copyLabel = "$copyLabel $($Matches[1])" }
+                $copyVer = ConvertTo-ZeroHookVersion $copyLabel
+                if ($copyVer -and (Compare-ZeroHookVersion $copyVer (ConvertTo-ZeroHookVersion $AppDisplayVersion)) -gt 0) {
+                    Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Kept Auto-Run's script copy: it is v$copyLabel, newer than this v$AppDisplayVersion." -ForceTrim
+                    return
+                }
+            }
+        }
         [void](Save-LocalScriptCopy)
         Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Updated the auto-run script copy to match the running script." -ForceTrim
     } catch {
@@ -8844,7 +9184,9 @@ function Update-OverlayStatusPanel {
         $blocked = @($files | Where-Object { $_.State -eq "BLOCKED" }).Count
         $active = @($files | Where-Object { $_.State -eq "ACTIVE" }).Count
 
-        if ($files.Count -eq 0 -and $row.Installed) { $pill = New-UiPill "NO DLL FOUND" "#3A3115" $BrushYellow }
+        $isDiscord = ($row.App.Name -eq "Discord")
+        if ($files.Count -eq 0 -and $row.Installed -and $isDiscord) { $pill = New-UiPill "NO HOOK DLL" "#2A2A30" "#9CA3AF" }
+        elseif ($files.Count -eq 0 -and $row.Installed) { $pill = New-UiPill "NO DLL FOUND" "#3A3115" $BrushYellow }
         elseif ($files.Count -eq 0)                 { $pill = New-UiPill "APP NOT FOUND" "#2A2A30" "#9CA3AF" }
         elseif ($blocked -eq $files.Count)          { $pill = New-UiPill "BLOCKED $blocked/$($files.Count)" "#14351F" $BrushGreen }
         elseif ($active -gt 0 -and $blocked -gt 0)  { $pill = New-UiPill "BLOCKED $blocked/$($files.Count)" "#3A3115" $BrushYellow }
@@ -8863,7 +9205,9 @@ function Update-OverlayStatusPanel {
             [void]$body.Children.Add($line)
         }
 
-        if ($files.Count -eq 0) {
+        if ($files.Count -eq 0 -and $row.Installed -and $isDiscord) {
+            [void]$body.Children.Add((New-UiText -Text "Discord's hook DLL isn't installed on this PC, so there is nothing for games to load." -Color "#9CA3AF" -Size 11.5 -Margin "0,2,0,0"))
+        } elseif ($files.Count -eq 0) {
             $why = if ($row.Installed) { "The app folder exists, but none of these files were found: " } else { "Nothing found in the folders ZeroHook searches. Looks for: " }
             [void]$body.Children.Add((New-UiText -Text ($why + ($row.App.Files -join ", ")) -Color "#9CA3AF" -Size 11.5 -Margin "0,2,0,0"))
         } else {
@@ -8873,10 +9217,14 @@ function Update-OverlayStatusPanel {
                 [void]$body.Children.Add((New-UiText -Text "Not found: $($missing -join ', ')" -Color "#9CA3AF" -Size 11.5 -Margin "0,6,0,0"))
             }
         }
+        # Discord's current overlay is a separate window over the game, not a DLL inside it
+        if ($isDiscord -and ($row.Installed -or $files.Count -gt 0)) {
+            [void]$body.Children.Add((New-UiText -Text "Discord's in-game overlay is now a separate window on top of your game, not a DLL, so ZeroHook can't block it. To turn it off: Discord > User Settings > Game Overlay. It can also stop G-Sync / FreeSync and the borderless flip-model optimisation from working." -Color "#9CA3AF" -Size 11.5 -Margin "0,6,0,0"))
+        }
     }
 
     $withDlls = @($rows | Where-Object { $_.Found.Count -gt 0 }).Count
-    $noDll = @($rows | Where-Object { $_.Rank -eq 1 } | ForEach-Object { $_.App.Name })
+    $noDll = @($rows | Where-Object { $_.Rank -eq 1 -and $_.App.Name -ne "Discord" } | ForEach-Object { $_.App.Name })
     $text = "Overlay DLLs found for $withDlls of $($OverlayApps.Count) apps."
     if ($noDll.Count -gt 0) { $text += " Installed but no DLL found: $($noDll -join ', ')." }
     $Summary.Text = $text
@@ -9592,34 +9940,6 @@ function Invoke-SystemScanForGS {
 }
 
 # --- UPDATER ---
-# Parses "1.1.1", "v1.1.1", "v.1.0.6", "1.1.1 beta1" or "v1.1.2-rc.2" into numbers plus an optional pre-release tag.
-function ConvertTo-ZeroHookVersion {
-    param([string]$Text)
-    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
-    if ($Text -notmatch '^\s*[vV]?\.?\s*(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?\s*[-_ ]?\s*(?:([A-Za-z]+)\s*\.?\s*(\d*))?') { return $null }
-    $nums = @([int]$Matches[1], [int]$Matches[2], $(if ($Matches[3]) { [int]$Matches[3] } else { 0 }), $(if ($Matches[4]) { [int]$Matches[4] } else { 0 }))
-    $pre = if ($Matches[5]) { $Matches[5].ToLowerInvariant() } else { "" }
-    $preNum = if ($Matches[6]) { [int]$Matches[6] } else { 0 }
-    return [PSCustomObject]@{ Numbers = $nums; Pre = $pre; PreNum = $preNum }
-}
-
-# 1 if A is newer than B, -1 if older, 0 if the same. A release is newer than any pre-release of the same number.
-function Compare-ZeroHookVersion {
-    param($A, $B)
-    for ($i = 0; $i -lt 4; $i++) {
-        if ($A.Numbers[$i] -gt $B.Numbers[$i]) { return 1 }
-        if ($A.Numbers[$i] -lt $B.Numbers[$i]) { return -1 }
-    }
-    if (-not $A.Pre -and -not $B.Pre) { return 0 }
-    if (-not $A.Pre) { return 1 }
-    if (-not $B.Pre) { return -1 }
-    $rank = @{ alpha = 1; a = 1; beta = 2; b = 2; pre = 3; preview = 3; rc = 4 }
-    $ra = if ($rank.ContainsKey($A.Pre)) { $rank[$A.Pre] } else { 0 }
-    $rb = if ($rank.ContainsKey($B.Pre)) { $rank[$B.Pre] } else { 0 }
-    if ($ra -ne $rb) { return [Math]::Sign($ra - $rb) }
-    return [Math]::Sign($A.PreNum - $B.PreNum)
-}
-
 function Set-UpdateLinkText {
     param([string]$Text, [string]$Color = "#60A5FA", [string]$Tip = "")
     if (-not $LnkUpdate) { return }
@@ -9681,18 +10001,8 @@ function Complete-UpdateCheck {
         }
         return
     }
-    $current = ConvertTo-ZeroHookVersion $AppDisplayVersion
-    $includePre = [bool]$current.Pre
-    $parsed = ConvertFrom-Json $Json
-    $best = $null; $bestVer = $null
-    foreach ($rel in @($parsed | ForEach-Object { $_ })) {
-        if ($rel.draft) { continue }
-        if ($rel.prerelease -and -not $includePre) { continue }
-        $v = ConvertTo-ZeroHookVersion ([string]$rel.tag_name)
-        if (-not $v) { continue }
-        if ((Compare-ZeroHookVersion $v $current) -le 0) { continue }
-        if (-not $best -or (Compare-ZeroHookVersion $v $bestVer) -gt 0) { $best = $rel; $bestVer = $v }
-    }
+    $includePre = [bool](ConvertTo-ZeroHookVersion $AppDisplayVersion).Pre
+    $best = Get-NewestZeroHookRelease -Json $Json
     $Script:AvailableUpdate = $best
     if (-not $best) {
         Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Up to date (v$AppDisplayVersion, pre-releases $(if ($includePre) { 'included' } else { 'ignored' }))."
@@ -9801,35 +10111,6 @@ function Invoke-InstallUpdate {
     }
 }
 
-# Refuses a download that does not match GitHub's SHA-256 for the file, or does not look like ZeroHook
-function Test-UpdateDownload {
-    param([string]$Path, $Asset, [string]$Kind)
-    $item = Get-Item -LiteralPath $Path -ErrorAction Stop
-    if ($Asset -and $Asset.size -and $item.Length -ne [long]$Asset.size) { throw "Download is incomplete ($($item.Length) of $($Asset.size) bytes)." }
-    if ($Asset -and "$($Asset.digest)" -match '^sha256:([0-9a-fA-F]{64})$') {
-        $expected = $Matches[1]
-        $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
-        if ($actual -ine $expected) { throw "Downloaded file does not match GitHub's checksum." }
-    }
-    if ($Kind -eq "EXE") {
-        $bytes = [System.IO.File]::ReadAllBytes($Path)
-        if ($bytes.Length -lt 100KB -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "Downloaded file is not a valid program." }
-        if ("$($item.VersionInfo.ProductName)" -ne "ZeroHook") { throw "Downloaded program is not ZeroHook (product name '$($item.VersionInfo.ProductName)')." }
-    } else {
-        $text = [System.IO.File]::ReadAllText($Path)
-        if ($text.Length -lt 100000 -or $text -notmatch '\$AppVersion\s*=' -or $text -notmatch 'ZeroHook_AutoBlock') { throw "Downloaded script does not look like ZeroHook." }
-        $parseErrors = $null
-        [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$parseErrors)
-        if (@($parseErrors).Count -gt 0) { throw "Downloaded script has errors: $($parseErrors[0].Message)" }
-    }
-}
-
-function Get-CheckForUpdates {
-    $s = Read-ZeroHookSettings
-    if ($s -and $s.PSObject.Properties['CheckForUpdates']) { return [bool]$s.CheckForUpdates }
-    return [bool]$DefaultCheckForUpdates
-}
-
 # Installing automatically needs the check on start, so that box is greyed out while checking is off
 function Update-AutoUpdateCheckboxState {
     $ChkAutoUpdate.IsEnabled = [bool]$ChkCheckUpdates.IsChecked
@@ -9848,18 +10129,12 @@ function Invoke-ToggleCheckForUpdates {
     }
 }
 
-function Get-AutoInstallUpdates {
-    $s = Read-ZeroHookSettings
-    if ($s -and $s.PSObject.Properties['AutoInstallUpdates']) { return [bool]$s.AutoInstallUpdates }
-    return [bool]$DefaultAutoInstallUpdates
-}
-
 function Invoke-ToggleAutoInstallUpdates {
     $enabled = [bool]$ChkAutoUpdate.IsChecked
     Save-ZeroHookSetting -Name 'AutoInstallUpdates' -Value $enabled
     Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Install updates automatically set to $enabled." -ForceTrim
     if ($enabled) {
-        Add-Log -Badge "[SETTING] " -Message "Updates will install automatically when ZeroHook opens. ZeroHook restarts by itself when one is installed." -BadgeColor "Cyan"
+        Add-Log -Badge "[SETTING] " -Message "Updates will install automatically when ZeroHook opens. ZeroHook restarts by itself when one is installed. Auto-Run also updates its own copy at sign-in, so new blocks apply even if you don't open ZeroHook." -BadgeColor "Cyan"
     } else {
         Add-Log -Badge "[SETTING] " -Message "ZeroHook will ask before installing updates." -BadgeColor "Cyan"
     }
@@ -11035,7 +11310,8 @@ function Render-PerAppSummary {
             } elseif (-not $b -and $Pol.PSObject.Properties['OffInSettings'] -and $Pol.OffInSettings) {
                 $polState = "OFF IN WINDOWS SETTINGS"; $polLevel = "Blocked"
             }
-            if ($winOff) { $polState = "$polState - SETTING OFF"; $polLevel = "Optional" }
+            if ($Pol.Category -eq "WINDOWS" -and $winOff) { $polState = "$polState - SETTING OFF"; $polLevel = "Optional" }
+            elseif ($Pol.Category -ne "WINDOWS" -and -not $b -and -not (Get-OptionalCategoryEnabled $Pol.Category)) { $polState = "$polState - SETTING OFF"; $polLevel = "Optional" }
             $Entries += & $newEntry "WINDOWS" "POLICY" $Pol.Name "" $polState $polLevel "$($Pol.Name) [$($Pol.ValueName)]"
         }
     }
@@ -11163,6 +11439,9 @@ function Render-PerAppSummary {
             if (@($procNames | Where-Object { $_ -match '(?i)^XboxPc(AppFT|Tray)' }).Count) {
                 Add-Log -Badge "  [TIP] " -Message "The Xbox app keeps running in the background. To stop it, open the Xbox app > Settings > App and turn off 'Launch Xbox when I start my computer' and 'On close, minimize the app to the system tray' (or turn Xbox off in Windows Settings > Apps > Startup). Game Pass games still start without it running." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
+            if (@($procNames | Where-Object { $_ -match '(?i)^(WidgetBoard|MicrosoftStartFeedProvider)$' }).Count) {
+                Add-Log -Badge "  [TIP] " -Message "Windows Widgets (and its news feed, which uses Microsoft Edge WebView2) is running. To turn it off, go to Settings > Personalisation > Taskbar and switch Widgets off. Some Windows builds don't let ZeroHook's 'Windows extras' do this." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+            }
             if (@($procNames | Where-Object { $_ -match '(?i)^AMD Ryzen Master' }).Count) {
                 Add-Log -Badge "  [TIP] " -Message "AMD Ryzen Master keeps reading your CPU's sensors while it is open, even minimized. Those constant reads can cost 1% lows, so close it before you play. Settings you applied in it stay on after you close it." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
@@ -11196,7 +11475,7 @@ $Script:UiBusy = $false
 $Script:ProgressYieldSw = [System.Diagnostics.Stopwatch]::StartNew()
 $ProgressLockedControls = @("BtnBlockAll", "BtnBlockOverlaysOnly", "BtnCustomBlock", "BtnRestoreSelected", "BtnRestoreAll",
                             "BtnToggleTask", "BtnGameLaunchers", "BtnRgbProtector", "BtnRefresh",
-                            "ChkBlockFossilize", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockUpdaters", "ChkBlockAmdOverlay", "ChkBlockAmdSoftware",
+                            "ChkBlockFossilize", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockUpdaters", "ChkBlockNvTelemetry", "ChkBlockAmdOverlay", "ChkBlockAmdSoftware",
                             "CmbAppFilter", "BtnQuickFilter", "BtnOverlayStatus", "BtnReapplyVulkan")
 
 function Set-ProgressControlsEnabled {
@@ -12181,6 +12460,37 @@ function Invoke-ToggleAiServices {
         -NoneText "No Claude, ChatGPT or Gemini items found."
 }
 
+function Invoke-ToggleNvTelemetry {
+    $enabled = [bool]$ChkBlockNvTelemetry.IsChecked
+    Set-BlockNvTelemetry -Enabled $enabled
+    if ($enabled) {
+        Clear-Log "ACTIVITY LOG - NVIDIA TELEMETRY BLOCKING ON"
+        Add-Log -Badge "[SETTING] " -Message "Blocking NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge) so DLSS can't load it into your games..." -BadgeColor "Cyan" -NoScroll
+        $done = 0
+        $targets = @(Get-BlockTargets -Kinds @("DLL") -ExcludedIds @(Get-SavedExclusions) | Where-Object { Test-IsNvTelemetryItem $_.Id })
+        foreach ($t in $targets) {
+            if ($t.IsExcluded) { Add-Log -Badge "[EXCLUDED / KEPT SAFE] " -Message $t.LogName -BadgeColor "Yellow" -NoScroll; continue }
+            try {
+                if (-not $t.IsBlocked) { Set-TargetBlocked -Target $t }
+                $done++
+                Add-Log -Badge "[$(Get-BlockBadge $t)][NVIDIA] " -Message $t.LogName -BadgeColor "Green" -NoScroll
+            } catch {
+                $errCtx = Write-DiagnosticError -Source "NVIDIA" -Context "Block DLL" -Target $t.Id -ErrorRecord $_
+                Add-Log -Badge "[FAILED DLL][NVIDIA] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag
+            }
+        }
+        if ($done -eq 0 -and -not $targets.Count) { Add-Log -Message "No NVIDIA telemetry DLLs found." -MsgColor "Muted" -NoScroll }
+        Add-Log -Message "Restart Windows: programs that already loaded it keep it until then. DLSS keeps working. If the NVIDIA App or a game acts up, untick this." -MsgColor "Muted" -NoScroll
+    } else {
+        Clear-Log "ACTIVITY LOG - NVIDIA TELEMETRY BLOCKING OFF"
+        Add-Log -Badge "[SETTING] " -Message "NVIDIA's telemetry library is no longer blocked. Restoring anything blocked earlier..." -BadgeColor "Cyan" -NoScroll
+        $n = Restore-NvTelemetryTargets
+        if ($n -eq 0) { Add-Log -Message "Nothing was blocked." -MsgColor "Muted" -NoScroll }
+    }
+    Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
+    Update-Dashboard -Filter "NONE"
+}
+
 function Invoke-ToggleAmdOverlay {
     $enabled = [bool]$ChkBlockAmdOverlay.IsChecked
     Set-BlockAmdOverlay -Enabled $enabled
@@ -12215,7 +12525,7 @@ function Invoke-ToggleAmdOverlay {
 function Invoke-ToggleAmdSoftware {
     Invoke-ToggleOptionalCategory -Key "AMDSW" -Enabled ([bool]$ChkBlockAmdSoftware.IsChecked) -Title "AMD SOFTWARE" `
         -OnText "Stopping AMD Software starting with Windows, so its overlay hook (amdihk64.dll) is not loaded into your games..." `
-        -OnNote "AMD Software keeps running until you restart or close it from the tray. Your graphics driver keeps working; open AMD Software yourself when you want its metrics, recording or per-game settings. If you undervolt or overclock your graphics card in AMD Software, untick this: your tuning may not be applied at sign-in." `
+        -OnNote "AMD Noise Suppression (microphone filter) and AMD's CPU metrics task are turned off too. AMD Software keeps running until you restart or close it from the tray. Your graphics driver keeps working; open AMD Software yourself when you want its metrics, recording or per-game settings. If you undervolt or overclock your graphics card in AMD Software, untick this: your tuning may not be applied at sign-in." `
         -NoneText "No AMD Software startup items found."
 }
 
@@ -12232,7 +12542,7 @@ function Test-WidgetsPolicyAvailable {
 }
 
 function Get-WindowsExtrasNote {
-    $items = @(Get-WindowsPolicyItems | Where-Object { $_.IsBlocked })
+    $items = @(Get-WindowsPolicyItems | Where-Object { $_.IsBlocked -and $_.Category -eq "WINDOWS" })
     $parts = @()
     if (@($items | Where-Object { $_.Id -in @("WidgetsPolicy", "FeedsPolicy") }).Count) { $parts += "Widgets" }
     if (@($items | Where-Object { $_.Id -notin @("WidgetsPolicy", "FeedsPolicy") }).Count) { $parts += "Phone Link" }
@@ -12813,6 +13123,9 @@ try {
     if ($ChkBlockAmdOverlay.IsChecked -or $amdSw -or (Test-Path -LiteralPath "$env:SystemRoot\System32\amdihk64.dll")) { $ChkBlockAmdOverlay.Visibility = "Visible" }
 } catch { Write-DiagnosticSkip -Source "AMD" -Context "Check AMD Software installed" -Target "AMD Software" -ErrorRecord $_ }
 $ChkBlockAmdOverlay.Add_Click({ Invoke-UiAction "Toggle AMD overlay blocking" { Invoke-ToggleAmdOverlay } })
+$ChkBlockNvTelemetry.IsChecked = [bool](Get-BlockNvTelemetry)
+if ($ChkBlockNvTelemetry.IsChecked -or (Test-Path -LiteralPath "$env:ProgramFiles\NVIDIA Corporation\NvTelemetry\NvTelemetryAPI64.dll")) { $ChkBlockNvTelemetry.Visibility = "Visible" }
+$ChkBlockNvTelemetry.Add_Click({ Invoke-UiAction "Toggle NVIDIA telemetry blocking" { Invoke-ToggleNvTelemetry } })
 $ChkBlockAmdSoftware.Add_Click({ Invoke-UiAction "Toggle AMD Software at startup" { Invoke-ToggleAmdSoftware } })
 Update-GameLaunchersButton
 $BtnGameLaunchers.Add_Click({ Invoke-UiAction "Show game launchers" { Show-GameLaunchersWindow } })
