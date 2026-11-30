@@ -3165,6 +3165,8 @@ function Get-AppGroupName {
     param([string]$Text)
     if ([string]::IsNullOrWhiteSpace($Text)) { return "OTHER" }
     $s = $Text.ToLowerInvariant()
+    # RTX Dynamic Vibrance copies (driver and game folders) get one group of their own, so the log shows them together
+    if ($s -match '\\ngx\\models\\sl_deepdvc_|(^|[\\ ])sl\.deepdvc\.dll') { return "RTX DYNAMIC VIBRANCE" }
     if ($s -match "diagtrack|(?<![a-z])widgetboard|microsoftstartfeedprovider|compatibility appraiser|programdataupdater|customer experience improvement|\\feedback\\siuf|\\autochk\\proxy|diskdiagnosticdatacollector|\\softlanding\\") { return "WINDOWS" }
     if ($s -match "googleuserpeh|platform_experience_helper|default browser agent|officetelemetryagent|office performance monitor|operfmon|(?<![a-z])nvtmrep|hptouchpointanalytics|autodesk cer|cer_service|consent manager launcher|(?<![a-z])af_(counter|uuid)_|(?<![a-z])auep|startauep") { return "TELEMETRY" }
     if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|onedrive updater service|adskaccesscore") { return "BACKGROUND UPDATERS" }
@@ -5871,7 +5873,7 @@ function Get-BlockTargets {
             if ((-not $IncludeOptional) -and (Test-IsAmdOverlayItem $f.Name) -and -not (Get-BlockAmdOverlay)) { continue }
             if ((-not $IncludeOptional) -and (Test-IsNvTelemetryItem $f.Name) -and -not (Get-BlockNvTelemetry)) { continue }
             if ((-not $IncludeOptional) -and (Test-IsDeepDvcItem $f.FullName) -and -not (Get-BlockDeepDvc)) { continue }
-            $dllApp = if (Test-IsDeepDvcItem $f.FullName) { "NVIDIA" } else { Get-AppGroupName "$($f.Name) $($f.FullName)" }
+            $dllApp = Get-AppGroupName "$($f.Name) $($f.FullName)"
             [void]$list.Add((New-BlockTarget -Id "DLL|$($f.FullName)" -Kind "DLL" -App $dllApp `
                 -DetailText "[Overlay DLL] $($f.Name)  ($(Hide-Username $f.FullName))" -LogName (Hide-Username $f.FullName) `
                 -IsBlocked $f.IsBlocked -RawObject $f -ExcludedIds $ExcludedIds))
@@ -7552,7 +7554,7 @@ $ThemeResources
                             <CheckBox x:Name="ChkBlockNvTelemetry" Content="NVIDIA telemetry" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
                                       ToolTip="Block NVIDIA telemetry in games: blocks NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into your games. Only programs you start (games, launchers) are blocked; NVIDIA's own background services can still load it, because its LocalSystem Container service keeps crashing without it. DLSS keeps working. Restart Windows afterwards. Not tested yet: if the NVIDIA App or a game acts up, untick it."/>
                             <CheckBox x:Name="ChkBlockDeepDvc" Content="RTX Dynamic Vibrance" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
-                                      ToolTip="Block RTX Dynamic Vibrance: blocks NVIDIA's AI colour filter plugin (DeepDVC), which games load together with DLSS even when the effect is off: the copy your NVIDIA driver downloads and the sl.deepdvc.dll copies games ship. DLSS, Frame Generation and Reflex should keep working; RTX Dynamic Vibrance stops working in games. Restart the game afterwards. Steam's file verification reports the blocked game copies as changed. Not tested yet: if a game shows an error or won't start, untick it."/>
+                                      ToolTip="Block RTX Dynamic Vibrance: blocks NVIDIA's AI colour filter plugin (DeepDVC), which games load together with DLSS even when the effect is off: the copy your NVIDIA driver downloads and the sl.deepdvc.dll copies games ship. DLSS, Frame Generation and Reflex should keep working; RTX Dynamic Vibrance stops working in games. Restart the game afterwards. Using Steam's file verification may re-download a blocked .dll in the game folder; Block Everything and Auto-Run block it again. Not tested yet: if a game shows an error or won't start, untick it."/>
                             <CheckBox x:Name="ChkBlockAmdOverlay" Content="AMD overlay" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
                                       ToolTip="Block AMD overlay: blocks AMD's overlay hook (amdihk64.dll / amdihk32.dll) so it can't load into your games, the same way ZeroHook blocks NVIDIA's capture DLL. AMD Software keeps running with its tuning and per-game settings; its in-game overlay, metrics overlay and recording stop working. Restart Windows afterwards. Not tested yet."/>
                             <CheckBox x:Name="ChkBlockAmdSoftware" Content="AMD Software" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
@@ -7804,6 +7806,7 @@ $AppFilterOptions = @(
     "OBS / STREAMLABS",
     "RTSS / RIVATUNER",
     "NVIDIA",
+    "RTX DYNAMIC VIBRANCE",
     "AMD",
     "RAZER",
     "SONY / DUALSENSE",
@@ -11532,7 +11535,7 @@ function Render-PerAppSummary {
             $b = [bool]$File.IsBlocked
             $k = (-not $b) -and (& $isKept "DLL|$($File.FullName)")
             $Entries += & $newEntry (Get-AppGroupName "$($File.Name) $($File.FullName)") "DLL" $File.Name (Hide-Username ([IO.Path]::GetDirectoryName($File.FullName))) `
-                $(if ($b) { "BLOCKED" } elseif ($k) { $keptState } else { "NOT BLOCKED" }) $(if ($b) { "Blocked" } elseif ($k) { "Kept" } else { "Active" }) (Hide-Username $File.FullName)
+                $(if ($b -and (Test-IsNvTelemetryItem $File.Name)) { "BLOCKED FOR GAMES" } elseif ($b) { "BLOCKED" } elseif ($k) { $keptState } else { "NOT BLOCKED" }) $(if ($b) { "Blocked" } elseif ($k) { "Kept" } else { "Active" }) (Hide-Username $File.FullName)
         }
         $b = [bool]$D.GameBarOff
         $k = (-not $b) -and (& $isKept "GAMEBAR|XBOX")
@@ -12819,7 +12822,7 @@ function Invoke-ToggleDeepDvc {
             }
         }
         if ($done -eq 0 -and -not $targets.Count) { Add-Log -Message "No RTX Dynamic Vibrance plugin found." -MsgColor "Muted" -NoScroll }
-        Add-Log -Message "Restart any game that is open. DLSS, Frame Generation and Reflex should keep working. If a game shows an error or won't start, untick this. Steam's 'Verify integrity of game files' reports the blocked game copies as changed; untick this before verifying. A driver update can download a new copy, and new games are found on Full Rescan; Block Everything and Auto-Run block them again." -MsgColor "Muted" -NoScroll
+        Add-Log -Message "Restart any game that is open. DLSS, Frame Generation and Reflex should keep working. If a game shows an error or won't start, untick this. Using Steam's 'Verify integrity of game files' may re-download a blocked RTX Dynamic Vibrance .dll in the game folder; Block Everything and Auto-Run block it again. A driver update can download a new copy, and new games are found on Full Rescan; Block Everything and Auto-Run block them again." -MsgColor "Muted" -NoScroll
     } else {
         Clear-Log "ACTIVITY LOG - RTX DYNAMIC VIBRANCE BLOCKING OFF"
         Add-Log -Badge "[SETTING] " -Message "RTX Dynamic Vibrance is no longer blocked. Restoring anything blocked earlier..." -BadgeColor "Cyan" -NoScroll
