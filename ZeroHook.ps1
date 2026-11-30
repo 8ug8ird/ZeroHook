@@ -845,7 +845,11 @@ $TargetServicePatterns = @(
 # features may stop working, so they are only blocked while 'Block AI assistant services' is ticked (the default).
 $AiServicePatterns = @(
     "CoworkVMService",          # Claude (display name "Claude")
-    "CodexSandboxService*"      # ChatGPT (display name "ChatGPT"), e.g. CodexSandboxService.OpenAI.Codex
+    "CodexSandboxService*",     # ChatGPT (display name "ChatGPT"), e.g. CodexSandboxService.OpenAI.Codex
+    # Windows AI Components Host (Recall, Click to Do, AI search in Settings). Starts with Windows from
+    # 25H2 and can hold gigabytes of RAM in its WorkloadsSessionHost processes. Manual, never Disabled:
+    # Disabled has been reported to leave taskbar and tray icons missing.
+    "WSAIFabricSvc"
 )
 # Set to Manual, not Disabled, so the apps can still start them when needed.
 # Change this to $false to make it opt-in.
@@ -984,10 +988,35 @@ $WindowsPolicyItems = @(
         Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy"; ValueName = "LetAppsRunInBackground_ForceDenyTheseApps"; Type = "MultiAdd"; Value = "Microsoft.YourPhone_8wekyb3d8bbwe" }
     [PSCustomObject]@{ Id = "CrossDeviceBackground"; Name = "Cross Device service running in the background"
         Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy"; ValueName = "LetAppsRunInBackground_ForceDenyTheseApps"; Type = "MultiAdd"; Value = "MicrosoftWindows.CrossDevice_cw5n1h2txyewy" }
-    # 'Do not show Windows tips' (SoftLanding). Part of 'Block telemetry', not Windows extras: Windows turns its
+    # Windows tips (SoftLanding). Part of 'Block telemetry', not Windows extras: Windows turns its
     # \SoftLanding\...\SoftLandingCreativeManagementTask back on by itself, so disabling the task alone doesn't last.
+    # The 'Do not show Windows tips' policy only works on Enterprise and Education, so the user's own switch
+    # (Settings > System > Notifications > 'Get tips and suggestions when using Windows') is turned off too.
+    # Those two are per account: they cover the account ZeroHook and Auto-Run run in.
     [PSCustomObject]@{ Id = "TipsPolicy"; Name = "Windows tips and suggestions (SoftLanding)"; Category = "TELEMETRY"
         Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent"; ValueName = "DisableSoftLanding"; Type = "DWord"; Value = 1 }
+    # Windows Search's flyout (SearchHost.exe) keeps several Microsoft Edge WebView2 processes running
+    # (around 100 MB or more). This Windows feature switch stops search using WebView2; local search keeps
+    # working. Undocumented, so a Windows update may ignore it. Takes effect after a restart. Windows 11 only.
+    [PSCustomObject]@{ Id = "SearchWebView2"; Name = "Windows Search's WebView2 background processes (Windows 11)"; MinBuild = 22000
+        Path = "HKLM:\SYSTEM\CurrentControlSet\Control\FeatureManagement\Overrides\8\1694661260"; ValueName = "EnabledState"; Type = "DWord"; Value = 1 }
+    # Microsoft Edge keeping its processes running after its last window is closed (background mode), and
+    # starting them at sign-in so it opens faster (startup boost). Blocked by default, like Edge's startup entry.
+    # Set as Microsoft's 'Recommended' policies, so they can still be turned back on in edge://settings/system.
+    [PSCustomObject]@{ Id = "EdgeBackgroundMode"; Name = "Microsoft Edge running after you close it"; Core = $true; App = "MICROSOFT EDGE"
+        Path = "HKLM:\SOFTWARE\Policies\Microsoft\Edge\Recommended"; ValueName = "BackgroundModeEnabled"; Type = "DWord"; Value = 0 }
+    [PSCustomObject]@{ Id = "EdgeStartupBoost"; Name = "Microsoft Edge startup boost (starts Edge at sign-in)"; Core = $true; App = "MICROSOFT EDGE"
+        Path = "HKLM:\SOFTWARE\Policies\Microsoft\Edge\Recommended"; ValueName = "StartupBoostEnabled"; Type = "DWord"; Value = 0 }
+    # Windows Platform Binary Table: a program the motherboard's BIOS hands to Windows at every boot. Gigabyte's
+    # 'APP Center Download & Install' uses it to put GigabyteUpdateService back after every restart; ASUS uses
+    # it for Armoury Crate. Part of 'Block background updaters'. Takes effect from the next restart; Windows
+    # does not document the value. Laptops can use it for anti-theft software.
+    [PSCustomObject]@{ Id = "WpbtOff"; Name = "Apps installed by the motherboard's BIOS at every start (WPBT)"; Category = "UPDATERS"; App = "BACKGROUND UPDATERS"
+        Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager"; ValueName = "DisableWpbtExecution"; Type = "DWord"; Value = 1 }
+    [PSCustomObject]@{ Id = "TipsUser"; Name = "Windows tips for your account (SoftLanding)"; Category = "TELEMETRY"
+        Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; ValueName = "SoftLandingEnabled"; Type = "DWord"; Value = 0 }
+    [PSCustomObject]@{ Id = "TipsUserSetting"; Name = "Get tips and suggestions when using Windows"; Category = "TELEMETRY"
+        Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; ValueName = "SubscribedContent-338389Enabled"; Type = "DWord"; Value = 0 }
 )
 
 # Items that are only blocked while their checkbox is ticked. Patterns use -like:
@@ -1185,7 +1214,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.1.5"
+$AppVersion             = "1.1.6"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -1209,6 +1238,28 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.1.6"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "Block background updaters now also stops your motherboard's BIOS installing apps at every start (Windows Platform Binary Table). Gigabyte boards use it to put GIGABYTE Update Service back after every restart, and ASUS boards to install Armoury Crate. Takes effect from the next restart."
+            )
+            "Improved" = @(
+                "Microsoft Edge no longer keeps running in the background after you close it, and no longer starts at sign-in to open faster (background mode and startup boost). Both can be turned back on in Edge under Settings > System and performance.",
+                "Block Windows extras now also stops Windows Search keeping Microsoft Edge WebView2 processes running in the background (Windows 11, after a restart). Searching from Start keeps working.",
+                "Block AI assistant services now also sets Windows AI Components Host to Manual. Since Windows 11 25H2 it starts with Windows and keeps AI models for Recall, Click to Do and AI search in Settings in memory, sometimes gigabytes.",
+                "Game Bar blocking now also turns off 'Open Xbox Game Bar using this button on a controller', so pressing the Xbox button mid-game no longer opens Game Bar over the game.",
+                "Microsoft GameInput: if it's installed twice, or Windows Errors shows it crashing, ZeroHook explains the controller stutter linked to it and how to fix it. GameInput itself is never blocked, because some games (such as Minecraft Bedrock) lose controller and mouse input without it.",
+                "Exclusions List and Restore Selected have new quick selects for Microsoft Edge and AMD Software, Background updaters also covers the BIOS installer, AI assistants covers Windows AI Components Host, and Restore Selected's 'Services, startup, tasks, settings' covers Windows settings too."
+            )
+            "Fixed" = @(
+                "Block telemetry now also turns off Windows tips and suggestions for your account (Settings > System > Notifications > 'Get tips and suggestions when using Windows') and sets Windows' 'Do not show Windows tips' policy, which only Enterprise and Education editions follow. Windows kept turning its SoftLanding tips task back on after ZeroHook turned it off, so it showed as active again.",
+                "Bug reports and logs called Windows 11 'Windows 10' (Windows itself still reports that name).",
+                "Exclusions List and Restore Selected: the Steam overlay quick select also picked Steam Fossilize, and Recording & streaming also picked NVIDIA telemetry. Both now pick only what they say."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.1.5"
         Date     = "November 2026"
@@ -1642,7 +1693,10 @@ function Get-EnvironmentSummary {
         $verStr = if ($cv.DisplayVersion) { "$($cv.DisplayVersion)" } else { "" }
         $bldStr = if ($cv.CurrentBuild) { "build $($cv.CurrentBuild).$($cv.UBR)" } else { "" }
         $meta = (@($verStr, $bldStr) | Where-Object { $_ -ne "" }) -join ", "
-        if ($meta) { "$($cv.ProductName) ($meta)" } else { [string]$cv.ProductName }
+        # Windows 11 still says "Windows 10" in ProductName; build 22000 and later is Windows 11
+        $product = [string]$cv.ProductName
+        if ([int]"0$($cv.CurrentBuild)" -ge 22000) { $product = $product -replace 'Windows 10', 'Windows 11' }
+        if ($meta) { "$product ($meta)" } else { $product }
     } else {
         [System.Environment]::OSVersion.VersionString
     }
@@ -3133,6 +3187,7 @@ function Get-AppGroupName {
     if ($s -match "onedrive") { return "ONEDRIVE" }
     if ($s -match "dropbox") { return "DROPBOX" }
     if ($s -match "coworkvmservice|cowork-svc") { return "CLAUDE" }
+    if ($s -match "wsaifabricsvc|windows ai components host") { return "WINDOWS AI" }
     if ($s -match "codexsandboxservice|openai\.codex|chatgpt") { return "CHATGPT" }
     if ($s -match "adobe|acrobat|acrotray|elements|creative cloud|ccxprocess|adobeipcbroker|armservice") { return "ADOBE" }
     if ($s -match "k_fps") { return "FPS / OVERLAY HOOKS" }
@@ -4319,7 +4374,9 @@ function Get-WindowsPolicyItems {
         [PSCustomObject]@{
             Id = $item.Id; Name = $item.Name; Path = $item.Path; ValueName = $item.ValueName
             Type = $item.Type; Value = $item.Value; IsBlocked = [bool]$blocked
-            Category = $(if ($item.PSObject.Properties['Category'] -and $item.Category) { [string]$item.Category } else { "WINDOWS" })
+            # Core items (blocked by Block Everything, no checkbox) have no category
+            Category = $(if ($item.PSObject.Properties['Core'] -and $item.Core) { "" } elseif ($item.PSObject.Properties['Category'] -and $item.Category) { [string]$item.Category } else { "WINDOWS" })
+            App = $(if ($item.PSObject.Properties['App'] -and $item.App) { [string]$item.App } else { "WINDOWS" })
             IsProtected = (@($protected) -contains "$($item.Id)@$build")
             # Turned off by the user in Windows Settings (the taskbar switch), which works even when the policy can't be set
             OffInSettings = (Test-WindowsSettingUserOff -Id $item.Id)
@@ -4513,7 +4570,9 @@ function Get-VulkanLayersList {
 function Get-GameBarStatus {
     $AppCapture = (Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name "AppCaptureEnabled" -ErrorAction SilentlyContinue).AppCaptureEnabled
     $GameDVR = (Get-ItemProperty -Path "HKCU:\System\GameConfigStore" -Name "GameDVR_Enabled" -ErrorAction SilentlyContinue).GameDVR_Enabled
-    return ($AppCapture -eq 0 -and $GameDVR -eq 0)
+    # Settings > Gaming > Xbox Game Bar > 'Open Xbox Game Bar using this button on a controller' (on when missing)
+    $Nexus = (Get-ItemProperty -Path "HKCU:\Software\Microsoft\GameBar" -Name "UseNexusForGameBarEnabled" -ErrorAction SilentlyContinue).UseNexusForGameBarEnabled
+    return ($AppCapture -eq 0 -and $GameDVR -eq 0 -and $Nexus -eq 0)
 }
 
 function Get-UtilityServices {
@@ -5671,7 +5730,7 @@ function Get-BlockTargets {
     }
     if ($Kinds -contains "GAMEBAR") {
         [void]$list.Add((New-BlockTarget -Id "GAMEBAR|XBOX" -Kind "GAMEBAR" -App "XBOX" `
-            -DetailText "[Game capture] Windows game capture (Game DVR)" -LogName "Windows game capture (Game DVR)" `
+            -DetailText "[Game capture] Windows game capture (Game DVR) and Game Bar's controller button" -LogName "Windows game capture (Game DVR) and Game Bar's controller button" `
             -IsBlocked (Get-GameBarStatus) -RawObject $null -ExcludedIds $ExcludedIds))
     }
     if ($Kinds -contains "SVC") {
@@ -5704,9 +5763,9 @@ function Get-BlockTargets {
     }
     if ($Kinds -contains "REG") {
         foreach ($pol in @(Get-WindowsPolicyItems)) {
-            if (-not $IncludeOptional -and -not (Get-OptionalCategoryEnabled $pol.Category)) { continue }
+            if (-not $IncludeOptional -and $pol.Category -and -not (Get-OptionalCategoryEnabled $pol.Category)) { continue }
             if ($pol.IsProtected -and -not $pol.IsBlocked) { continue }
-            [void]$list.Add((New-BlockTarget -Id "REG|$($pol.Id)" -Kind "REG" -App "WINDOWS" `
+            [void]$list.Add((New-BlockTarget -Id "REG|$($pol.Id)" -Kind "REG" -App $pol.App `
                 -DetailText "[Windows setting] $($pol.Name)" -LogName $pol.Name `
                 -IsBlocked $pol.IsBlocked -RawObject $pol -ExcludedIds $ExcludedIds))
         }
@@ -5855,12 +5914,15 @@ function Set-TargetBlocked {
             foreach ($hive in @(Get-UserHiveRoots)) {
                 $dvr = "$hive\Software\Microsoft\Windows\CurrentVersion\GameDVR"
                 $cfg = "$hive\System\GameConfigStore"
+                $bar = "$hive\Software\Microsoft\GameBar"
                 # Create only when missing: New-Item -Force on an existing registry key wipes its contents.
-                foreach ($key in @($dvr, $cfg)) {
+                foreach ($key in @($dvr, $cfg, $bar)) {
                     if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
                 }
                 Set-ItemProperty -Path $dvr -Name "AppCaptureEnabled" -Value 0 -Type DWord
                 Set-ItemProperty -Path $cfg -Name "GameDVR_Enabled" -Value 0 -Type DWord
+                # The controller's Xbox button no longer opens Game Bar over the game (Steam can use the button instead)
+                Set-ItemProperty -Path $bar -Name "UseNexusForGameBarEnabled" -Value 0 -Type DWord
                 Remove-ItemProperty -Path $cfg -Name "GameDVR_FSEBehaviorMode" -ErrorAction SilentlyContinue
             }
         }
@@ -5918,7 +5980,8 @@ function Set-TargetRestored {
         "GAMEBAR" {
             $pairs = @(
                 @("HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled"),
-                @("HKCU:\System\GameConfigStore", "GameDVR_Enabled")
+                @("HKCU:\System\GameConfigStore", "GameDVR_Enabled"),
+                @("HKCU:\Software\Microsoft\GameBar", "UseNexusForGameBarEnabled")
             )
             foreach ($pair in $pairs) {
                 if (-not (Test-Path $pair[0])) { New-Item -Path $pair[0] -Force | Out-Null }
@@ -7291,13 +7354,13 @@ $ThemeResources
                             <Button x:Name="BtnFossilizeInfo" Content="?" Width="22" Height="22" Padding="0" Margin="6,0,0,0" FontSize="12" FontWeight="Bold" Foreground="#60A5FA" VerticalAlignment="Center"
                                     ToolTip="What is Steam Fossilize?"/>
                             <CheckBox x:Name="ChkBlockAiServices" Content="AI services" VerticalAlignment="Center" Margin="16,0,0,0"
-                                      ToolTip="Block AI assistant services: sets the background services of the Claude and ChatGPT desktop apps (CoworkVMService, CodexSandboxService) to Manual and stops the Gemini app starting with Windows. Chat keeps working; their local agent workspace or sandbox may stop working until you untick this. On by default."/>
+                                      ToolTip="Block AI assistant services: sets the background services of the Claude and ChatGPT desktop apps (CoworkVMService, CodexSandboxService) and Windows' own AI service (Windows AI Components Host, for Recall and Click to Do) to Manual, and stops the Gemini app starting with Windows. Chat keeps working; their local agent workspace or sandbox may stop working until you untick this. On by default."/>
                             <CheckBox x:Name="ChkBlockTelemetry" Content="Telemetry" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block telemetry: turns off things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry tasks, HP Insights Analytics, the AMD User Experience Program, AppsFlyer tracking IDs left in the startup list, and Windows' own feedback and Customer Experience Improvement Program tasks and tips and promotions tasks. Nothing else changes. On by default."/>
                             <CheckBox x:Name="ChkBlockWindows" Content="Windows extras" VerticalAlignment="Center" Margin="16,0,0,0"
-                                      ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, the Widgets board and news feed, and Phone Link running in the background. Widgets and Phone Link changes take effect after you sign out. Off by default."/>
+                                      ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, the Widgets board and news feed, Phone Link running in the background, and the Microsoft Edge WebView2 processes Windows Search keeps running (Windows 11). Widgets and Phone Link changes take effect after you sign out, the Search change after a restart. Off by default."/>
                             <CheckBox x:Name="ChkBlockUpdaters" Content="Updaters" VerticalAlignment="Center" Margin="16,0,0,0"
-                                      ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet and Visual Studio updaters, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's updater service and Autodesk Access. Office still updates from File > Account. Firefox and Opera still update when opened; Chrome and Edge stop checking in the background (open their About page to update). Off by default."/>
+                                      ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet and Visual Studio updaters, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's updater service and Autodesk Access. Office still updates from File > Account. Firefox and Opera still update when opened; Chrome and Edge stop checking in the background (open their About page to update). Also stops the motherboard's BIOS installing apps such as GIGABYTE Update Service or Armoury Crate at every start (WPBT, from the next restart; leave this off on a laptop with anti-theft software). Off by default."/>
                             <CheckBox x:Name="ChkBlockNvTelemetry" Content="NVIDIA telemetry" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
                                       ToolTip="Block NVIDIA telemetry in games: blocks NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into your games, the same way ZeroHook blocks NVIDIA's capture DLL. DLSS keeps working. Restart Windows afterwards. Not tested yet: if the NVIDIA App or a game acts up, untick it."/>
                             <CheckBox x:Name="ChkBlockAmdOverlay" Content="AMD overlay" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
@@ -7570,6 +7633,7 @@ $AppFilterOptions = @(
     "CLAUDE",
     "CHATGPT",
     "GEMINI",
+    "WINDOWS AI",
     "ATK / VGN",
     "BLUESTACKS",
     "OPERA GX",
@@ -9058,6 +9122,7 @@ $ThemeResources
     ) -Pill (New-GuideStatePill (Get-BlockSteamFossilize))
     Add-GuideCard $opt "Block AI assistant services (on by default)" @(
         "Sets the background services of the Claude and ChatGPT desktop apps to Manual, and stops the Gemini app starting with Windows.",
+        "Also sets Windows AI Components Host to Manual. Since Windows 11 25H2 it starts with Windows and keeps AI models in memory for Recall, Click to Do and AI search in Settings, sometimes gigabytes. Windows still starts it when a feature needs it.",
         "Chat keeps working. If their local agent workspace or sandbox stops working, untick this."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "AI"))
     Add-GuideCard $opt "Block telemetry (on by default)" @(
@@ -9067,13 +9132,15 @@ $ThemeResources
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "TELEMETRY"))
     Add-GuideCard $opt "Block Windows extras (off by default)" @(
         "Turns off the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, the Widgets board and news feed, and Phone Link running in the background.",
+        "On Windows 11 it also stops Windows Search keeping Microsoft Edge WebView2 processes in memory (often 100 MB or more). Searching from Start keeps working. This takes effect after a restart.",
         "These change how Windows itself works, so they are off by default. Windows' tips and its feedback and usage-data tasks are under Block telemetry instead.",
         "Widgets and Phone Link changes take effect after you sign out or restart.",
         "Some Windows builds don't let anyone change the Widgets setting. ZeroHook then shows NOT AVAILABLE; turn Widgets off in Settings > Personalisation > Taskbar instead. Once you do, the list shows it as OFF IN WINDOWS SETTINGS."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "WINDOWS"))
     Add-GuideCard $opt "Block background updaters (off by default)" @(
         "Turns off updaters that run on a schedule or at sign-in: Edge, Google, Brave, Opera, Firefox background update, Ubisoft Connect, NVIDIA App, AMD, Ryzen Master, Microsoft Office, OneDrive, Zoom, Plex, MEGA, Autodesk Access and others.",
-        "Firefox and Opera still update when you open them. Chrome and Edge stop checking in the background: open their About page to update. Office updates from File > Account > Update Options."
+        "Firefox and Opera still update when you open them. Chrome and Edge stop checking in the background: open their About page to update. Office updates from File > Account > Update Options.",
+        "Also stops the motherboard's BIOS installing apps at every start (Windows Platform Binary Table). Gigabyte boards use it to put GIGABYTE Update Service back after every restart, and ASUS boards to install Armoury Crate. Takes effect from the next restart. Leave this off on a laptop with anti-theft software."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "UPDATERS"))
     Add-GuideCard $opt "Game launchers at startup (none by default)" @(
         "Click the Game launchers button at the right of the options row and tick the launchers that should not start with Windows: Discord, EA app, Epic Games Launcher, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net.",
@@ -9323,6 +9390,38 @@ function Format-RelativeTime {
 }
 
 # A plain-language line about the DLL a crash happened in, or $null
+# Microsoft GameInput (controllers, and keyboard and mouse in some games) is never blocked: games such as
+# Minecraft Bedrock lose input without it. Controller stutter and crashes have been linked to it, mostly on
+# Windows 10 and when an update left two installs, so ZeroHook only points the way when it sees that.
+$GameInputTipText = "Controller stutter, FPS drops and crashes have been linked to Microsoft GameInput (the input service that games use for controllers), mostly on Windows 10 and when two versions are installed. In Settings > Apps > Installed apps, search for 'Microsoft GameInput': if it is listed twice, uninstall the older one and restart. If the stutter continues while a controller is connected, setting 'GameInput Service' to Disabled in services.msc is the last resort, but games that use GameInput (such as Minecraft Bedrock) then lose controller and sometimes mouse input. ZeroHook does not block it."
+
+# The Microsoft GameInput installs listed in Installed apps (the copy built into Windows 11 is not listed). Read once.
+function Get-GameInputInstalls {
+    if ($null -ne $Script:GameInputInstallCache) { return $Script:GameInputInstallCache }
+    $found = [System.Collections.Generic.List[object]]::new()
+    foreach ($root in @("HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall")) {
+        foreach ($sub in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+            try {
+                $display = [string]$sub.GetValue("DisplayName")
+                if ($display -notmatch '(?i)^Microsoft GameInput\b') { continue }
+                [void]$found.Add([PSCustomObject]@{ Name = $display; Version = [string]$sub.GetValue("DisplayVersion") })
+            } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Read GameInput uninstall entry" -Target $sub.Name -ErrorRecord $_ }
+        }
+    }
+    $Script:GameInputInstallCache = @($found | Sort-Object Name, Version -Unique)
+    return $Script:GameInputInstallCache
+}
+
+# After the full summary: only when two GameInput installs are found
+function Add-GameInputTipToLog {
+    try {
+        $installs = @(Get-GameInputInstalls)
+        if ($installs.Count -lt 2) { return }
+        $versions = (@($installs | ForEach-Object { if ($_.Version) { "v$($_.Version)" } else { "unknown version" } }) -join " and ")
+        Add-Log -Badge "`n[GAMEINPUT TIP] " -Message "Microsoft GameInput is installed twice ($versions). $GameInputTipText" -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+    } catch { Write-DiagnosticSkip -Source "SCAN" -Context "GameInput tip" -Target "GameInput" -ErrorRecord $_ }
+}
+
 function Get-CrashModuleHint {
     param([string]$Module, [string]$ModulePath, [string]$AppName, [string]$AppPath)
     if ([string]::IsNullOrWhiteSpace($Module)) { return $null }
@@ -9443,6 +9542,11 @@ function ConvertTo-ProblemEvent {
             if ($firstLine) { $details.Add($firstLine.Trim()) }
             $p.Code = [string]$EventRecord.Id
         }
+    }
+    if ($Kind -in @("Crash", "Hang") -and ("$($p.App)" -match '(?i)^gameinput' -or "$($p.Module)" -match '(?i)^gameinput')) {
+        $dup = ""
+        try { if (@(Get-GameInputInstalls).Count -ge 2) { $dup = " ZeroHook found two GameInput installs on this PC." } } catch { }
+        $p.Hint = [PSCustomObject]@{ Text = "This involves Microsoft GameInput.$dup $GameInputTipText"; Color = "#FB923C" }
     }
     $details.Add("Source: $($EventRecord.LogName) / $($EventRecord.ProviderName) / event $($EventRecord.Id)")
     $p.Details = $details.ToArray()
@@ -10955,20 +11059,24 @@ function Get-AppQuickSelectPresets {
            Tip = "RGB, mouse and keyboard software (MSI, ASUS, Corsair, Razer, Logitech, SteelSeries, SignalRGB ...). $Verb these if you need their lighting, macros or DPI settings." },
         @{ Label = "Controller / gamepad"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "SONY / DUALSENSE") }
            Tip = "DualSense and other controller software. $Verb it if you use adaptive triggers, haptics or remapping." },
-        @{ Label = "Steam overlay"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "STEAM" -and $c.Kind -in @("DLL", "VULKAN")) }
+        @{ Label = "Steam overlay"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "STEAM" -and $c.Kind -in @("DLL", "VULKAN") -and -not (Test-IsSteamFossilizeItem $c.Id)) }
            Tip = "Steam's in-game overlay (Shift+Tab chat, screenshots, purchases). $Verb it if you use it." },
         @{ Label = "Discord overlay"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "DISCORD" -and $c.Kind -eq "DLL") }
            Tip = "Discord's in-game overlay (voice chat display and notifications in game). $Verb it if you use it." },
-        @{ Label = "Recording & streaming"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("OBS / STREAMLABS", "XBOX") -or ($c.Kind -eq "DLL" -and $c.App -in @("NVIDIA", "AMD"))) }
-           Tip = "OBS and Streamlabs game capture, NVIDIA and AMD recording hooks, and Xbox Game Bar recording. $Verb these if you record or stream games." },
+        @{ Label = "Recording & streaming"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("OBS / STREAMLABS", "XBOX") -or ($c.Kind -eq "DLL" -and $c.App -in @("NVIDIA", "AMD") -and -not (Test-IsNvTelemetryItem $c.Id))) }
+           Tip = "OBS and Streamlabs game capture, NVIDIA and AMD recording and overlay hooks, and Xbox Game Bar (recording and the controller's Xbox button). $Verb these if you record or stream games." },
         @{ Label = "FPS counter"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS")) }
            Tip = "RivaTuner (RTSS) and other on-screen FPS counters, often used with MSI Afterburner. $Verb these if you want an FPS counter in games." },
         @{ Label = "Cloud storage"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("ONEDRIVE", "DROPBOX")) }
            Tip = "OneDrive and Dropbox starting with Windows. $Verb these if you want your files to sync right after sign-in." },
-        @{ Label = "AI assistants"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("CLAUDE", "CHATGPT", "GEMINI")) }
-           Tip = "The Claude and ChatGPT background services and the Gemini app at startup. $Verb these if you use their local agent features." },
+        @{ Label = "AI assistants"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("CLAUDE", "CHATGPT", "GEMINI", "WINDOWS AI")) }
+           Tip = "The Claude and ChatGPT background services, the Gemini app at startup, and Windows AI Components Host (Recall, Click to Do). $Verb these if you use their local agent features or Recall." },
         @{ Label = "Background updaters"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "BACKGROUND UPDATERS") }
-           Tip = "Browser and driver updaters (Edge, Google, Firefox, AMD ...). $Verb these if you want apps to update in the background." }
+           Tip = "Browser and driver updaters (Edge, Google, Firefox, AMD ...) and apps your motherboard's BIOS installs at every start (WPBT). $Verb these if you want apps to update in the background." },
+        @{ Label = "Microsoft Edge"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "MICROSOFT EDGE") }
+           Tip = "Edge starting at sign-in (startup boost) and running after you close it (background mode). $Verb these if you want Edge to open faster or its web apps and extensions to keep running." },
+        @{ Label = "AMD Software"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ((Get-OptionalCategoryKey -Kind $c.Kind -Item $c.RawObject) -eq "AMDSW") }
+           Tip = "AMD Software starting with Windows, AMD Noise Suppression and AMD's CPU metrics task. $Verb these if you use Noise Suppression or a tuning profile that AMD Software applies at sign-in." }
     )
 }
 
@@ -10977,7 +11085,7 @@ function Show-SelectiveRestoreDialog {
     $presets = @(
         @{ Label = "Everything blocked";          Match = { param($c) $c.IsBlocked } },
         @{ Label = "DLL hooks, Vulkan, Game Bar"; Match = { param($c) $c.IsBlocked -and $c.Kind -in @("DLL", "VULKAN", "GAMEBAR") } },
-        @{ Label = "Services, startup, tasks";    Match = { param($c) $c.IsBlocked -and $c.Kind -in @("SVC", "RUN", "SHORTCUT", "TASK") } }
+        @{ Label = "Services, startup, tasks, settings"; Match = { param($c) $c.IsBlocked -and $c.Kind -in @("SVC", "RUN", "SHORTCUT", "TASK", "REG") } }
     )
     # The app quick selects below pick only blocked items while this dialog is open
     $Script:QuickSelectBlockedOnly = $true
@@ -11236,7 +11344,7 @@ function Render-PerAppSummary {
         }
         $b = [bool]$D.GameBarOff
         $k = (-not $b) -and (& $isKept "GAMEBAR|XBOX")
-        $Entries += & $newEntry "XBOX" "GAMEBAR" "Windows game capture (Game DVR)" "" `
+        $Entries += & $newEntry "XBOX" "GAMEBAR" "Windows game capture (Game DVR) and Game Bar's controller button" "" `
             $(if ($b) { "TURNED OFF" } elseif ($k) { $keptState } else { "ON" }) $(if ($b) { "Blocked" } elseif ($k) { "Kept" } else { "Active" }) "Windows game capture (Game DVR)"
     }
     if ($CategoryFilter -in @("ALL", "VULKAN")) {
@@ -11311,8 +11419,9 @@ function Render-PerAppSummary {
                 $polState = "OFF IN WINDOWS SETTINGS"; $polLevel = "Blocked"
             }
             if ($Pol.Category -eq "WINDOWS" -and $winOff) { $polState = "$polState - SETTING OFF"; $polLevel = "Optional" }
-            elseif ($Pol.Category -ne "WINDOWS" -and -not $b -and -not (Get-OptionalCategoryEnabled $Pol.Category)) { $polState = "$polState - SETTING OFF"; $polLevel = "Optional" }
-            $Entries += & $newEntry "WINDOWS" "POLICY" $Pol.Name "" $polState $polLevel "$($Pol.Name) [$($Pol.ValueName)]"
+            elseif ($Pol.Category -and $Pol.Category -ne "WINDOWS" -and -not $b -and -not (Get-OptionalCategoryEnabled $Pol.Category)) { $polState = "$polState - SETTING OFF"; $polLevel = "Optional" }
+            elseif (-not $Pol.Category -and -not $b -and (& $isKept "REG|$($Pol.Id)")) { $polState = $keptState; $polLevel = "Kept" }
+            $Entries += & $newEntry $Pol.App "POLICY" $Pol.Name "" $polState $polLevel "$($Pol.Name) [$($Pol.ValueName)]"
         }
     }
     if ($CategoryFilter -in @("ALL", "LAUNCHERS")) {
@@ -11428,7 +11537,7 @@ function Render-PerAppSummary {
         }
         # Gigabyte boards with 'APP Center Download & Install' on put GIGABYTE Update Service back from the BIOS at every start
         if ($Grp.Name -eq "GIGABYTE" -and @($items | Where-Object { "$($_.Name)" -match '(?i)GigabyteUpdateService' }).Count) {
-            Add-Log -Badge "  [TIP] " -Message "If GIGABYTE Update Service keeps coming back after every restart, your motherboard installs it from the BIOS. Turn off 'APP Center Download & Install Configuration' in the BIOS (usually under Settings > IO Ports or Peripherals). Security researchers recommend turning it off too." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+            Add-Log -Badge "  [TIP] " -Message "If GIGABYTE Update Service keeps coming back after every restart, your motherboard installs it from the BIOS. Tick Block background updaters to stop Windows running the BIOS installer (from the next restart), or turn off 'APP Center Download & Install Configuration' in the BIOS (usually under Settings > IO Ports or Peripherals). Security researchers recommend turning it off." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
         }
         # Running processes are never closed; say what the user can do about them
         if ($procs.Count -gt 0) {
@@ -11457,6 +11566,7 @@ function Render-PerAppSummary {
         }
     }
     if ($ShowSteamTip -or ($AppFilter -eq "STEAM")) { Add-SteamClientTipToLog -NoScroll -NoDiag }
+    if ($AppFilter -eq "ALL APPS" -and $CategoryFilter -eq "ALL") { Add-GameInputTipToLog }
     if (-not $KeepScroll) { $LogBox.ScrollToEnd() }
     Write-DiagnosticLog -Level "DEBUG" -Source "UI" -Message "Rendered log -> AppFilter='$AppFilter', CategoryFilter='$CategoryFilter', Entries=$($Entries.Count)"
 }
@@ -11554,7 +11664,7 @@ function Get-ProgressLabel {
         "RUN"      { "$verb startup apps" }
         "SHORTCUT" { "$verb startup apps" }
         "TASK"     { "$verb scheduled tasks" }
-        "REG"      { "$verb Windows extras" }
+        "REG"      { "$verb Windows settings" }
         default    { "$verb items" }
     }
 }
@@ -12545,10 +12655,11 @@ function Get-WindowsExtrasNote {
     $items = @(Get-WindowsPolicyItems | Where-Object { $_.IsBlocked -and $_.Category -eq "WINDOWS" })
     $parts = @()
     if (@($items | Where-Object { $_.Id -in @("WidgetsPolicy", "FeedsPolicy") }).Count) { $parts += "Widgets" }
-    if (@($items | Where-Object { $_.Id -notin @("WidgetsPolicy", "FeedsPolicy") }).Count) { $parts += "Phone Link" }
+    if (@($items | Where-Object { $_.Id -notin @("WidgetsPolicy", "FeedsPolicy", "SearchWebView2") }).Count) { $parts += "Phone Link" }
     $note = if ($parts.Count -eq 2) { "Widgets and Phone Link changes take effect after you sign out or restart. " }
             elseif ($parts.Count -eq 1) { "$($parts[0]) changes take effect after you sign out or restart. " }
             else { "" }
+    if (@($items | Where-Object { $_.Id -eq "SearchWebView2" }).Count) { $note += "The Windows Search change takes effect after a restart. " }
     return "$($note)Untick this to put everything back."
 }
 
