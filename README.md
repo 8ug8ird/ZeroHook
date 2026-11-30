@@ -73,10 +73,11 @@ ZeroHook sets these services to Manual and stops the apps starting with Windows,
 |---|---|---|
 | **Overlay & hook DLLs**: Steam, Discord, Epic (EOS), EA, Ubisoft, GOG, Overwolf, OBS/Streamlabs, RTSS, NVIDIA and AMD capture, and more | Adds a *Deny Read & Execute* permission. No file is deleted or edited. | Permission removed |
 | **Vulkan implicit layers** (machine-wide and per-user) | Layer marked as disabled in the registry | Enabled |
-| **Xbox Game Bar / Game DVR** background capture | Capture settings turned off. **Windows Game Mode is never touched.** | Enabled |
+| **Xbox Game Bar / Game DVR** background capture | Capture settings turned off, and the controller's Xbox button no longer opens Game Bar over the game. **Windows Game Mode is never touched.** | Enabled |
 | **Vendor services**: MSI, ASUS, Corsair, Razer, Logitech, SteelSeries, Gigabyte, SignalRGB, HP, Samsung, OneDrive, Dropbox, Adobe... (NZXT CAM only if you tick it, since it also runs fan and pump curves) | Set to *Manual* and stopped | Automatic and started |
 | **Startup entries & shortcuts** (RGB and peripheral apps, Overwolf, Adobe, OneDrive, Edge and Opera GX auto-launch, Send to OneNote, Office Startup Boost...) | Disabled the same way Task Manager does; shortcuts moved to a backup folder | Enabled / moved back |
 | **Vendor scheduled tasks** | Disabled | Enabled |
+| **Microsoft Edge in the background**: background mode (keeps running after you close it) and startup boost (starts at sign-in) | Turned off with Microsoft's *Recommended* Edge policies, so you can still turn them back on in Edge's settings | Policies removed |
 
 ### Options
 Each option applies straight away when you tick or untick it, and Block Everything and Auto-Run follow your choices. Unticking puts back only what ZeroHook changed.
@@ -84,10 +85,10 @@ Each option applies straight away when you tick or untick it, and Block Everythi
 | Option | Default | What it does |
 |---|---|---|
 | **Block Steam Fossilize** | On | Blocks Steam's shader-recording Vulkan layer. Steam still downloads its shader pre-caches. |
-| **Block AI assistant services** | On | Sets the Claude and ChatGPT desktop apps' background services to Manual and stops Gemini starting with Windows. Chat keeps working. |
+| **Block AI assistant services** | On | Sets the Claude and ChatGPT desktop apps' background services and Windows AI Components Host (Recall, Click to Do) to Manual, and stops Gemini starting with Windows. Chat keeps working. |
 | **Block telemetry** | On | Turns off tasks that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry, HP Insights Analytics, Autodesk's crash reporter, the AMD User Experience Program, AppsFlyer tracking IDs, and Windows' own feedback, Customer Experience Improvement Program and tips/promotions tasks. |
-| **Block Windows extras** | Off | Turns off the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, Widgets / news feed and Phone Link in the background. |
-| **Block background updaters** | Off | Turns off Edge, Google, Brave, Opera, Firefox, Ubisoft, NVIDIA App, AMD, Zoom, Overwolf, Foxit, K-Lite, Ryzen Master, Microsoft Office, OneDrive, Plex, MEGA, Autodesk Access and other background updaters. Office still updates from File > Account. |
+| **Block Windows extras** | Off | Turns off the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, Widgets / news feed, Phone Link in the background, and Windows Search's WebView2 background processes (Windows 11). |
+| **Block background updaters** | Off | Turns off Edge, Google, Brave, Opera, Firefox, Ubisoft, NVIDIA App, AMD, Zoom, Overwolf, Foxit, K-Lite, Ryzen Master, Microsoft Office, OneDrive, Plex, MEGA, Autodesk Access and other background updaters. Office still updates from File > Account. Also stops the motherboard's BIOS installing apps at every start (WPBT), such as GIGABYTE Update Service or Armoury Crate. |
 | **Block NVIDIA telemetry** *(NVIDIA only, not tested yet)* | Off | Blocks NVIDIA's telemetry library (`NvTelemetryAPI64.dll` and its bridge), which DLSS loads into your games, the same way as NVIDIA's capture DLL. DLSS keeps working. |
 | **Block AMD overlay** *(AMD graphics only, not tested yet)* | Off | Blocks AMD's overlay hook (`amdihk64.dll` / `amdihk32.dll`) the same way as NVIDIA's capture DLL, so it can't load into your games. AMD Software keeps running; its in-game overlay, metrics overlay and recording stop working. |
 | **Block AMD Software** *(AMD Software only, not tested yet)* | Off | Stops AMD Software (Adrenalin) starting with Windows, so its background programs (RadeonSoftware, AMDRSServ, AMDRSSrcExt, amdow) don't run. The graphics driver keeps working; open AMD Software yourself for its metrics, recording or per-game controls. Leave it off if you undervolt or overclock your graphics card in AMD Software. |
