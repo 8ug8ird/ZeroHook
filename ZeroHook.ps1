@@ -17,6 +17,9 @@ $Script:SelfScriptBlock = $MyInvocation.MyCommand.ScriptBlock
 # --- CONFIGURATION ---
 $TaskName = "ZeroHook_AutoBlock"
 $EveryoneSID = New-Object System.Security.Principal.SecurityIdentifier("S-1-1-0")
+# INTERACTIVE: programs started from the signed-in desktop (games, launchers). Windows services running as
+# SYSTEM don't have it, so a deny for INTERACTIVE keeps a DLL out of games but lets services load it.
+$InteractiveSID = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-4")
 
 $LauncherProcesses = @(
     "steam", "steamwebhelper", "GameOverlayUI",
@@ -890,6 +893,13 @@ $DefaultBlockAmdOverlay = $false
 # same way as NVIDIA's capture DLL when ticked. Off by default until tested: NVIDIA's background services and the
 # NVIDIA App may load these files too.
 $DefaultBlockNvTelemetry = $false
+
+# --- RTX DYNAMIC VIBRANCE (OPT-IN) ---
+# The NVIDIA driver downloads Streamline's RTX Dynamic Vibrance plugin (DeepDVC, NVIDIA's AI colour filter) to
+# ProgramData\NVIDIA\NGX\models\sl_deepdvc_0, and games that use Streamline load it with DLSS even when the effect
+# is off. Blocked the same way as NVIDIA's capture DLL when ticked. Off by default until tested: a game that turns
+# the effect on may fall back to its own copy or show an error.
+$DefaultBlockDeepDvc = $false
 $AmdSoftwarePackagePrefix = "AdvancedMicroDevicesInc-2.AMDRadeonSoftware_"
 
 # --- GAME LAUNCHERS AT STARTUP (OPT-IN, PER LAUNCHER) ---
@@ -1214,7 +1224,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.1.6"
+$AppVersion             = "1.1.7"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -1238,6 +1248,21 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.1.7"
+        Date     = "November 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "New option, Block: RTX Dynamic Vibrance (shown on PCs with NVIDIA's DLSS updates). Blocks NVIDIA's AI colour filter plugin, which games load together with DLSS even when the effect is off: both the copy your driver downloads and the copies games ship (sl.deepdvc.dll). DLSS, Frame Generation and Reflex keep working. Tested in Fatekeeper."
+            )
+            "Improved" = @(
+                "Windows turns its SoftLanding tips task (SoftLandingCreativeManagementTask) back on at every sign-in, even with tips turned off. ZeroHook and Auto-Run keep turning it off, but the list now shows it in grey as WINDOWS TURNS THIS BACK ON instead of as still active, and it no longer counts against the Startup card."
+            )
+            "Fixed" = @(
+                "Block: NVIDIA telemetry made NVIDIA's LocalSystem Container service crash and restart every few seconds (Event Viewer errors 7031 and 7023), because the service loads the same telemetry library. It is now blocked only for programs you start, such as games, so NVIDIA's services can load it again. PCs that ticked it in 1.1.6 are fixed automatically when ZeroHook or Auto-Run next runs."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.1.6"
         Date     = "December 2026"
@@ -3670,13 +3695,48 @@ function Test-ItemExcluded {
     return $false
 }
 
+# A ZeroHook block: a deny for Everyone, or for INTERACTIVE (used for NVIDIA's telemetry library, see below)
 function Test-IsEveryoneDenyRule {
-    param($Rule)
+    param($Rule, [switch]$EveryoneOnly)
     if ($Rule.AccessControlType -ne "Deny") { return $false }
     try {
         $Sid = $Rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier])
-        return ($Sid.Value -eq "S-1-1-0")
+        if ($EveryoneOnly) { return ($Sid.Value -eq "S-1-1-0") }
+        return ($Sid.Value -in @("S-1-1-0", "S-1-5-4"))
     } catch { return $false }
+}
+
+# NVIDIA's LocalSystem Container service loads the telemetry library too, and crash-loops (events 7031/7023 every
+# few seconds) when it can't. So the telemetry library is denied only to INTERACTIVE: games can't load it,
+# NVIDIA's services still can. Sets that block, replacing an Everyone block from 1.1.6.
+function Set-InteractiveOnlyBlock {
+    param([string]$Path)
+    $acl = Get-Acl -LiteralPath $Path
+    foreach ($rule in @($acl.Access)) {
+        if (Test-IsEveryoneDenyRule $rule -EveryoneOnly) { [void]$acl.RemoveAccessRule($rule) }
+    }
+    $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($InteractiveSID, "ReadAndExecute", "Deny")))
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+# 1.1.6 blocked NVIDIA's telemetry library for Everyone, which crashes NVIDIA's container service. Run at
+# launch and at the start of Auto-Run: turns such blocks into INTERACTIVE-only blocks.
+function Repair-NvTelemetryBlocks {
+    $fixed = 0
+    $dir = "$env:ProgramFiles\NVIDIA Corporation\NvTelemetry"
+    foreach ($n in @("NvTelemetryAPI64.dll", "NvTelemetryAPI32.dll", "NvTelemetryBridge64.dll", "NvTelemetryBridge32.dll")) {
+        $p = Join-Path $dir $n
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        try {
+            $acl = Get-Acl -LiteralPath $p -ErrorAction Stop
+            if (@($acl.Access | Where-Object { Test-IsEveryoneDenyRule $_ -EveryoneOnly }).Count) {
+                Set-InteractiveOnlyBlock -Path $p
+                $fixed++
+                Write-DiagnosticLog -Level "INFO" -Source "NVIDIA" -Message "NVIDIA telemetry block changed to games only (NVIDIA's services can load it again): $p" -ForceTrim
+            }
+        } catch { [void](Write-DiagnosticError -Source "NVIDIA" -Context "Change NVIDIA telemetry block" -Target $p -ErrorRecord $_) }
+    }
+    return $fixed
 }
 
 function Get-RunningLaunchers {
@@ -3771,6 +3831,17 @@ function Get-OverlayDLLs {
         }
     }
 
+    # RTX Dynamic Vibrance plugins from the driver's NGX updates, only looked for once its option has been ticked
+    $deepDvcOn = [bool](Get-BlockDeepDvc)
+    if ($deepDvcOn -or (Test-DeepDvcEverSet)) {
+        $ngxModels = Join-Path $env:ProgramData "NVIDIA\NGX\models"
+        foreach ($dvcDir in @(Get-ChildItem -LiteralPath $ngxModels -Directory -Filter "sl_deepdvc_*" -ErrorAction SilentlyContinue)) {
+            foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $dvcDir.FullName "versions") -Recurse -Depth 2 -File -Filter "*.dll" -ErrorAction SilentlyContinue)) { & $addFile $f }
+        }
+        # ... and the copies games ship, found when the option was ticked or on Full Rescan
+        foreach ($gp in @(Get-DeepDvcGameFiles)) { & $addFile (Get-Item -LiteralPath $gp -ErrorAction SilentlyContinue) }
+    }
+
     $Results = [System.Collections.Generic.List[object]]::new()
     foreach ($F in $Found) {
         $IsBlocked = $false
@@ -3787,6 +3858,7 @@ function Get-OverlayDLLs {
         # With 'AMD overlay' unticked, only blocked copies are listed (so they can be put back); others are not counted
         if (-not $IsBlocked -and -not $amdOvlOn -and (Test-IsAmdOverlayItem $F.Name)) { continue }
         if (-not $IsBlocked -and -not $nvTelOn -and (Test-IsNvTelemetryItem $F.Name)) { continue }
+        if (-not $IsBlocked -and -not $deepDvcOn -and (Test-IsDeepDvcItem $F.FullName)) { continue }
         [void]$Results.Add([PSCustomObject]@{ Name = $F.Name; FullName = $F.FullName; IsBlocked = $IsBlocked })
         Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "DLL $($F.Name) | Blocked=$IsBlocked | Size=$($F.Length) | Modified=$($F.LastWriteTime.ToString('yyyy-MM-dd')) | $($F.FullName)"
     }
@@ -3961,6 +4033,80 @@ function Set-BlockNvTelemetry {
 function Test-NvTelemetryEverSet {
     $s = Read-ZeroHookSettings
     return [bool]($s -and $s.PSObject.Properties['BlockNvTelemetry'])
+}
+
+# Block RTX Dynamic Vibrance (opt-in). Cached for 10 seconds.
+function Get-BlockDeepDvc {
+    if ($Script:DeepDvcSettingCache -and ([DateTime]::UtcNow - $Script:DeepDvcSettingCache.Time).TotalSeconds -lt 10) {
+        return $Script:DeepDvcSettingCache.Value
+    }
+    $value = [bool]$DefaultBlockDeepDvc
+    $s = Read-ZeroHookSettings
+    if ($s -and $s.PSObject.Properties['BlockDeepDvc']) { $value = [bool]$s.BlockDeepDvc }
+    $Script:DeepDvcSettingCache = [PSCustomObject]@{ Value = $value; Time = [DateTime]::UtcNow }
+    return $value
+}
+
+function Set-BlockDeepDvc {
+    param([bool]$Enabled)
+    Save-ZeroHookSetting -Name 'BlockDeepDvc' -Value $Enabled
+    $Script:DeepDvcSettingCache = [PSCustomObject]@{ Value = $Enabled; Time = [DateTime]::UtcNow }
+    Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Block RTX Dynamic Vibrance set to $Enabled." -ForceTrim
+}
+
+function Test-DeepDvcEverSet {
+    $s = Read-ZeroHookSettings
+    return [bool]($s -and $s.PSObject.Properties['BlockDeepDvc'])
+}
+
+# The driver's copies have generic names (1B0_E658703.dll), so they are recognised by their folder; games that
+# use Streamline also ship their own sl.deepdvc.dll, which Streamline loads when the driver's copy is blocked
+function Test-IsDeepDvcItem {
+    param([string]$Text)
+    return (-not [string]::IsNullOrWhiteSpace($Text)) -and ($Text -match '(?i)\\NGX\\models\\sl_deepdvc_[^\\]*\\|(^|\\)sl\.deepdvc\.dll$')
+}
+
+# Finds the sl.deepdvc.dll copies in installed games' folders (slow on big libraries, so only when the option is
+# ticked or on Full Rescan) and remembers them, so scans and Auto-Run don't search the games again.
+function Update-DeepDvcGameFiles {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    if (-not $Script:StoreScanCompleted) { if ((Import-StoreGamesCache) -lt 0) { [void](Get-InstalledStoreGames) } }
+    $found = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $games = @($Script:DetectedStoreGames | Where-Object { $_ -and $_.InstallPath -and (Test-Path -LiteralPath $_.InstallPath -PathType Container) })
+    # Find-TargetFiles skips steamapps (where Steam games live), so this walks the game folders itself
+    Set-UiProgressTotal $games.Count
+    $gi = 0
+    foreach ($g in $games) {
+        Step-UiProgress "Looking for RTX Dynamic Vibrance in $(if ($g.Name) { $g.Name } else { Split-Path $g.InstallPath -Leaf })" -Done $gi
+        $gi++
+        $stack = New-Object System.Collections.Stack
+        $stack.Push(@((New-Object System.IO.DirectoryInfo($g.InstallPath)), 0))
+        while ($stack.Count -gt 0) {
+            $dir, $depth = $stack.Pop()
+            try {
+                foreach ($file in $dir.EnumerateFiles("sl.deepdvc.dll")) { [void]$found.Add($file.FullName) }
+                if ($depth -ge 16) { continue }
+                foreach ($sub in $dir.EnumerateDirectories()) {
+                    if (($sub.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                    $stack.Push(@($sub, ($depth + 1)))
+                }
+            } catch { }
+        }
+    }
+    $list = @($found | Sort-Object)
+    Save-ZeroHookSetting -Name 'DeepDvcGameFiles' -Value $list
+    Write-DiagnosticLog -Level "INFO" -Source "NVIDIA" -Message "Searched $($games.Count) installed game(s) for sl.deepdvc.dll in $($sw.ElapsedMilliseconds)ms: $($list.Count) found." -ForceTrim
+    return $list
+}
+
+function Get-DeepDvcGameFiles {
+    $s = Read-ZeroHookSettings
+    if (-not ($s -and $s.PSObject.Properties['DeepDvcGameFiles'])) { return @() }
+    return @(@($s.DeepDvcGameFiles) | Where-Object { $_ -and (Test-Path -LiteralPath "$_" -PathType Leaf) } | ForEach-Object { "$_" })
+}
+
+function Test-DeepDvcInstalled {
+    return [bool](@(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData "NVIDIA\NGX\models") -Directory -Filter "sl_deepdvc_*" -ErrorAction SilentlyContinue).Count)
 }
 
 function Test-IsNvTelemetryItem {
@@ -4528,6 +4674,15 @@ function Get-OptionalCategoryKey {
 }
 
 # True for an opt-in item whose checkbox is unticked (listed, but not blocked or counted)
+# Tasks Windows turns back on by itself at every sign-in, even with the setting behind them off: ZeroHook keeps
+# turning them off, but shows them in grey ("Windows turns this back on") and doesn't count them as still active.
+$WindowsRecurringTaskRegex = '(?i)\\SoftLanding\\[^\\]+\\SoftLandingCreativeManagementTask$'
+function Test-WindowsRecurringTask {
+    param($Task)
+    if ($null -eq $Task) { return $false }
+    return ("$($Task.TaskPath)$($Task.TaskName)" -match $WindowsRecurringTaskRegex)
+}
+
 function Test-OptionalItemOff {
     param([string]$Kind, $Item)
     $key = Get-OptionalCategoryKey -Kind $Kind -Item $Item
@@ -5715,7 +5870,9 @@ function Get-BlockTargets {
             if ($skipFossilize -and (Test-IsSteamFossilizeItem $f.Name)) { continue }
             if ((-not $IncludeOptional) -and (Test-IsAmdOverlayItem $f.Name) -and -not (Get-BlockAmdOverlay)) { continue }
             if ((-not $IncludeOptional) -and (Test-IsNvTelemetryItem $f.Name) -and -not (Get-BlockNvTelemetry)) { continue }
-            [void]$list.Add((New-BlockTarget -Id "DLL|$($f.FullName)" -Kind "DLL" -App (Get-AppGroupName "$($f.Name) $($f.FullName)") `
+            if ((-not $IncludeOptional) -and (Test-IsDeepDvcItem $f.FullName) -and -not (Get-BlockDeepDvc)) { continue }
+            $dllApp = if (Test-IsDeepDvcItem $f.FullName) { "NVIDIA" } else { Get-AppGroupName "$($f.Name) $($f.FullName)" }
+            [void]$list.Add((New-BlockTarget -Id "DLL|$($f.FullName)" -Kind "DLL" -App $dllApp `
                 -DetailText "[Overlay DLL] $($f.Name)  ($(Hide-Username $f.FullName))" -LogName (Hide-Username $f.FullName) `
                 -IsBlocked $f.IsBlocked -RawObject $f -ExcludedIds $ExcludedIds))
         }
@@ -5903,6 +6060,7 @@ function Set-TargetBlocked {
     $o = $Target.RawObject
     switch ($Target.Kind) {
         "DLL" {
+            if (Test-IsNvTelemetryItem $o.Name) { Set-InteractiveOnlyBlock -Path $o.FullName; return }
             $acl = Get-Acl -LiteralPath $o.FullName
             $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($EveryoneSID, "ReadAndExecute", "Deny")))
             Set-Acl -LiteralPath $o.FullName -AclObject $acl
@@ -6055,6 +6213,24 @@ function Restore-NvTelemetryTargets {
         try {
             if (Set-TargetRestored -Target $t) { $restored++ }
             Write-DiagnosticLog -Level "INFO" -Source "NVIDIA" -Message "Restored, NVIDIA telemetry blocking is off: $($t.LogName)"
+            if (-not $Quiet) { Add-Log -Badge "[RESTORED][NVIDIA] " -Message $t.LogName -BadgeColor "Cyan" -NoScroll -NoDiag }
+        } catch {
+            $errCtx = Write-DiagnosticError -Source "NVIDIA" -Context "Restore DLL" -Target $t.Id -ErrorRecord $_
+            if (-not $Quiet) { Add-Log -Badge "[FAILED RESTORE][NVIDIA] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag }
+        }
+    }
+    return $restored
+}
+
+# With 'RTX Dynamic Vibrance' unticked, the plugins blocked earlier are put back
+function Restore-DeepDvcTargets {
+    param([switch]$Quiet)
+    $restored = 0
+    $targets = @(Get-BlockTargets -Kinds @("DLL") -IncludeOptional | Where-Object { $_.IsBlocked -and (Test-IsDeepDvcItem $_.Id) })
+    foreach ($t in $targets) {
+        try {
+            if (Set-TargetRestored -Target $t) { $restored++ }
+            Write-DiagnosticLog -Level "INFO" -Source "NVIDIA" -Message "Restored, RTX Dynamic Vibrance blocking is off: $($t.LogName)"
             if (-not $Quiet) { Add-Log -Badge "[RESTORED][NVIDIA] " -Message $t.LogName -BadgeColor "Cyan" -NoScroll -NoDiag }
         } catch {
             $errCtx = Write-DiagnosticError -Source "NVIDIA" -Context "Restore DLL" -Target $t.Id -ErrorRecord $_
@@ -6281,6 +6457,8 @@ if ($AutoBlock) {
     $abWhat = if ($AfterUpdate) { "after Auto-Run updated to v$AppDisplayVersion, " } else { "" }
     Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Starting scheduled AutoBlock run ($($abWhat)respecting exclusions). User context: $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)" -ForceTrim
     try {
+        $abStage = "check NVIDIA telemetry block"
+        [void](Repair-NvTelemetryBlocks)
         $abStage = "load exclusions"
         $ExcludedIds = @(Get-SavedExclusions)
         $abStage = "find targets"
@@ -6292,6 +6470,12 @@ if ($AutoBlock) {
             $abStage = "restore Steam Fossilize"
             $fossilRestored = Restore-SteamFossilizeTargets -Quiet
             Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Steam Fossilize blocking is off; restored $fossilRestored item(s) blocked earlier."
+            $abStage = "apply blocks"
+        }
+        if (-not (Get-BlockDeepDvc) -and (Test-DeepDvcEverSet)) {
+            $abStage = "restore RTX Dynamic Vibrance"
+            $dvcRestored = Restore-DeepDvcTargets -Quiet
+            if ($dvcRestored) { Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "RTX Dynamic Vibrance blocking is off; restored $dvcRestored DLL(s) blocked earlier." }
             $abStage = "apply blocks"
         }
         if (-not (Get-BlockNvTelemetry) -and (Test-NvTelemetryEverSet)) {
@@ -6329,7 +6513,11 @@ if ($AutoBlock) {
                 Set-TargetBlocked -Target $t
                 # "Was active" means something switched the item back on since the last block
                 # (an app update, a launcher re-enabling its Vulkan layer, a reinstall)
-                if ($t.IsBlocked) {
+                if (-not $t.IsBlocked -and $t.Kind -eq "TASK" -and (Test-WindowsRecurringTask $t.RawObject)) {
+                    # Windows turns this one back on at every sign-in; expected, so not counted as newly blocked
+                    $reapplied++
+                    Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "[RE-APPLIED - WINDOWS TURNS THIS BACK ON] $($t.Kind) | $($t.LogName)"
+                } elseif ($t.IsBlocked) {
                     $reapplied++
                     Write-DiagnosticLog -Level "DEBUG" -Source "AUTOBLOCK" -Message "[RE-APPLIED] $($t.Kind) | $($t.LogName) (was already blocked)"
                 } else {
@@ -7362,7 +7550,9 @@ $ThemeResources
                             <CheckBox x:Name="ChkBlockUpdaters" Content="Updaters" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet and Visual Studio updaters, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's updater service and Autodesk Access. Office still updates from File > Account. Firefox and Opera still update when opened; Chrome and Edge stop checking in the background (open their About page to update). Also stops the motherboard's BIOS installing apps such as GIGABYTE Update Service or Armoury Crate at every start (WPBT, from the next restart; leave this off on a laptop with anti-theft software). Off by default."/>
                             <CheckBox x:Name="ChkBlockNvTelemetry" Content="NVIDIA telemetry" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
-                                      ToolTip="Block NVIDIA telemetry in games: blocks NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into your games, the same way ZeroHook blocks NVIDIA's capture DLL. DLSS keeps working. Restart Windows afterwards. Not tested yet: if the NVIDIA App or a game acts up, untick it."/>
+                                      ToolTip="Block NVIDIA telemetry in games: blocks NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into your games. Only programs you start (games, launchers) are blocked; NVIDIA's own background services can still load it, because its LocalSystem Container service keeps crashing without it. DLSS keeps working. Restart Windows afterwards. Not tested yet: if the NVIDIA App or a game acts up, untick it."/>
+                            <CheckBox x:Name="ChkBlockDeepDvc" Content="RTX Dynamic Vibrance" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
+                                      ToolTip="Block RTX Dynamic Vibrance: blocks NVIDIA's AI colour filter plugin (DeepDVC), which games load together with DLSS even when the effect is off: the copy your NVIDIA driver downloads and the sl.deepdvc.dll copies games ship. DLSS, Frame Generation and Reflex should keep working; RTX Dynamic Vibrance stops working in games. Restart the game afterwards. Steam's file verification reports the blocked game copies as changed. Not tested yet: if a game shows an error or won't start, untick it."/>
                             <CheckBox x:Name="ChkBlockAmdOverlay" Content="AMD overlay" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
                                       ToolTip="Block AMD overlay: blocks AMD's overlay hook (amdihk64.dll / amdihk32.dll) so it can't load into your games, the same way ZeroHook blocks NVIDIA's capture DLL. AMD Software keeps running with its tuning and per-game settings; its in-game overlay, metrics overlay and recording stop working. Restart Windows afterwards. Not tested yet."/>
                             <CheckBox x:Name="ChkBlockAmdSoftware" Content="AMD Software" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
@@ -7568,6 +7758,7 @@ $ChkBlockUpdaters     = $Window.FindName("ChkBlockUpdaters")
 $ChkBlockAmdSoftware  = $Window.FindName("ChkBlockAmdSoftware")
 $ChkBlockAmdOverlay   = $Window.FindName("ChkBlockAmdOverlay")
 $ChkBlockNvTelemetry  = $Window.FindName("ChkBlockNvTelemetry")
+$ChkBlockDeepDvc      = $Window.FindName("ChkBlockDeepDvc")
 $TxtCardDllSub        = $Window.FindName("TxtCardDllSub")
 $TxtCardVulkanSub     = $Window.FindName("TxtCardVulkanSub")
 $TxtCardSvcSub        = $Window.FindName("TxtCardSvcSub")
@@ -9128,6 +9319,7 @@ $ThemeResources
     Add-GuideCard $opt "Block telemetry (on by default)" @(
         "Turns off things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry tasks, HP Insights Analytics, the AMD User Experience Program and AppsFlyer tracking IDs.",
         "Also Windows' own Customer Experience Improvement Program and feedback tasks, and the tasks that schedule Windows tips, suggestions and promotions.",
+        "Windows turns one of those tasks (SoftLandingCreativeManagementTask) back on at every sign-in. ZeroHook and Auto-Run keep turning it off, and the list shows it in grey as WINDOWS TURNS THIS BACK ON instead of as still active.",
         "Nothing else changes."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "TELEMETRY"))
     Add-GuideCard $opt "Block Windows extras (off by default)" @(
@@ -11059,11 +11251,11 @@ function Get-AppQuickSelectPresets {
            Tip = "RGB, mouse and keyboard software (MSI, ASUS, Corsair, Razer, Logitech, SteelSeries, SignalRGB ...). $Verb these if you need their lighting, macros or DPI settings." },
         @{ Label = "Controller / gamepad"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "SONY / DUALSENSE") }
            Tip = "DualSense and other controller software. $Verb it if you use adaptive triggers, haptics or remapping." },
-        @{ Label = "Steam overlay"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "STEAM" -and $c.Kind -in @("DLL", "VULKAN") -and -not (Test-IsSteamFossilizeItem $c.Id)) }
+        @{ Label = "Steam overlay"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "STEAM" -and $c.Kind -in @("DLL", "VULKAN") -and -not (Test-IsSteamFossilizeItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id)) }
            Tip = "Steam's in-game overlay (Shift+Tab chat, screenshots, purchases). $Verb it if you use it." },
         @{ Label = "Discord overlay"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "DISCORD" -and $c.Kind -eq "DLL") }
            Tip = "Discord's in-game overlay (voice chat display and notifications in game). $Verb it if you use it." },
-        @{ Label = "Recording & streaming"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("OBS / STREAMLABS", "XBOX") -or ($c.Kind -eq "DLL" -and $c.App -in @("NVIDIA", "AMD") -and -not (Test-IsNvTelemetryItem $c.Id))) }
+        @{ Label = "Recording & streaming"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("OBS / STREAMLABS", "XBOX") -or ($c.Kind -eq "DLL" -and $c.App -in @("NVIDIA", "AMD") -and -not (Test-IsNvTelemetryItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id))) }
            Tip = "OBS and Streamlabs game capture, NVIDIA and AMD recording and overlay hooks, and Xbox Game Bar (recording and the controller's Xbox button). $Verb these if you record or stream games." },
         @{ Label = "FPS counter"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS")) }
            Tip = "RivaTuner (RTSS) and other on-screen FPS counters, often used with MSI Afterburner. $Verb these if you want an FPS counter in games." },
@@ -11400,6 +11592,7 @@ function Render-PerAppSummary {
             $taskLevel = if ($b) { "Blocked" } else { "Active" }
             if (Test-OptionalItemOff -Kind "TASK" -Item $Task) { $taskState = "$taskState - SETTING OFF"; $taskLevel = "Optional" }
             elseif (-not $b -and (& $isKept "TASK|$($Task.TaskPath)$($Task.TaskName)")) { $taskState = $keptState; $taskLevel = "Kept" }
+            elseif (-not $b -and (Test-WindowsRecurringTask $Task)) { $taskState = "ENABLED - WINDOWS TURNS THIS BACK ON"; $taskLevel = "Optional" }
             $Entries += & $newEntry (Get-AppGroupName "$($Task.TaskPath)$($Task.TaskName)") "TASK" ("$($Task.TaskPath)$($Task.TaskName)".TrimStart('\')) "" `
                 $taskState $taskLevel "$($Task.TaskPath)$($Task.TaskName) [$($Task.State)]"
         }
@@ -11585,7 +11778,7 @@ $Script:UiBusy = $false
 $Script:ProgressYieldSw = [System.Diagnostics.Stopwatch]::StartNew()
 $ProgressLockedControls = @("BtnBlockAll", "BtnBlockOverlaysOnly", "BtnCustomBlock", "BtnRestoreSelected", "BtnRestoreAll",
                             "BtnToggleTask", "BtnGameLaunchers", "BtnRgbProtector", "BtnRefresh",
-                            "ChkBlockFossilize", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockUpdaters", "ChkBlockNvTelemetry", "ChkBlockAmdOverlay", "ChkBlockAmdSoftware",
+                            "ChkBlockFossilize", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockUpdaters", "ChkBlockNvTelemetry", "ChkBlockDeepDvc", "ChkBlockAmdOverlay", "ChkBlockAmdSoftware",
                             "CmbAppFilter", "BtnQuickFilter", "BtnOverlayStatus", "BtnReapplyVulkan")
 
 function Set-ProgressControlsEnabled {
@@ -11784,7 +11977,7 @@ function Update-Dashboard {
     $VendorTasks = @(Get-UtilityScheduledTasks -AllTasks $AllTasks -IncludeOptional)
     # Opt-in startup entries and tasks only count while their setting is on
     $CountedRun = @($StartupItems | Where-Object { -not [string]::IsNullOrWhiteSpace("$($_.Command)") -and -not (Test-OptionalItemOff -Kind "RUN" -Item $_) })
-    $CountedTasks = @($VendorTasks | Where-Object { -not (Test-OptionalItemOff -Kind "TASK" -Item $_) })
+    $CountedTasks = @($VendorTasks | Where-Object { -not (Test-OptionalItemOff -Kind "TASK" -Item $_) -and -not ($_.State -ne "Disabled" -and (Test-WindowsRecurringTask $_)) })
     $DisabledRun = @($CountedRun | Where-Object { $_.IsDisabled }).Count
     $DisabledSc = @($Shortcuts | Where-Object { $_.IsDisabled }).Count
     $DisabledTasks = @($CountedTasks | Where-Object { $_.State -eq "Disabled" }).Count
@@ -12601,6 +12794,44 @@ function Invoke-ToggleNvTelemetry {
     Update-Dashboard -Filter "NONE"
 }
 
+function Invoke-ToggleDeepDvc {
+    $enabled = [bool]$ChkBlockDeepDvc.IsChecked
+    Set-BlockDeepDvc -Enabled $enabled
+    Start-UiProgress $(if ($enabled) { "Blocking RTX Dynamic Vibrance..." } else { "Restoring RTX Dynamic Vibrance..." })
+    try {
+    if ($enabled) {
+        Clear-Log "ACTIVITY LOG - RTX DYNAMIC VIBRANCE BLOCKING ON"
+        Add-Log -Badge "[SETTING] " -Message "Blocking NVIDIA's RTX Dynamic Vibrance plugin so games can't load it with DLSS..." -BadgeColor "Cyan" -NoScroll
+        $gameCopies = @(Update-DeepDvcGameFiles)
+        Set-UiProgressWaiting "Blocking RTX Dynamic Vibrance..."
+        Add-Log -Message "Found the driver's copy and $($gameCopies.Count) cop$(if ($gameCopies.Count -eq 1) { 'y' } else { 'ies' }) shipped with your games." -MsgColor "Muted" -NoScroll
+        $done = 0
+        $targets = @(Get-BlockTargets -Kinds @("DLL") -ExcludedIds @(Get-SavedExclusions) | Where-Object { Test-IsDeepDvcItem $_.Id })
+        foreach ($t in $targets) {
+            if ($t.IsExcluded) { Add-Log -Badge "[EXCLUDED / KEPT SAFE] " -Message $t.LogName -BadgeColor "Yellow" -NoScroll; continue }
+            try {
+                if (-not $t.IsBlocked) { Set-TargetBlocked -Target $t }
+                $done++
+                Add-Log -Badge "[$(Get-BlockBadge $t)][NVIDIA] " -Message $t.LogName -BadgeColor "Green" -NoScroll
+            } catch {
+                $errCtx = Write-DiagnosticError -Source "NVIDIA" -Context "Block DLL" -Target $t.Id -ErrorRecord $_
+                Add-Log -Badge "[FAILED DLL][NVIDIA] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag
+            }
+        }
+        if ($done -eq 0 -and -not $targets.Count) { Add-Log -Message "No RTX Dynamic Vibrance plugin found." -MsgColor "Muted" -NoScroll }
+        Add-Log -Message "Restart any game that is open. DLSS, Frame Generation and Reflex should keep working. If a game shows an error or won't start, untick this. Steam's 'Verify integrity of game files' reports the blocked game copies as changed; untick this before verifying. A driver update can download a new copy, and new games are found on Full Rescan; Block Everything and Auto-Run block them again." -MsgColor "Muted" -NoScroll
+    } else {
+        Clear-Log "ACTIVITY LOG - RTX DYNAMIC VIBRANCE BLOCKING OFF"
+        Add-Log -Badge "[SETTING] " -Message "RTX Dynamic Vibrance is no longer blocked. Restoring anything blocked earlier..." -BadgeColor "Cyan" -NoScroll
+        $n = Restore-DeepDvcTargets
+        if ($n -eq 0) { Add-Log -Message "Nothing was blocked." -MsgColor "Muted" -NoScroll }
+    }
+    Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
+    Set-UiProgressWaiting "Refreshing status..."
+    Update-Dashboard -Filter "NONE"
+    } finally { Stop-UiProgress }
+}
+
 function Invoke-ToggleAmdOverlay {
     $enabled = [bool]$ChkBlockAmdOverlay.IsChecked
     Set-BlockAmdOverlay -Enabled $enabled
@@ -13183,6 +13414,10 @@ $BtnOverlayStatus.Add_Click({ Invoke-UiAction "Open overlay DLL status" { Show-O
 $BtnRefresh.Add_Click({
     Invoke-UiAction "Full rescan" {
         Write-DiagnosticLog -Level "INFO" -Source "UI" -Message "Manual Full Rescan triggered." -ForceTrim
+        if (Get-BlockDeepDvc) {
+            Start-UiProgress "Looking for RTX Dynamic Vibrance in your games..."
+            try { [void](Update-DeepDvcGameFiles) } catch { [void](Write-DiagnosticError -Source "NVIDIA" -Context "Find sl.deepdvc.dll in games" -Target "Games" -ErrorRecord $_) }
+        }
         try { Update-Dashboard -Filter $Script:CurrentCategoryFilter -RefreshStore -Progressive }
         finally { Stop-UiProgress }
         Refresh-HookProcessList -SelectFirstSilently
@@ -13237,6 +13472,9 @@ $ChkBlockAmdOverlay.Add_Click({ Invoke-UiAction "Toggle AMD overlay blocking" { 
 $ChkBlockNvTelemetry.IsChecked = [bool](Get-BlockNvTelemetry)
 if ($ChkBlockNvTelemetry.IsChecked -or (Test-Path -LiteralPath "$env:ProgramFiles\NVIDIA Corporation\NvTelemetry\NvTelemetryAPI64.dll")) { $ChkBlockNvTelemetry.Visibility = "Visible" }
 $ChkBlockNvTelemetry.Add_Click({ Invoke-UiAction "Toggle NVIDIA telemetry blocking" { Invoke-ToggleNvTelemetry } })
+$ChkBlockDeepDvc.IsChecked = [bool](Get-BlockDeepDvc)
+if ($ChkBlockDeepDvc.IsChecked -or (Test-DeepDvcInstalled)) { $ChkBlockDeepDvc.Visibility = "Visible" }
+$ChkBlockDeepDvc.Add_Click({ Invoke-UiAction "Toggle RTX Dynamic Vibrance blocking" { Invoke-ToggleDeepDvc } })
 $ChkBlockAmdSoftware.Add_Click({ Invoke-UiAction "Toggle AMD Software at startup" { Invoke-ToggleAmdSoftware } })
 Update-GameLaunchersButton
 $BtnGameLaunchers.Add_Click({ Invoke-UiAction "Show game launchers" { Show-GameLaunchersWindow } })
@@ -13569,6 +13807,11 @@ $Window.Add_ContentRendered({
     $Script:LaunchScanRunning = $true
     try {
         Update-AutoRunScriptCopy
+        try {
+            if ((Repair-NvTelemetryBlocks) -gt 0) {
+                Add-Log -Badge "[FIXED] " -Message "NVIDIA telemetry is now blocked only for games. NVIDIA's LocalSystem Container service needs it too and kept restarting while it was blocked for everything." -BadgeColor "Green" -NoScroll -NoDiag
+            }
+        } catch { [void](Write-DiagnosticError -Source "NVIDIA" -Context "Change NVIDIA telemetry block" -Target "NvTelemetry" -ErrorRecord $_) }
         # Saved store games make launch about a second faster; a stale list is refreshed once the window is idle
         $cacheAge = Import-StoreGamesCache
         try { Update-Dashboard -Filter "ALL" -Progressive }
