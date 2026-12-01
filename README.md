@@ -2,7 +2,14 @@
 
 **Stop overlays and background bloat from hooking into your games.**
 
-ZeroHook is a free Windows utility (PowerShell + WPF) that finds and blocks third-party overlay DLLs, Vulkan implicit layers, Xbox Game Bar capture, and vendor background bloat. It also shows you, live, which hook DLLs are actually loaded inside a running game or program, and explains your PC's crashes and driver errors in plain words.
+ZeroHook is a free Windows utility (PowerShell + WPF) that finds and blocks third-party overlay DLLs, Vulkan implicit layers, Xbox Game Bar capture, telemetry, and the vendor software that keeps running in the background while you play. It also shows you, live, which hook DLLs are actually loaded inside a running game or program, explains your PC's crashes and driver errors in plain words, and can add your games to Windows Defender's exclusions.
+
+- **Smoother frame pacing and better 1% lows:** no overlay hooks sitting in your game's frames, and no RGB suite or motherboard app polling your sensors in the background while you play.
+- **More free RAM:** about 1.5-2 GB more after boot on my old laptop. How much you get depends on what's installed (RGB suites, motherboard software, launchers, Widgets, Copilot).
+- **Less background work for the CPU and GPU:** fewer programs waking up the CPU, and fewer hidden web apps (Microsoft Edge WebView2) using the GPU next to your game.
+- **Overlays stay out, even the ones that are "off":** Steam, Discord, NVIDIA and other overlays that load into games while switched off in their own settings are blocked at the file level, and Auto-Run blocks again whatever an update puts back. The NVIDIA telemetry that DLSS brings along can be blocked too.
+
+On my PC, **Block Everything** with every option ticked blocks **137 items**: 45 overlay hooks, 10 Vulkan layers, 19 services, 38 startup apps and tasks, 24 Windows and browser settings, and Game DVR. ZeroHook's lists name 59 overlay and capture DLLs from 11 apps, the Vulkan layers of 8 overlays, background software from over 40 vendors, 25 Windows and browser settings and 10 game launchers. Every one of them is listed in [What ZeroHook Blocks](#what-zerohook-blocks).
 
 No tray icon, no background service. Everything is reversible with one click.
 
@@ -22,25 +29,37 @@ Prefer a portable app? Download **`ZeroHook.exe`** from the [Releases](../../rel
 
 ![ZeroHook Main Interface](assets/preview.png)
 
+<details>
+<summary><b>Live DLL Hooks</b> (click to show the screenshot)</summary>
+
 ![ZeroHook Live DLL Hooks](assets/preview2.png)
+
+</details>
+
+<details>
+<summary><b>Defender Exclusions</b> (click to show the screenshot)</summary>
+
+![ZeroHook Defender Exclusions](assets/preview3.png)
+
+</details>
 
 ---
 
 ## First Run
 
-1. Click **Block Everything** *(recommended)*. It blocks overlay hooks, vendor services, startup apps and background tasks in one go. On the very first launch, ZeroHook suggests this in a short welcome window.
-2. **Auto-Run** turns on with it, so your blocks are re-applied automatically after every logon (Steam re-enables its Vulkan layers every time it starts). Both Block buttons turn it on, unless you've turned it off yourself with the **Auto-Run** button.
+1. Tick every option in the **Block** row under the buttons, then click **Block Everything** *(recommended)*. It blocks overlay hooks, vendor services, startup apps and background tasks in one go, plus everything the options cover. On the very first launch, ZeroHook suggests this in a short welcome window.
+2. **Auto-Run** turns on with it, so your blocks are re-applied automatically after every sign-in (Steam re-enables its Vulkan layers every time it starts). Both Block buttons turn it on, unless you've turned it off yourself with the **Auto-Run** button.
 3. **Restart Windows** and check that everything still works: RGB lighting, mouse and keyboard software, controllers.
 4. Something stopped working? Open **Restore Selected...** to bring back just that item, and add it to the **Exclusions List** so it stays unblocked. Or click **Restore Everything** to undo it all. Nothing is deleted, so trying costs you nothing.
 
-Prefer a lighter touch? **Block Overlay Hooks Only** blocks just overlays, Vulkan layers and Game Bar, and leaves services, startup apps and tasks alone. The options under the buttons (Steam Fossilize, AI assistant services, telemetry, Windows extras, background updaters) are explained in the **Guide**.
+Prefer a lighter touch? **Block Overlay Hooks Only** blocks just overlays, Vulkan layers and Game Bar, and leaves services, startup apps and tasks alone. The options under the buttons (Steam Fossilize, AI assistant services, telemetry, Windows extras, background updaters, browser AI models, privacy) are explained in the **Guide** and under [Options](#options) below, and unticking one puts back what it changed. Worth knowing before you tick them all: with **Updaters** ticked, Chrome and Edge no longer update in the background; open their About page to update them.
 
 ---
 
 ## Why ZeroHook?
 
 ### "Disabled" overlays can still load into your game
-Turning off an overlay in Steam, Discord or another launcher often only hides its interface. The overlay DLL (`GameOverlayRenderer64.dll`, `DiscordHook64.dll`, ...) can still be injected into the game, where it hooks DirectX or Vulkan and can add frame-time spikes or input latency.
+Turning off an overlay in Steam, Discord or another launcher often only hides its interface. The overlay DLL (`GameOverlayRenderer64.dll`, `DiscordHook64.dll`, ...) can still be injected into the game, where it hooks DirectX or Vulkan, sits in the path of every frame, and can add frame-time spikes or input latency. Steam, for one, keeps injecting `GameOverlayRenderer64.dll` into games with its overlay switched off, because the same DLL also carries other Steam features.
 
 GPU software does the same. With the **NVIDIA App** or **GeForce Experience** installed, NVIDIA's capture DLL (`nvspcap64.dll`, or `nvspcap.dll` in 32-bit games) is loaded into your games from the Windows system folder **even when the in-game overlay is turned off** in the app. AMD Software injects its capture DLL (`amddvr64.dll`) in a similar way, and its overlay hook (`amdihk64.dll`) is loaded into games while AMD Software runs, even with AMD's In-Game Overlay switched off. You can see this for yourself in ZeroHook's **Live DLL Hooks** tab.
 
@@ -48,21 +67,29 @@ ZeroHook blocks those files at the Windows permission level, so they **can't be 
 
 > Blocking NVIDIA's or AMD's capture DLL also turns off their in-game overlay, Instant Replay and in-game recording. Your driver, game settings and performance features (DLSS, Reflex, G-Sync / FreeSync) are not affected.
 
+### DLSS brings NVIDIA's telemetry along
+When a game uses DLSS, NVIDIA's DLSS runtime, which also runs Ray Reconstruction and Frame Generation, loads NVIDIA's telemetry library (`NvTelemetryAPI64.dll` and its bridge) into the game. Games that use NVIDIA Streamline also load the RTX Dynamic Vibrance plugin (`sl.deepdvc.dll`), NVIDIA's AI colour filter, together with DLSS, even with the effect turned off. Neither is needed to play. The **NVIDIA telemetry** and **RTX Dynamic Vibrance** options block them, and in my tests games keep running normally with DLSS, Frame Generation and Reflex on. Live DLL Hooks shows both when a game has them loaded.
+
 ### Steam Fossilize can cost you every frame
 Steam's Fossilize Vulkan layer records the shaders a game builds. Normally that is cheap, but in some launches Steam turns on an extra recording mode that runs on every frame and hurts 1% lows. ZeroHook blocks it by default, and the Live DLL Hooks tab shows whether Steam turned that mode on for a running game.
 
 ### RGB, fan and monitoring apps hurt your 1% lows
 Apps like Corsair iCUE, ASUS Armoury Crate, SignalRGB, MSI Center and NZXT CAM keep running while you play. To animate your lighting and show temperatures, they read sensors and talk to your RAM, motherboard, fans and GPU many times a second. Those reads often go over slow shared connections (the SMBus and the motherboard's embedded controller) or through the GPU driver, and a single read can take milliseconds and briefly hold up the driver or the CPU core your game is using.
 
-Your average FPS barely changes, which is why this is easy to miss. The short stalls show up as **frame-time spikes**: worse 1% and 0.1% lows and microstutter. Testers and vendors have traced stutter to exactly this, from sensor monitoring in iCUE to ASUS's lighting service and RGB sync apps.
+Your average FPS barely changes, which is why this is easy to miss. The short stalls show up as **frame-time spikes**: uneven frame pacing, worse 1% and 0.1% lows and microstutter. Testers and vendors have traced stutter to exactly this, from sensor monitoring in iCUE to ASUS's lighting service and RGB sync apps. In How-To Geek's tests, SignalRGB running in the background gave worse 1% and 0.2% lows and less even frame times in several games.
 
 ZeroHook sets these services to Manual and stops the apps starting with Windows, so nothing polls in the background unless you open the app yourself. If your lighting resets without them, the **RGB protector** applies it at sign-in and closes the app again.
 
 > Use an on-screen monitor like MSI Afterburner or HWiNFO? Turning off the sensors you don't need (especially GPU power and embedded controller sensors) helps in the same way.
 
+### Hidden web apps and background suites cost RAM, CPU and GPU time
+Windows Widgets, Windows Search, the Microsoft Copilot app and the Xbox app keep Microsoft Edge WebView2 (`msedgewebview2.exe`) running in the background, and Microsoft Edge stays loaded after you close it (startup boost and background mode). Each WebView2 app runs its own set of browser processes, including a GPU process, so web pages you never look at keep holding memory and doing GPU work while you play. Add an RGB suite, motherboard software, a few launchers and Windows AI Components Host, which can keep gigabytes of AI models in memory for Recall and Click to Do, and a good part of your PC is busy before the game even starts.
+
+On my old laptop, blocking them left **about 1.5-2 GB more RAM free** after boot; how much you get depends on what's installed. It also takes that background work off your CPU and GPU. Edge's startup boost and background mode, Windows AI Components Host and the Copilot app are blocked by default. The **Windows extras** option covers Widgets and Search's WebView2 processes, and the **Game launchers** button the Xbox app and nine more launchers.
+
 ### Set it once, forget it
 - **Nothing left running:** ZeroHook doesn't sit in the tray using CPU or RAM while you play.
-- **Survives updates:** launcher updates can replace overlay files, and Steam re-enables its Vulkan layers every time it starts. The **Auto-Run** task (turned on by the Block buttons) re-applies your blocks 60 seconds after each logon and skips everything on your Exclusions List. To turn the Vulkan layers off again right away (for example after restarting Steam), click **Reapply** on the Vulkan Layers card.
+- **Survives updates:** launcher updates can replace overlay files, and Steam re-enables its Vulkan layers every time it starts. The **Auto-Run** task (turned on by the Block buttons) re-applies your blocks 60 seconds after each sign-in and skips everything on your Exclusions List. To turn the Vulkan layers off again right away (for example after restarting Steam), click **Reapply** on the Vulkan Layers card.
 
 ---
 
@@ -75,9 +102,9 @@ ZeroHook sets these services to Manual and stops the apps starting with Windows,
 | **Vulkan implicit layers** (machine-wide and per-user) | Layer marked as disabled in the registry | Enabled |
 | **Xbox Game Bar / Game DVR** background capture | Capture settings turned off, and the controller's Xbox button no longer opens Game Bar over the game. **Windows Game Mode is never touched.** | Enabled |
 | **Vendor services**: MSI, ASUS, Corsair, Razer, Logitech, SteelSeries, Gigabyte, SignalRGB, HP, Samsung, OneDrive, Dropbox, Adobe... (NZXT CAM only if you tick it, since it also runs fan and pump curves) | Set to *Manual* and stopped | Automatic and started |
-| **Startup entries & shortcuts** (RGB and peripheral apps, Overwolf, Adobe, OneDrive, Edge and Opera GX auto-launch, Send to OneNote, Office Startup Boost...) | Disabled the same way Task Manager does; shortcuts moved to a backup folder | Enabled / moved back |
+| **Startup entries & shortcuts** (RGB and peripheral apps, Logitech Download Assistant, LG Monitor App Installer, XboxStat from the old Xbox 360 Accessories, Overwolf, Adobe, OneDrive, Edge, Chrome and Opera GX auto-launch, Send to OneNote, Office Startup Boost...) | Disabled the same way Task Manager does; shortcuts moved to a backup folder | Enabled / moved back |
 | **Vendor scheduled tasks** | Disabled | Enabled |
-| **Microsoft Edge in the background**: background mode (keeps running after you close it) and startup boost (starts at sign-in) | Turned off with Microsoft's *Recommended* Edge policies, so you can still turn them back on in Edge's settings | Policies removed |
+| **Microsoft Edge in the background**: background mode (keeps running after you close it) and startup boost (starts at sign-in) | Turned off with Microsoft's *Recommended* Edge policies, so you can still turn them back on in Edge's settings. Any policy makes Edge count as managed, which would turn off its Secure DNS, so ZeroHook keeps Secure DNS on automatic, Edge's default | Policies removed |
 
 ### Options
 Each option applies straight away when you tick or untick it, and Block Everything and Auto-Run follow your choices. Unticking puts back only what ZeroHook changed.
@@ -85,21 +112,24 @@ Each option applies straight away when you tick or untick it, and Block Everythi
 | Option | Default | What it does |
 |---|---|---|
 | **Block Steam Fossilize** | On | Blocks Steam's shader-recording Vulkan layer. Steam still downloads its shader pre-caches. |
-| **Block AI assistant services** | On | Sets the Claude and ChatGPT desktop apps' background services and Windows AI Components Host (Recall, Click to Do) to Manual, and stops Gemini starting with Windows. Chat keeps working. |
-| **Block telemetry** | On | Turns off tasks that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry, HP Insights Analytics, Autodesk's crash reporter, the AMD User Experience Program, AppsFlyer tracking IDs, and Windows' own feedback, Customer Experience Improvement Program and tips/promotions tasks. |
-| **Block Windows extras** | Off | Turns off the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, Widgets / news feed, Phone Link in the background, and Windows Search's WebView2 background processes (Windows 11). |
-| **Block background updaters** | Off | Turns off Edge, Google, Brave, Opera, Firefox, Ubisoft, NVIDIA App, AMD, Zoom, Overwolf, Foxit, K-Lite, Ryzen Master, Microsoft Office, OneDrive, Plex, MEGA, Autodesk Access and other background updaters. Office still updates from File > Account. Also stops the motherboard's BIOS installing apps at every start (WPBT), such as GIGABYTE Update Service or Armoury Crate. |
-| **Block NVIDIA telemetry** *(NVIDIA only, not tested yet)* | Off | Blocks NVIDIA's telemetry library (`NvTelemetryAPI64.dll` and its bridge), which DLSS loads into your games, the same way as NVIDIA's capture DLL. DLSS keeps working. Blocked only for programs you start (games); NVIDIA's own services can still load it, because its LocalSystem Container service crashes without it. |
-| **Block RTX Dynamic Vibrance** *(NVIDIA only, not tested yet)* | Off | Blocks NVIDIA's AI colour filter plugin (DeepDVC), which your driver downloads to `ProgramData\NVIDIA\NGX\models\sl_deepdvc_0` and games load together with DLSS even when the effect is off. DLSS, Frame Generation and Reflex keep working; RTX Dynamic Vibrance stops working in games. |
+| **Block AI assistant services** | On | Sets the Claude and ChatGPT desktop apps' background services and Windows AI Components Host (Recall, Click to Do) to Manual, stops Gemini and the Microsoft Copilot app (when its *Auto start on login* setting is on) starting with Windows, and turns off Office Actions Server, which Office starts at every sign-in. Chat and Office keep working. |
+| **Block telemetry** | On | Turns off tasks that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry, HP Insights Analytics, Autodesk's crash reporter, the AMD User Experience Program, AppsFlyer tracking IDs, and Windows' own feedback, Customer Experience Improvement Program and tips/promotions tasks. For your account it also stops Windows installing suggested Store apps by itself and turns off the *Let's finish setting up your device* and welcome screens after updates. |
+| **Block Windows extras** | Off | Turns off the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, Widgets / news feed, Downloaded Maps Manager starting by itself (set to Manual), Phone Link in the background, and Windows Search's WebView2 background processes (Windows 11). |
+| **Block background updaters** | Off | Turns off Edge, Google, Brave, Opera, Firefox, Ubisoft, NVIDIA App, AMD, Zoom, Overwolf, Foxit, K-Lite, Ryzen Master, Microsoft Office, OneDrive, Plex, MEGA, Autodesk Access, Java, GIGABYTE's OnFly X3D installer and other background updaters. Office still updates from File > Account. Also stops the motherboard's BIOS installing apps at every start (WPBT), such as GIGABYTE Update Service or Armoury Crate, and stops Windows installing companion apps by itself when you plug in a device (such as LG's monitor app with its McAfee ads). Drivers still install. |
+| **Block browser AI models** | Off | Stops Chrome downloading Google's on-device AI model (Gemini Nano, about 4 GB) and Microsoft Edge its own, and removes a model already downloaded. Chrome's writing help and on-device scam detection need the model, and both browsers show they are managed by your organization while it's on (ZeroHook keeps their Secure DNS on automatic, the browsers' default). |
+| **Privacy** | Off | Turns off data Windows and Microsoft Edge send about you: optional diagnostic data (Windows keeps sending only the required data, which also stops inking and typing samples), the advertising ID, tailored experiences, feedback requests, activity history, and Edge's optional diagnostic data and ad personalization. Set as policies, so unticking gives back your own choices. It doesn't make games faster; Windows Settings and Edge show these as managed by your organization, and Windows Insiders should leave it off. |
+| **Block NVIDIA telemetry** *(NVIDIA only)* | Off | Blocks NVIDIA's telemetry library (`NvTelemetryAPI64.dll` and its bridge), which DLSS loads into your games, the same way as NVIDIA's capture DLL. DLSS keeps working. Blocked only for programs you start (games); NVIDIA's own services can still load it, because its LocalSystem Container service crashes without it. |
+| **Block RTX Dynamic Vibrance** *(NVIDIA only)* | Off | Blocks NVIDIA's AI colour filter plugin (DeepDVC), which your driver downloads to `ProgramData\NVIDIA\NGX\models\sl_deepdvc_0` and games load together with DLSS even when the effect is off. DLSS, Frame Generation and Reflex keep working; RTX Dynamic Vibrance stops working in games. |
 | **Block AMD overlay** *(AMD graphics only, not tested yet)* | Off | Blocks AMD's overlay hook (`amdihk64.dll` / `amdihk32.dll`) the same way as NVIDIA's capture DLL, so it can't load into your games. AMD Software keeps running; its in-game overlay, metrics overlay and recording stop working. |
 | **Block AMD Software** *(AMD Software only, not tested yet)* | Off | Stops AMD Software (Adrenalin) starting with Windows, so its background programs (RadeonSoftware, AMDRSServ, AMDRSSrcExt, amdow) don't run. The graphics driver keeps working; open AMD Software yourself for its metrics, recording or per-game controls. Leave it off if you undervolt or overclock your graphics card in AMD Software. |
-| **Game launchers** *(button)* | None | Choose which launchers may not start with Windows: Discord, EA app, Epic Games Launcher, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net. Each shows whether it starts with Windows now. Games still open their launcher when needed. Steam is never listed, because Auto-Run relies on it to keep Steam's Vulkan layers blocked. |
+| **Game launchers** *(button)* | None | Choose which launchers may not start with Windows: Discord, EA app, Epic Games Launcher, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar Games Launcher, Xbox app, Playnite. Each shows whether it starts with Windows now, and if it doesn't, whether it has no startup entry or one that is switched off. **Save** also switches off a ticked launcher that started with Windows again. Games still open their launcher when needed. Steam is never listed, because Auto-Run relies on it to keep Steam's Vulkan layers blocked. |
 | **RGB protector** *(experimental)* | Off | Your RGB apps stay blocked, but Auto-Run starts the ones you choose at sign-in, lets them set your lighting, then closes them again. Works with SignalRGB and MSI Mystic Light (both tested), plus Corsair iCUE, ASUS Armoury Crate / Aura, OpenRGB and Gigabyte RGB Fusion / Control Center, with a **Test now** button. The window also explains why other RGB apps aren't started: ASRock Polychrome Sync, Logitech G HUB (On-Board Memory Mode) and Kingston FURY CTRL don't need it, Razer Synapse and SteelSeries GG devices only show custom lighting while their app runs, and Lian Li L-Connect 3 and NZXT CAM also control fans (ZeroHook leaves both running; tick **Block NZXT CAM** in the RGB protector window if you only use CAM for lighting). The apps start without admin rights, as they would at a normal sign-in; only a program installed in Program Files (such as OpenRGB, which needs it for RAM and motherboard lighting) starts as admin. MSI's LEDKeeper2 is handled the same way: Block Everything turns off its sign-in task, and RGB protector starts and closes it. |
 
 - **Exclusions List:** items you tick are never blocked. Keeping an app's startup entry also keeps that app's services, so it doesn't ask for admin permission at every start. Quick selects for RGB & peripherals, controllers, Steam and Discord overlays, recording & streaming, FPS counters, cloud storage, AI assistants and background updaters, each showing how many items it covers.
 - **Restore Selected / Restore Everything:** undo single items or everything at once, with the same quick selects.
+- **Total line:** above the status cards, everything ZeroHook blocks on your PC as one number (for example **125 / 125 BLOCKED**), with how much of it is hooks, Vulkan layers, services, startup apps and tasks, and Windows and browser settings. Items on your Exclusions List and options you haven't ticked aren't counted.
 - **Overlay status:** shows, per app, which overlay DLLs were found, blocked or excluded.
-- **Running in Background:** lists overlay, RGB and cloud programs that are running right now (Steam, Discord, NVIDIA Overlay, NZXT CAM, SteelSeries GG, AMD Ryzen Master, the Xbox app, HP's ad notifications ...), with a tip on how to stop each one. ZeroHook never closes programs itself.
+- **Running in Background:** lists overlay, RGB and cloud programs that are running right now (Steam, Discord, NVIDIA Overlay, NZXT CAM, SteelSeries GG, AMD Ryzen Master, the Xbox app, HP's ad notifications ...), with a tip on how to stop each one. ZeroHook never closes these programs itself. When two or more copies of Snipping Tool are left running in the background, it says so, with a link that closes them.
 - **Game library detection:** finds Steam libraries on any drive, plus Epic, GOG, EA, Ubisoft, Battle.net, Rockstar and Xbox games. The list is remembered between launches, so ZeroHook opens about twice as fast.
 
 ### Live DLL Hooks
@@ -113,21 +143,309 @@ Reads the actual list of DLLs loaded inside a running game or program, so you ca
 - **Mods recognised:** ReShade, ReLimiter, OptiScaler, DXVK, ASI Loader (with its plugin count), Luma and more. These are shown for information only and never blocked.
 - **Other Third-Party DLLs:** flags DLLs from outside the program's own folder and Windows that aren't signed by Microsoft or the program's publisher, such as antivirus or recording tools.
 - **Anti-cheat aware:** games protected by Easy Anti-Cheat, BattlEye, Vanguard and similar usually hide their DLL list. ZeroHook detects this and tells you, instead of showing an error.
+- **Defender Exclude...** adds the selected game's folder or executable to Windows Defender's exclusions (see below), with a warning when the selected program isn't one of your detected games.
+
+### Defender Exclusions
+Adds your games to Windows Defender's exclusions, so Defender doesn't scan game files and shader caches while you play, which can cause stutter.
+
+- **Detected games and libraries:** exclude a whole game library (a Steam library's `steamapps\common`, for example), a single game's folder, or a game's executables, picked from a list of the `.exe` files in its folder. **Exclude Game Executables...** lists every game with its most likely `.exe`, for you to tick the ones to exclude.
+- **Running games:** **+ Pick Running Game...** lists the detected games that are running now.
+- **Anything else:** **+ Add Folder...** and **+ Add Executable (.exe)...** cover games ZeroHook didn't detect.
+- **Folder or executable:** a folder exclusion skips every file in that folder. An executable (process) exclusion skips the files that game opens while it runs, wherever they are. Excluding both covers the most, and the tab says so at the top: with the folder excluded, the executable adds what the game opens outside it, such as shader caches and DLSS files the NVIDIA driver keeps elsewhere. The Executables window says so too when a game's folder is already excluded.
+- **Every exclusion Windows Defender has** is listed, with a **Remove** button, and **Remove Selected...** removes the ones you tick. The ones added through ZeroHook get a **ZeroHook** badge, the tab's title shows how many there are (**Defender Exclusions (3)**), and **Remove ZeroHook Exclusions** removes only those. Tick **Restore Everything also removes the exclusions ZeroHook added** if Restore Everything should remove them too.
+- **Nothing is excluded by itself:** every exclusion needs your click. Whole drives, Windows folders and broad folders such as Program Files, Downloads or your user folder can't be excluded.
+- **Know the cost:** Defender doesn't check files in an excluded folder, so a virus there isn't caught. That includes mods and anything else you download into it. For security, only exclude games you trust and play now, and remove a game's exclusion when you stop playing it. The tab says so at the top.
 
 ### Windows Errors
-Crashes, freezes, graphics driver resets, blue screens, bad shutdowns and hardware errors recorded by Windows, explained in plain words.
+Crashes, freezes, graphics driver resets, blue screens, bad shutdowns, hardware errors, low memory, drive errors (bad blocks, retried reads, file system damage), CPU slowdowns from power or heat limits, and Windows services that crashed or stopped with an error, recorded by Windows and explained in plain words.
 
-- Repeats of the same problem are grouped, with how many times it happened.
+- Repeats of the same problem are grouped, with how many times it happened, so a service that keeps crashing and restarting stands out.
+- Each crash shows how long the program had been running, so a crash at launch is easy to tell apart from one after hours of play.
 - Click a type (crashes, freezes ...) to show only that type.
 - **Hide this app** for programs you don't care about; **NEW** marks problems since you last looked.
 - **Mod logs:** when a modded game crashes or freezes, ZeroHook reads the **ReLimiter**, **UE4SS** and **ReShade** logs in the game's folder (Xbox app / Game Pass games included) and shows the warnings and errors from the session that crashed, the mods and add-ons that were loaded, and the crash dump UE4SS saved, if any.
+- **Snipping Tool:** its crashes and freezes are explained, and its card can close the copies Snipping Tool leaves running in the background. A Snipping Tool window you have open is left alone.
+- **Microsoft GameInput and Xbox Service:** their crashes and service errors get a note saying what they are, which versions are installed, and what helps (a newer version, not uninstalling). Crashes of **XBoxStat.exe**, old Xbox 360 controller software, are explained too.
 - Read-only: ZeroHook never clears or changes Windows' logs or the games' logs.
 
 ### Help, updates & troubleshooting
-- **Guide:** an in-app explanation of every option, tool and everything ZeroHook can block, plus common questions.
+- **Guide:** an in-app explanation of every option, tool and everything ZeroHook can block, plus common questions and tips, such as which Steam settings to turn off and why to unplug controllers you don't use when you play with mouse and keyboard.
+- **Technical documentation:** how every block works, every option, tool, file and log, and the full block list, in one PDF: [ZeroHook-Documentation.pdf](docs/ZeroHook-Documentation.pdf).
 - **Updates:** checks this repository's Releases when it opens (can be turned off) and installs a new version after you agree, or automatically if you tick **Install updates automatically**. With that ticked, Auto-Run also keeps its own copy up to date at sign-in (checked at most every 12 hours) and applies the new version's blocks straight away, so new blocks reach PCs where ZeroHook is rarely opened. **Patch notes** show what changed.
-- **Share System Scan:** saves an anonymized list of your services, background programs, tasks and startup entries, so you can send it to GS and help add new bloat and hooks.
+- **Share System Scan:** saves an anonymized zip with your services, background programs and their CPU use, tasks, startup entries, Store apps' startup tasks, Vulkan layers, installed apps, drivers that didn't come with Windows, the problems Windows recorded in the last 30 days, your PC's main parts, whether Windows Defender is on and how many exclusions it has (numbers only, no folder names) and your ZeroHook options, so you can send it to me and help add new bloat and hooks. A bar shows the progress, and a random PC ID tells GS which scans came from the same PC.
 - **Diagnostics menu:** **Save Report** and **Copy Log for Dev** (user and computer names masked), **Open Logs**, and **Debug Mode** (detailed logging for 24 hours, including the next Auto-Run).
+- **Your user name:** on screen, ZeroHook shows `%USERNAME%` in place of your Windows user name, so a screenshot doesn't give it away. Click `%USERNAME%` in the activity log, the Live DLL Hooks log or a list on the Defender Exclusions tab to see the real name and paths, and click again to hide them. It is hidden again every time ZeroHook starts, and the log file, reports and scans always hide it.
+
+---
+
+## What ZeroHook Blocks
+
+Everything below comes straight from the lists in `ZeroHook.ps1`. **Block Everything** blocks the first group. The options under the buttons add the rest, only while they're ticked, and unticking one puts back what it changed. Items on your Exclusions List are always left alone. Click a heading to open it.
+
+### Blocked by Block Everything
+
+<details>
+<summary><b>Overlay and capture DLLs</b>: 59 files from 11 apps and a few tools</summary>
+
+| App | Files |
+|---|---|
+| Steam | `GameOverlayRenderer.dll`, `GameOverlayRenderer64.dll`, `SteamOverlayVulkanLayer.dll`, `SteamOverlayVulkanLayer64.dll`, `SteamFossilizeVulkanLayer.dll`, `SteamFossilizeVulkanLayer64.dll` |
+| Discord | `DiscordHook.dll`, `DiscordHook32.dll`, `DiscordHook64.dll`, `DiscordOverlay.dll` |
+| Epic / EOS | `EOSOVH-Win32-Shipping.dll`, `EOSOVH-Win64-Shipping.dll` |
+| EA / Origin | `IGO32.dll`, `IGO64.dll` |
+| Ubisoft Connect | `overlay.dll`, `overlay32.dll`, `overlay64.dll` |
+| GOG Galaxy | `GalaxyOverlay.dll`, `OverlayInjector.dll`, `overlay_mediator_x64_Release.dll`, `overlay_mediator_Win32_Release.dll`, `overlay_mediator_x64_ReleaseWithLogging.dll`, `overlay_mediator_Win32_ReleaseWithLogging.dll`, `swhx_injection_helper_x64_Release.dll`, `swhx_injection_helper_Win32_Release.dll`, `swhx_injection_helper_x64_ReleaseWithLogging.dll`, `swhx_injection_helper_Win32_ReleaseWithLogging.dll`, `proxyvulkan_x64_Release.dll`, `proxyvulkan_Win32_Release.dll`, `proxyvulkan_x64_ReleaseWithLogging.dll`, `proxyvulkan_Win32_ReleaseWithLogging.dll` |
+| Overwolf | `OWClient.dll`, `OWExplorer.dll`, `OWUtils.dll`, `ow-graphics-hook.dll`, `ow-graphics-hook32.dll`, `ow-graphics-hook64.dll`, `ow-graphics-vulkan.dll`, `ow-vulkan-overlay32.dll`, `ow-vulkan-overlay64.dll`, `ow-obs-vulkan32.dll`, `ow-obs-vulkan64.dll` |
+| OBS / Streamlabs | `graphics-hook32.dll`, `graphics-hook64.dll`, `obs-vulkan32.dll`, `obs-vulkan64.dll` |
+| RTSS / RivaTuner | `RTSSHooks.dll`, `RTSSHooks64.dll`, `RTSSVkLayer32.dll`, `RTSSVkLayer64.dll` |
+| NVIDIA | `nvspcap.dll`, `nvspcap64.dll` |
+| AMD | `amddvr64.dll`, `amdihk64.dll`, `amdihk32.dll` |
+| FPS counter, DualSense controller tools | `k_fps.dll`, `k_fps64.dll`, `DualSenseWirelessController.dll`, `PS5Controller.dll` |
+
+Blocked with a *Deny Read & Execute* permission for Everyone, so no program can load them. No file is deleted or edited. Steam's Fossilize files follow the **Steam Fossilize** option (on by default), and AMD's overlay hook (`amdihk64.dll`, `amdihk32.dll`) the **AMD overlay** option. ZeroHook also finds these apps in custom install folders (from their uninstall entries, running launchers and Vulkan manifests).
+
+</details>
+
+<details>
+<summary><b>Vulkan implicit layers</b>: the overlay layers of Steam, Discord, Epic, OBS, Overwolf, RTSS, Razer and GOG Galaxy</summary>
+
+Layers whose manifest path contains `steam`, `discord`, `epic`, `eos`, `obs`, `overwolf`, `rtss`, `rivatuner`, `razer`, `galaxy_overlay`, registered for the whole PC or for your account:
+
+- `HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers`
+- `HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers`
+- `HKCU:\SOFTWARE\Khronos\Vulkan\ImplicitLayers`
+- `HKCU:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers`
+
+Each layer is marked as disabled in its registry entry; the manifest file stays where it is. Steam turns its layers back on every time it starts, so Auto-Run turns them off again after every sign-in, and **Reapply** on the Vulkan Layers card does it right away.
+
+</details>
+
+<details>
+<summary><b>Xbox Game Bar and Game DVR</b>: background capture and the Xbox button</summary>
+
+- Background recording (`AppCaptureEnabled`, `GameDVR_Enabled`), so Windows doesn't record your gameplay in the background.
+- The controller's Xbox button opening Game Bar over your game (`UseNexusForGameBarEnabled`). Steam can use the button instead.
+- **Windows Game Mode is never touched.**
+
+</details>
+
+<details>
+<summary><b>Vendor background services</b>: 48 names and patterns from 15 vendors, set to Manual</summary>
+
+| Vendor | Service names (`*` matches anything) |
+|---|---|
+| MSI (MSI Center, Mystic Light) | `MSI_*`, `MSICenter*`, `MysticLight*`, `Mystic_Light*`, `LightKeeper*`, `VoiceControlService` |
+| ASUS (Armoury Crate, Aura, ROG) | `ArmouryCrate*`, `AsusCertService`, `ASUS*`, `LightingService*`, `ROGLiveService*`, `Aac3572MbHal*` |
+| Corsair (iCUE) | `Corsair*`, `iCUE*` |
+| Gigabyte (Control Center, RGB Fusion, EasyTune) | `Gigabyte*`, `GBT_*`, `RGBFusion*`, `SelLed*`, `EasyTuneEngineService`, `GBTECService` |
+| ASRock (Polychrome) | `ASRock*`, `AsrPolychrome*` |
+| Kingston (FURY CTRL) | `Kingston*`, `FuryCtrl*`, `FURYcontroller*`, `FURY_controller*`, `KCCService*` |
+| Samsung (Magician, Data Migration) | `SamsungMagician*`, `Samsung Magician*`, `CMigrationService` |
+| Logitech (G HUB) | `LGHUB*`, `logi_lamparray*` |
+| Razer | `Razer*` |
+| SteelSeries | `SteelSeries*` |
+| OpenRGB, SignalRGB | `OpenRGB*`, `SignalRgb*` |
+| ATK HUB | `AtkHub*` |
+| HP (myHP / HP Support helpers) | `HPAppHelperCap`, `HPDiagsCap`, `HPNetworkCap`, `HPSysInfoCap`, `HP Comm Recover`, `HPPrintScanDoctorService` |
+| Cloud storage | `OneDrive`, `Dropbox` |
+| Adobe updaters | `Adobe*Update*`, `Adobe*Updater*`, `ARMservice` |
+
+Set to *Manual* and stopped, so they no longer start with Windows; the app can still start them when you open it. NZXT CAM's services (`NZXT*`, `CAMHelper*`, `CAMService`) are only blocked with **Block NZXT CAM**, because CAM also runs fan and pump curves. MSI OLED Care (burn-in protection for OLED screens) is never blocked.
+
+</details>
+
+<details>
+<summary><b>Startup apps, startup shortcuts and vendor scheduled tasks</b>: 65 names from 21 vendors and apps</summary>
+
+Startup entries, Startup-folder shortcuts and non-Microsoft scheduled tasks whose name or program contains one of these words:
+
+| Vendor or app | Words |
+|---|---|
+| MSI | `msi center`, `msicenter`, `mystic light`, `mysticlight`, `mystic_light`, `dragon center`, `lightkeeper`, `ledkeeper2` |
+| ASUS | `armoury crate`, `armourycrate`, `aura`, `asus`, `rog live` |
+| Corsair | `corsair`, `icue` |
+| Gigabyte | `gigabyte`, `gcc`, `rgb fusion`, `rgbfusion`, `easytune` |
+| ASRock | `asrock`, `polychrome` |
+| Kingston | `kingston`, `fury ctrl`, `furyctrl`, `furycontroller` |
+| Samsung | `samsung magician`, `samsungmagician` |
+| Logitech (G HUB, Logitech Download Assistant) | `lghub`, `logitech g hub`, `logitech download assistant`, `logi download assistant`, `logilda`, `logi_download_assistant`, `logidownloadassistant` |
+| Razer | `razer`, `synapse`, `cortex` |
+| SteelSeries | `steelseries` |
+| OpenRGB, SignalRGB | `openrgb`, `signalrgb` |
+| ATK HUB, VGN HUB | `vgn hub`, `vgnhub`, `atk hub`, `atkhub` |
+| Cloud storage and Adobe | `onedrive`, `dropbox`, `adobe`, `creative cloud` |
+| Browsers starting at sign-in (Edge, Chrome, Opera GX) | `microsoftedgeautolaunch`, `googlechromeautolaunch`, `opera gx stable`, `opera gx browser assistant`, `browser_assistant.exe` |
+| Microsoft Office (Send to OneNote, Office Startup Boost) | `send to onenote`, `onenotem.exe`, `office startup boost` |
+| Overwolf | `overwolf` |
+| BlueStacks | `bluestacks services`, `bluestacksservices` |
+| HP Support Assistant, McAfee upgrade prompt | `hp support assistant`, `mcafeetsk\oobeupgrader` |
+| AMD (StartDVR recording task) | `startdvr` |
+| LG Monitor App Installer | `lg monitor app installer` |
+| XboxStat (Xbox 360 Accessories, 2009) | `xboxstat` |
+
+Short words (`cam`, `gcc`, `aura`) only match as whole words, so *cam* doesn't catch *Camera*. Startup entries are switched off the way Task Manager does it, shortcuts are moved to a backup folder, and tasks are disabled. NZXT CAM's entries (`nzxt`, `cam`) follow **Block NZXT CAM**.
+
+</details>
+
+<details>
+<summary><b>Microsoft Edge in the background</b>: 2 settings</summary>
+
+- Microsoft Edge running after you close it
+- Microsoft Edge startup boost (starts Edge at sign-in)
+
+Set as Microsoft's *Recommended* Edge policies, so you can still turn them back on in Edge's settings. Any policy makes Edge count as managed, which would turn off its Secure DNS, so ZeroHook keeps Secure DNS on automatic, Edge's default.
+
+</details>
+
+### Options that are on by default
+
+<details>
+<summary><b>Steam Fossilize</b> (on): Steam's shader-recording Vulkan layer</summary>
+
+- **Files:** `SteamFossilizeVulkanLayer.dll`, `SteamFossilizeVulkanLayer64.dll`
+- **Vulkan layer:** Steam's Fossilize layer
+
+In some launches Steam makes Fossilize run thousands of times every frame, which hurts 1% lows. Steam still downloads its shader pre-caches.
+
+</details>
+
+<details>
+<summary><b>AI assistant services</b> (on): AI apps and services that run in the background</summary>
+
+- **Services (Manual):** `CoworkVMService`, `CodexSandboxService*`, `WSAIFabricSvc` (Claude, ChatGPT, Windows AI Components Host)
+- **Startup:** `Gemini`, `*\Google\Gemini\GeminiAppLauncher.exe*`, `Microsoft.Copilot_*` (Gemini app, Microsoft Copilot app)
+- **Scheduled tasks:** `\Microsoft\Office\Office Actions Server`, `\Microsoft\Office\Office Startup Maintenance`
+
+Chat and Office keep working. The Claude and ChatGPT apps' local agent workspace or sandbox may need this unticked.
+
+</details>
+
+<details>
+<summary><b>Telemetry</b> (on): things that only send usage data</summary>
+
+- **Services:** `HpTouchpointAnalyticsService`, `Autodesk CER Service`, `AUEPLauncher`
+- **Startup:** `AF_counter_*`, `AF_uuid_*` (AppsFlyer tracking IDs)
+- **Scheduled tasks:** `\Mozilla\*Default Browser Agent*`, `\GoogleUserPEH\*`, `\Microsoft\Office\OfficeTelemetryAgent*`, `\Microsoft\Office\Office Performance Monitor`, `\NvTmRep*`, `\HP\Consent Manager Launcher*`, `\Microsoft\Office\Office ClickToRun Service Monitor`, `\StartAUEP`, `\Microsoft\Windows\Customer Experience Improvement Program\*`, `\Microsoft\Windows\Feedback\Siuf\*`, `\SoftLanding\*`
+- **Windows settings:** Windows tips and suggestions (SoftLanding); Windows tips for your account (SoftLanding); Get tips and suggestions when using Windows; Suggested apps Windows installs by itself; 'Finish setting up your device' screen after updates; Windows welcome screen after updates
+
+</details>
+
+### Options that are off by default
+
+<details>
+<summary><b>Windows extras</b> (off): Windows telemetry, Widgets, Phone Link, Search's WebView2 processes</summary>
+
+- **Services:** `DiagTrack`, `MapsBroker` (DiagTrack is set to Disabled, Downloaded Maps Manager to Manual)
+- **Scheduled tasks:** `\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser*`, `\Microsoft\Windows\Application Experience\ProgramDataUpdater`, `\Microsoft\Windows\Autochk\Proxy`, `\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector`
+- **Windows settings:** Widgets board and news feed (Windows 11); News and interests on the taskbar (Windows 10); Phone Link (phone-PC linking); Phone Link running in the background; Cross Device service running in the background; Windows Search's WebView2 background processes (Windows 11)
+
+</details>
+
+<details>
+<summary><b>Background updaters</b> (off): browser, driver and app updaters</summary>
+
+- **Services:** `edgeupdate`, `edgeupdatem`, `GoogleUpdaterService*`, `GoogleUpdaterInternalService*`, `gupdate`, `gupdatem`, `MozillaMaintenance`, `brave`, `bravem`, `NordUpdaterService`, `OverwolfUpdater`, `FoxitReaderUpdateService*`, `FoxitPDFReaderUpdateService*`, `PlexUpdateService`, `OneDrive Updater Service`, `IntuitUpdateService*`
+- **Startup:** `GoogleUpdaterTaskUser*`, `*\GoogleUpdater\*\updater.exe*`, `BrotherSoftwareUpdateNotification`, `*\Brother\SoftwareUpdateNotification\*`, `CometUpdaterTaskUser*`, `Autodesk Access`, `*\AdODIS\V1\Access\AdskAccessCore.exe*`, `SunJavaUpdateSched`, `*\Java\Java Update\jusched.exe*`
+- **Scheduled tasks:** `\MicrosoftEdgeUpdate*`, `\GoogleSystem\GoogleUpdater\*`, `\GoogleUser\GoogleUpdater\*`, `\GoogleUpdateTask*`, `\Mozilla\Firefox Background Update*`, `\Opera GX scheduled*`, `\Opera scheduled*`, `\BraveSoftwareUpdateTask*`, `\AMD Install Manager*`, `\Ubisoft\Ubisoft Connect Background Update*`, `\AMDInstallLauncher`, `\AMDLinkUpdate`, `\ModifyLinkUpdate`, `\AMDScoSupportTypeUpdate`, `\NvDriverUpdateCheckDaily*`, `\NVIDIA App SelfUpdate*`, `\PerplexityUser\CometUpdater\*`, `\ZoomUpdateTaskUser*`, `\Microsoft\VisualStudio\Updates\BackgroundDownload`, `\Microsoft\VisualStudio\VSIX Auto Update`, `\Overwolf Updater Task*`, `\klcp_update*`, `\AMDAutoUpdate`, `\MEGA\MEGAsync Update Task*`, `\EqualizerAPOUpdateChecker`, `\AmdX3DInstaller`, `\Microsoft\Office\Office Feature Updates*`, `\Microsoft\Office\Office Automatic Updates*`, `\Microsoft\Office\Office Serviceability Manager`, `\Microsoft\VisualStudio\Updates\*`
+- **Windows settings:** Apps installed by the motherboard's BIOS at every start (WPBT); Apps Windows installs by itself when you plug in a device (monitors, mice ...)
+
+Firefox and Opera still update when opened. Chrome and Edge stop checking in the background: open their About page to update. Office updates from File > Account > Update Options.
+
+</details>
+
+<details>
+<summary><b>Browser AI models</b> (off): the AI models Chrome and Edge download by themselves</summary>
+
+- **Browser settings:** Chrome downloading its on-device AI model (Gemini Nano, about 4 GB); Microsoft Edge downloading its on-device AI model
+
+A model that was already downloaded is removed by the browser.
+
+</details>
+
+<details>
+<summary><b>Privacy</b> (off): data Windows and Edge send about you</summary>
+
+- **Settings:** Optional diagnostic data (Windows sends only the required data); Advertising ID for personalized ads in apps; Tailored experiences (tips, ads and offers based on your diagnostic data); Windows asking for your feedback; Activity history; Microsoft Edge optional diagnostic data (sites you visit, how you use it); Microsoft Edge sending your browsing data to personalize ads and Microsoft services
+
+About data sharing, not speed. Set as policies, so unticking gives back your own choices.
+
+</details>
+
+<details>
+<summary><b>NVIDIA telemetry</b> (off, NVIDIA only): the telemetry library DLSS loads into games</summary>
+
+- **Files:** `NvTelemetryAPI64.dll`, `NvTelemetryAPI32.dll`, `NvTelemetryBridge64.dll`, `NvTelemetryBridge32.dll` in `Program Files\NVIDIA Corporation\NvTelemetry`
+
+Blocked only for programs you start, such as games and launchers: NVIDIA's own LocalSystem Container service crashes without it.
+
+</details>
+
+<details>
+<summary><b>RTX Dynamic Vibrance</b> (off, NVIDIA only): NVIDIA's AI colour filter plugin</summary>
+
+- **Files:** `sl.deepdvc.dll` in game folders, and the copy your driver downloads to `ProgramData\NVIDIA\NGX\models\sl_deepdvc_*`
+
+Games load it together with DLSS even when the effect is off. DLSS, Frame Generation and Reflex keep working.
+
+</details>
+
+<details>
+<summary><b>AMD overlay</b> (off, AMD only): AMD's overlay hook</summary>
+
+- **Files:** `amdihk64.dll`, `amdihk32.dll` (System32, SysWOW64 and the driver folder)
+
+AMD Software keeps running; its in-game overlay, metrics overlay and recording stop working.
+
+</details>
+
+<details>
+<summary><b>AMD Software</b> (off, AMD only): AMD Software (Adrenalin) starting with Windows</summary>
+
+- **Startup:** `*AMDRadeonSoftware*`, `AMDNoiseSuppression`, `*\AMD\ANR\AMDNoiseSuppression.exe*`
+- **Scheduled tasks:** `\StartCN`, `\StartCNBM`, `\AMDRyzenMasterSDKTask`
+
+Your graphics driver keeps working. Leave it off if you tune your graphics card in AMD Software.
+
+</details>
+
+<details>
+<summary><b>NZXT CAM</b> (off, in the RGB protector window): NZXT CAM, only if you use it just for lighting</summary>
+
+- **Services:** `NZXT*`, `CAMHelper*`, `CAMService`
+- **Startup:** `NZXT.CAM`, `*\NZXT CAM\*`
+- **Scheduled tasks:** `\NZXT*`
+
+CAM also runs fan and pump curves, so it is only blocked when you tick it.
+
+</details>
+
+<details>
+<summary><b>Game launchers</b> (none by default, <b>Game launchers</b> button): 10 launchers starting with Windows</summary>
+
+| Launcher | Startup entry (name or program) |
+|---|---|
+| Discord | `Discord`, `DiscordPTB`, `DiscordCanary`, `*\SquirrelMachineInstalls\Discord.exe*` |
+| EA app | `EADM`, `*\EA Desktop\EALauncher.exe*` |
+| Epic Games Launcher | `Epic Games Launcher`, `*\EpicGamesLauncher.exe*` |
+| GOG Galaxy | `GalaxyClient`, `*\GOG Galaxy\GalaxyClient.exe*` |
+| Ubisoft Connect | `Ubisoft Game Launcher`, `*\UbisoftConnect.exe*` |
+| Riot Client | `RiotClient`, `*\RiotClientServices.exe*` |
+| Battle.net | `Battle.net`, `*\Battle.net Launcher.exe*`, `*\Battle.net\Battle.net.exe*` |
+| Rockstar Games Launcher | `RockstarGamesLauncher`, `*\Rockstar Games\Launcher\*` |
+| Xbox app | `Microsoft.GamingApp_*` (the Xbox app's startup task) |
+| Playnite | `Playnite.lnk` in the Startup folder |
+
+Games still open their launcher when you start them. Steam is never listed: Auto-Run needs it to start with Windows to keep its Vulkan layers blocked.
+
+</details>
+
+### Never touched
+
+- Windows Game Mode, and your graphics driver's settings and performance features (DLSS, Reflex, G-Sync / FreeSync).
+- Files: nothing is deleted or edited. DLLs are blocked with a permission, and startup shortcuts are moved to `%ProgramData%\ZeroHook_StartupBackup`.
+- Running programs: ZeroHook doesn't close them, apart from the RGB apps that RGB protector starts itself and Snipping Tool copies when you click Close. Blocked services are asked to stop; everything else just doesn't start again.
+- MSI OLED Care, Steam starting with Windows, and anything on your Exclusions List.
+
 
 ---
 
@@ -141,7 +459,9 @@ Every change is reversible:
 
 > **Note:** Restore switches items **on**. Services go back to *Automatic*, and startup entries and tasks are enabled, even if some of them were already off before you used ZeroHook.
 
-To undo just a few items, use **Restore Selected...** instead. If Auto-Run is on, also add those items to the Exclusions List, or they'll be blocked again at the next logon. Unticking an option puts back what that option changed.
+Windows Defender exclusions are separate: **Restore Everything** leaves them alone, unless you tick **Restore Everything also removes the exclusions ZeroHook added** on the **Defender Exclusions** tab. **Remove ZeroHook Exclusions** on that tab removes the ones added through ZeroHook at any time.
+
+To undo just a few items, use **Restore Selected...** instead. If Auto-Run is on, also add those items to the Exclusions List, or they'll be blocked again at the next sign-in. Unticking an option puts back what that option changed.
 
 ---
 
@@ -149,7 +469,7 @@ To undo just a few items, use **Restore Selected...** instead. If Auto-Run is on
 
 - **Windows 10 or 11**
 - **Windows PowerShell 5.1** (built into Windows)
-- **Administrator rights.** ZeroHook asks for them automatically. They are needed to change file permissions, services, scheduled tasks and registry keys.
+- **Administrator rights.** ZeroHook asks for them automatically. They are needed to change file permissions, services, scheduled tasks, registry keys and Windows Defender exclusions.
 
 ---
 
@@ -173,10 +493,11 @@ To undo just a few items, use **Restore Selected...** instead. If Auto-Run is on
 | Path | Contents |
 |---|---|
 | `%LOCALAPPDATA%\ZeroHook\exclusions.json` | Your Exclusions List |
-| `%LOCALAPPDATA%\ZeroHook\settings.json` | Your options and settings |
+| `%LOCALAPPDATA%\ZeroHook\settings.json` | Your options and settings, and which Windows Defender exclusions were added through ZeroHook |
 | `%LOCALAPPDATA%\ZeroHook\store-games.json` | Remembered game library, for a faster launch |
 | `%LOCALAPPDATA%\ZeroHook\Logs\zerohook-current.log` | App log |
 | `%LOCALAPPDATA%\ZeroHook\Logs\zerohook-autoblock.log` | Auto-Run log |
+| `%LOCALAPPDATA%\ZeroHook\Logs\zerohook-changes.log` | Every change ZeroHook made (items blocked or restored, options, Exclusions List, Defender exclusions, Auto-Run, updates), kept for 90 days |
 | `%LOCALAPPDATA%\ZeroHook\Logs\zerohook-report-*.txt` | Saved bug reports |
 | `%ProgramData%\ZeroHook\` | The copy of ZeroHook that Auto-Run starts (only admins can change it) |
 | `%ProgramData%\ZeroHook_StartupBackup\` | Startup shortcuts moved out by ZeroHook |
@@ -189,7 +510,7 @@ To undo just a few items, use **Restore Selected...** instead. If Auto-Run is on
 2. Click **Diagnostics > Save Report**. Explorer opens on the report file.
 3. Attach the file to a [GitHub issue](../../issues) or send it on Discord.
 
-User and computer names are masked in reports. Please check the file yourself before sharing it publicly.
+Besides the log, a report shows your options, your PC's CPU, GPU and driver, RAM, motherboard and antivirus, Windows Defender's status and the exclusions added through ZeroHook, the changes ZeroHook made, and the errors from recent sessions. User and computer names are masked in reports. Please check the file yourself before sharing it publicly.
 
 ---
 
@@ -218,3 +539,28 @@ Every release is published by hand after its build has been reviewed.
 ### Privacy
 
 ZeroHook does not collect or send personal data. When you open it, it asks GitHub (`api.github.com`) whether a newer release of this repository exists; nothing about you or your PC is sent. With **Install updates automatically** ticked, Auto-Run also asks GitHub at sign-in, at most every 12 hours. You can turn this off by unticking **Check for updates on start** (bottom right); ZeroHook then contacts GitHub only when you click **Check for updates**. Updates are downloaded only from this repository's Releases, and only after you agree (or after you tick **Install updates automatically**). Windows Errors only reads Windows' own logs and the mod logs in your game folders, on your PC. Bug reports and system scans are saved on your PC and are only shared if you send them yourself.
+
+---
+
+## License
+
+ZeroHook is free software, licensed under the [GNU General Public License v3.0](LICENSE). You can use it, change it and pass it on; anyone who passes on a changed version has to make its source available under the same terms. It comes with no warranty.
+
+`ZeroHook.exe` is `ZeroHook.ps1` packaged with [PS2EXE](https://github.com/MScholtes/PS2EXE). The launcher code PS2EXE adds to the exe is not part of ZeroHook and stays under PS2EXE's own licence, the Microsoft Limited Public License. As an additional permission under section 7 of the GPL, ZeroHook may be combined with PS2EXE and passed on that way, provided the source that comes with it also covers the parts of PS2EXE used. The exact wording is at the top of `ZeroHook.ps1`.
+
+Copyright (C) 2026 GS-ZeroHook and contributors.
+
+---
+
+## Forks
+
+ZeroHook is free software ([GPL v3.0](#license)), so anyone may fork it. If you publish your fork, please:
+
+- **Pick a different name and icon**, and state clearly that it's an unofficial version built on ZeroHook.
+- **Keep the notices.** ZeroHook's copyright and licence notices stay in, and your version is marked as changed. The GPL requires both.
+- **Point the update check at your own repository** (`$UpdateRepo` in the script). Left as it is, your fork replaces itself with the official ZeroHook at the next update.
+- **Take your own screenshots.** The ones in this README show the official ZeroHook.
+
+The only official builds are the ones on this repository's [Releases](../../releases) page, and what this README says about privacy, updates and Windows Defender exclusions is about them. A fork runs as administrator too and can change any of that. Whoever publishes it answers for what it does and for its bugs; I haven't checked it and can't stand behind it.
+
+Improved something? Send it back as a pull request, or describe it in an [issue](../../issues). Fixes and newly found bloat and hooks that land here reach every ZeroHook user.
