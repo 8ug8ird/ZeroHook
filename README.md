@@ -112,18 +112,18 @@ Each option applies straight away when you tick or untick it, and Block Everythi
 | Option | Default | What it does |
 |---|---|---|
 | **Block Steam Fossilize** | On | Blocks Steam's shader-recording Vulkan layer. Steam still downloads its shader pre-caches. |
-| **Block AI assistant services** | On | Sets the Claude and ChatGPT desktop apps' background services and Windows AI Components Host (Recall, Click to Do) to Manual, stops Gemini and the Microsoft Copilot app (when its *Auto start on login* setting is on) starting with Windows, and turns off Office Actions Server, which Office starts at every sign-in. Chat and Office keep working. |
+| **Block AI assistant services** | On | Sets the Claude and ChatGPT desktop apps' background services and Windows AI Components Host (Recall, Click to Do) to Manual, stops Claude, Gemini and the Microsoft Copilot app (when its *Auto start on login* setting is on) starting with Windows, and turns off Office Actions Server, which Office starts at every sign-in. Chat and Office keep working. |
 | **Block telemetry** | On | Turns off tasks that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry, HP Insights Analytics, Autodesk's crash reporter, the AMD User Experience Program, AppsFlyer tracking IDs, and Windows' own feedback, Customer Experience Improvement Program and tips/promotions tasks. For your account it also stops Windows installing suggested Store apps by itself and turns off the *Let's finish setting up your device* and welcome screens after updates. |
-| **Block Windows extras** | Off | Turns off the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, Widgets / news feed, Downloaded Maps Manager starting by itself (set to Manual), Phone Link in the background, and Windows Search's WebView2 background processes (Windows 11). |
+| **Block Windows extras** | Off | Turns off the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, Widgets / news feed, Downloaded Maps Manager starting by itself (set to Manual), Phone Link in the background, Microsoft Teams starting with Windows, and Windows Search's WebView2 background processes (Windows 11). |
 | **Block background updaters** | Off | Turns off Edge, Google, Brave, Opera, Firefox, Ubisoft, NVIDIA App, AMD, Zoom, Overwolf, Foxit, K-Lite, Ryzen Master, Microsoft Office, OneDrive, Plex, MEGA, Autodesk Access, Java, GIGABYTE's OnFly X3D installer and other background updaters. Office still updates from File > Account. Also stops the motherboard's BIOS installing apps at every start (WPBT), such as GIGABYTE Update Service or Armoury Crate, and stops Windows installing companion apps by itself when you plug in a device (such as LG's monitor app with its McAfee ads). Drivers still install. |
 | **Block browser AI models** | Off | Stops Chrome downloading Google's on-device AI model (Gemini Nano, about 4 GB) and Microsoft Edge its own, and removes a model already downloaded. Chrome's writing help and on-device scam detection need the model, and both browsers show they are managed by your organization while it's on (ZeroHook keeps their Secure DNS on automatic, the browsers' default). |
 | **Privacy** | Off | Turns off data Windows and Microsoft Edge send about you: optional diagnostic data (Windows keeps sending only the required data, which also stops inking and typing samples), the advertising ID, tailored experiences, feedback requests, activity history, and Edge's optional diagnostic data and ad personalization. Set as policies, so unticking gives back your own choices. It doesn't make games faster; Windows Settings and Edge show these as managed by your organization, and Windows Insiders should leave it off. |
 | **Block NVIDIA telemetry** *(NVIDIA only)* | Off | Blocks NVIDIA's telemetry library (`NvTelemetryAPI64.dll` and its bridge), which DLSS loads into your games, the same way as NVIDIA's capture DLL. DLSS keeps working. Blocked only for programs you start (games); NVIDIA's own services can still load it, because its LocalSystem Container service crashes without it. |
-| **Block RTX Dynamic Vibrance** *(NVIDIA only)* | Off | Blocks NVIDIA's AI colour filter plugin (DeepDVC), which your driver downloads to `ProgramData\NVIDIA\NGX\models\sl_deepdvc_0` and games load together with DLSS even when the effect is off. DLSS, Frame Generation and Reflex keep working; RTX Dynamic Vibrance stops working in games. |
+| **Block RTX Dynamic Vibrance** *(NVIDIA only)* | Off | Blocks NVIDIA's AI colour filter plugin (DeepDVC), which your driver downloads to `ProgramData\NVIDIA\NGX\models\sl_deepdvc_0` and games load together with DLSS even when the effect is off. DLSS, Frame Generation and Reflex keep working; RTX Dynamic Vibrance stops working in games. It also helps when Windows Errors shows games crashing in the plugin: a broken NVIDIA update of it can crash games that never use the effect. |
 | **Block AMD overlay** *(AMD graphics only, not tested yet)* | Off | Blocks AMD's overlay hook (`amdihk64.dll` / `amdihk32.dll`) the same way as NVIDIA's capture DLL, so it can't load into your games. AMD Software keeps running; its in-game overlay, metrics overlay and recording stop working. |
 | **Block AMD Software** *(AMD Software only, not tested yet)* | Off | Stops AMD Software (Adrenalin) starting with Windows, so its background programs (RadeonSoftware, AMDRSServ, AMDRSSrcExt, amdow) don't run. The graphics driver keeps working; open AMD Software yourself for its metrics, recording or per-game controls. Leave it off if you undervolt or overclock your graphics card in AMD Software. |
 | **Game launchers** *(button)* | None | Choose which launchers may not start with Windows: Discord, EA app, Epic Games Launcher, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar Games Launcher, Xbox app, Playnite. Each shows whether it starts with Windows now, and if it doesn't, whether it has no startup entry or one that is switched off. **Save** also switches off a ticked launcher that started with Windows again. Games still open their launcher when needed. Steam is never listed, because Auto-Run relies on it to keep Steam's Vulkan layers blocked. |
-| **RGB protector** *(experimental)* | Off | Your RGB apps stay blocked, but Auto-Run starts the ones you choose at sign-in, lets them set your lighting, then closes them again. Works with SignalRGB and MSI Mystic Light (both tested), plus Corsair iCUE, ASUS Armoury Crate / Aura, OpenRGB and Gigabyte RGB Fusion / Control Center, with a **Test now** button. The window also explains why other RGB apps aren't started: ASRock Polychrome Sync, Logitech G HUB (On-Board Memory Mode) and Kingston FURY CTRL don't need it, Razer Synapse and SteelSeries GG devices only show custom lighting while their app runs, and Lian Li L-Connect 3 and NZXT CAM also control fans (ZeroHook leaves both running; tick **Block NZXT CAM** in the RGB protector window if you only use CAM for lighting). The apps start without admin rights, as they would at a normal sign-in; only a program installed in Program Files (such as OpenRGB, which needs it for RAM and motherboard lighting) starts as admin. MSI's LEDKeeper2 is handled the same way: Block Everything turns off its sign-in task, and RGB protector starts and closes it. |
+| **RGB protector** *(experimental)* | Off | Your RGB apps stay blocked, but Auto-Run starts the ones you choose at sign-in, lets them set your lighting, then closes them again. Works with SignalRGB and MSI Mystic Light (both tested), plus Corsair iCUE, ASUS Armoury Crate / Aura, OpenRGB and Gigabyte RGB Fusion / Control Center, with a **Test now** button. The window also explains why other RGB apps aren't started: ASRock Polychrome Sync, Logitech G HUB (On-Board Memory Mode), Kingston FURY CTRL and G.SKILL Trident Z Lighting Control don't need it, Razer Synapse and SteelSeries GG devices only show custom lighting while their app runs, and Lian Li L-Connect 3 and NZXT CAM also control fans (ZeroHook leaves both running; tick **Block NZXT CAM** in the RGB protector window if you only use CAM for lighting). The apps start without admin rights, as they would at a normal sign-in; only a program installed in Program Files (such as OpenRGB, which needs it for RAM and motherboard lighting) starts as admin. MSI's LEDKeeper2 is handled the same way: Block Everything turns off its sign-in task, and RGB protector starts and closes it. |
 
 - **Exclusions List:** items you tick are never blocked. Keeping an app's startup entry also keeps that app's services, so it doesn't ask for admin permission at every start. Quick selects for RGB & peripherals, controllers, Steam and Discord overlays, recording & streaming, FPS counters, cloud storage, AI assistants and background updaters, each showing how many items it covers.
 - **Restore Selected / Restore Everything:** undo single items or everything at once, with the same quick selects.
@@ -165,6 +165,7 @@ Crashes, freezes, graphics driver resets, blue screens, bad shutdowns, hardware 
 - **Hide this app** for programs you don't care about; **NEW** marks problems since you last looked.
 - **Mod logs:** when a modded game crashes or freezes, ZeroHook reads the **ReLimiter**, **UE4SS** and **ReShade** logs in the game's folder (Xbox app / Game Pass games included) and shows the warnings and errors from the session that crashed, the mods and add-ons that were loaded, and the crash dump UE4SS saved, if any.
 - **Snipping Tool:** its crashes and freezes are explained, and its card can close the copies Snipping Tool leaves running in the background. A Snipping Tool window you have open is left alone.
+- **NVIDIA's RTX Dynamic Vibrance plugin:** a crash in it, in the copy NVIDIA's driver downloads or in a game's own `sl.deepdvc.dll`, is named and points to the **Block: RTX Dynamic Vibrance** option.
 - **Microsoft GameInput and Xbox Service:** their crashes and service errors get a note saying what they are, which versions are installed, and what helps (a newer version, not uninstalling). Crashes of **XBoxStat.exe**, old Xbox 360 controller software, are explained too.
 - Read-only: ZeroHook never clears or changes Windows' logs or the games' logs.
 
@@ -230,7 +231,7 @@ Each layer is marked as disabled in its registry entry; the manifest file stays 
 </details>
 
 <details>
-<summary><b>Vendor background services</b>: 48 names and patterns from 15 vendors, set to Manual</summary>
+<summary><b>Vendor background services</b>: 50 names and patterns from 15 vendors, set to Manual</summary>
 
 | Vendor | Service names (`*` matches anything) |
 |---|---|
@@ -242,11 +243,11 @@ Each layer is marked as disabled in its registry entry; the manifest file stays 
 | Kingston (FURY CTRL) | `Kingston*`, `FuryCtrl*`, `FURYcontroller*`, `FURY_controller*`, `KCCService*` |
 | Samsung (Magician, Data Migration) | `SamsungMagician*`, `Samsung Magician*`, `CMigrationService` |
 | Logitech (G HUB) | `LGHUB*`, `logi_lamparray*` |
-| Razer | `Razer*` |
+| Razer (Synapse, Cortex) | `Razer*`, `CortexLauncherService` |
 | SteelSeries | `SteelSeries*` |
 | OpenRGB, SignalRGB | `OpenRGB*`, `SignalRgb*` |
 | ATK HUB | `AtkHub*` |
-| HP (myHP / HP Support helpers) | `HPAppHelperCap`, `HPDiagsCap`, `HPNetworkCap`, `HPSysInfoCap`, `HP Comm Recover`, `HPPrintScanDoctorService` |
+| HP (myHP / HP Support helpers, Print and Scan Doctor) | `HPAppHelperCap`, `HPDiagsCap`, `HPNetworkCap`, `HPSysInfoCap`, `HP Comm Recover`, `HPPrintScanDoctorService`, `HPAppPrintScanDoctorService` |
 | Cloud storage | `OneDrive`, `Dropbox` |
 | Adobe updaters | `Adobe*Update*`, `Adobe*Updater*`, `ARMservice` |
 
@@ -255,7 +256,7 @@ Set to *Manual* and stopped, so they no longer start with Windows; the app can s
 </details>
 
 <details>
-<summary><b>Startup apps, startup shortcuts and vendor scheduled tasks</b>: 65 names from 21 vendors and apps</summary>
+<summary><b>Startup apps, startup shortcuts and vendor scheduled tasks</b>: 67 names from 22 vendors and apps</summary>
 
 Startup entries, Startup-folder shortcuts and non-Microsoft scheduled tasks whose name or program contains one of these words:
 
@@ -267,6 +268,7 @@ Startup entries, Startup-folder shortcuts and non-Microsoft scheduled tasks whos
 | Gigabyte | `gigabyte`, `gcc`, `rgb fusion`, `rgbfusion`, `easytune` |
 | ASRock | `asrock`, `polychrome` |
 | Kingston | `kingston`, `fury ctrl`, `furyctrl`, `furycontroller` |
+| G.SKILL (Trident Z Lighting Control) | `trident z lighting` |
 | Samsung | `samsung magician`, `samsungmagician` |
 | Logitech (G HUB, Logitech Download Assistant) | `lghub`, `logitech g hub`, `logitech download assistant`, `logi download assistant`, `logilda`, `logi_download_assistant`, `logidownloadassistant` |
 | Razer | `razer`, `synapse`, `cortex` |
@@ -278,12 +280,12 @@ Startup entries, Startup-folder shortcuts and non-Microsoft scheduled tasks whos
 | Microsoft Office (Send to OneNote, Office Startup Boost) | `send to onenote`, `onenotem.exe`, `office startup boost` |
 | Overwolf | `overwolf` |
 | BlueStacks | `bluestacks services`, `bluestacksservices` |
-| HP Support Assistant, McAfee upgrade prompt | `hp support assistant`, `mcafeetsk\oobeupgrader` |
+| HP Support Assistant, HP Print and Scan Doctor, McAfee upgrade prompt | `hp support assistant`, `hp print scan doctor`, `mcafeetsk\oobeupgrader` |
 | AMD (StartDVR recording task) | `startdvr` |
 | LG Monitor App Installer | `lg monitor app installer` |
 | XboxStat (Xbox 360 Accessories, 2009) | `xboxstat` |
 
-Short words (`cam`, `gcc`, `aura`) only match as whole words, so *cam* doesn't catch *Camera*. Startup entries are switched off the way Task Manager does it, shortcuts are moved to a backup folder, and tasks are disabled. NZXT CAM's entries (`nzxt`, `cam`) follow **Block NZXT CAM**.
+Short words (`cam`, `gcc`, `aura`) only match as whole words, so *cam* doesn't catch *Camera*, and `asus` only at the start of a word (*AsusUpdateCheck*, not *AtlasUserUpgrade*). Startup entries are switched off the way Task Manager does it, shortcuts are moved to a backup folder, and tasks are disabled. NZXT CAM's entries (`nzxt`, `cam`) follow **Block NZXT CAM**.
 
 </details>
 
@@ -312,8 +314,8 @@ In some launches Steam makes Fossilize run thousands of times every frame, which
 <details>
 <summary><b>AI assistant services</b> (on): AI apps and services that run in the background</summary>
 
-- **Services (Manual):** `CoworkVMService`, `CodexSandboxService*`, `WSAIFabricSvc` (Claude, ChatGPT, Windows AI Components Host)
-- **Startup:** `Gemini`, `*\Google\Gemini\GeminiAppLauncher.exe*`, `Microsoft.Copilot_*` (Gemini app, Microsoft Copilot app)
+- **Services (Manual):** `CoworkVMService*`, `CodexSandboxService*`, `WSAIFabricSvc` (Claude, ChatGPT, Windows AI Components Host)
+- **Startup:** `Gemini`, `*\Google\Gemini\GeminiAppLauncher.exe*`, `Microsoft.Copilot_*`, `Claude`, `*\AnthropicClaude\*`, `Claude_*`, `AnthropicPBC.Claude_*` (Gemini app, Microsoft Copilot app, Claude app and its Microsoft Store versions)
 - **Scheduled tasks:** `\Microsoft\Office\Office Actions Server`, `\Microsoft\Office\Office Startup Maintenance`
 
 Chat and Office keep working. The Claude and ChatGPT apps' local agent workspace or sandbox may need this unticked.
@@ -333,9 +335,10 @@ Chat and Office keep working. The Claude and ChatGPT apps' local agent workspace
 ### Options that are off by default
 
 <details>
-<summary><b>Windows extras</b> (off): Windows telemetry, Widgets, Phone Link, Search's WebView2 processes</summary>
+<summary><b>Windows extras</b> (off): Windows telemetry, Widgets, Phone Link, Teams at startup, Search's WebView2 processes</summary>
 
 - **Services:** `DiagTrack`, `MapsBroker` (DiagTrack is set to Disabled, Downloaded Maps Manager to Manual)
+- **Startup:** `MSTeams_*` (Microsoft Teams' startup task)
 - **Scheduled tasks:** `\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser*`, `\Microsoft\Windows\Application Experience\ProgramDataUpdater`, `\Microsoft\Windows\Autochk\Proxy`, `\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector`
 - **Windows settings:** Widgets board and news feed (Windows 11); News and interests on the taskbar (Windows 10); Phone Link (phone-PC linking); Phone Link running in the background; Cross Device service running in the background; Windows Search's WebView2 background processes (Windows 11)
 
@@ -385,7 +388,7 @@ Blocked only for programs you start, such as games and launchers: NVIDIA's own L
 
 - **Files:** `sl.deepdvc.dll` in game folders, and the copy your driver downloads to `ProgramData\NVIDIA\NGX\models\sl_deepdvc_*`
 
-Games load it together with DLSS even when the effect is off. DLSS, Frame Generation and Reflex keep working.
+Games load it together with DLSS even when the effect is off. DLSS, Frame Generation and Reflex keep working. A broken NVIDIA update of the plugin can crash games that never use the effect; Windows Errors names the plugin when that happens.
 
 </details>
 
