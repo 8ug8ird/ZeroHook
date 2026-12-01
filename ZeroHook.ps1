@@ -865,15 +865,17 @@ $TargetServicePatterns = @(
     "NZXT*", "CAMHelper*", "CAMService",   # CAMService: NZXT CAM's background service
     "EasyTuneEngineService", "GBTECService",   # Gigabyte EasyTune / Control Center engine and its OLED / LCD display service
     "LGHUB*", "logi_lamparray*",
-    "Razer*",
+    "Razer*", "CortexLauncherService",   # Razer Cortex's launcher service (its name doesn't start with Razer)
     "SteelSeries*",
     "OpenRGB*", "SignalRgb*",
     "OneDrive", "Dropbox",
     "Adobe*Update*", "Adobe*Updater*", "ARMservice",
     "CMigrationService",        # Samsung Data Migration engine (installed with Samsung Magician)
     "AtkHub*",                  # ATK HUB mouse/keyboard software
-    # HP laptop helpers for the myHP / HP Support apps, recovery and printer doctor
-    "HPAppHelperCap", "HPDiagsCap", "HPNetworkCap", "HPSysInfoCap", "HP Comm Recover", "HPPrintScanDoctorService"
+    # HP laptop helpers for the myHP / HP Support apps, recovery and HP Print and Scan Doctor (HPPrintScanDoctorService,
+    # and HPAppPrintScanDoctorService for its newer version, whose Printer Health Monitor tasks match 'hp print scan doctor')
+    "HPAppHelperCap", "HPDiagsCap", "HPNetworkCap", "HPSysInfoCap", "HP Comm Recover", "HPPrintScanDoctorService",
+    "HPAppPrintScanDoctorService"
 )
 
 # --- AI ASSISTANT SERVICES (OPT-IN) ---
@@ -882,7 +884,7 @@ $TargetServicePatterns = @(
 # CodexSandboxService runs the Windows sandbox for its Codex agent. Set to Manual, those local
 # features may stop working, so they are only blocked while 'Block AI assistant services' is ticked (the default).
 $AiServicePatterns = @(
-    "CoworkVMService",          # Claude (display name "Claude")
+    "CoworkVMService*",         # Claude (display name "Claude"); CoworkVMServiceStore in its Microsoft Store version
     "CodexSandboxService*",     # ChatGPT (display name "ChatGPT"), e.g. CodexSandboxService.OpenAI.Codex
     # Windows AI Components Host (Recall, Click to Do, AI search in Settings). Starts with Windows from
     # 25H2 and can hold gigabytes of RAM in its WorkloadsSessionHost processes. Manual, never Disabled:
@@ -939,12 +941,17 @@ $DefaultBlockDeepDvc = $false
 $AmdSoftwarePackagePrefix = "AdvancedMicroDevicesInc-2.AMDRadeonSoftware_"
 # Store apps whose startup task ZeroHook lists as a startup entry (see Get-PackagedStartupItems). Their option's Run
 # patterns match the package name: AMD Software (Block AMD Software at startup), the Microsoft Copilot app, whose
-# 'Auto start on login' setting starts it in the background at every sign-in (Block AI assistant services), and the
-# Xbox app, whose 'Launch Xbox when I start my computer' setting does the same (Game launchers).
+# 'Auto start on login' setting starts it in the background at every sign-in, and the two Microsoft Store versions of
+# Claude (Block AI assistant services), the Xbox app, whose 'Launch Xbox when I start my computer' setting does the
+# same (Game launchers), and Microsoft Teams, which starts at every sign-in while its auto-start setting is on
+# (Block Windows extras).
 $PackagedStartupApps = @(
     @{ Prefix = $AmdSoftwarePackagePrefix; Name = "AMD Software" }
     @{ Prefix = "Microsoft.Copilot_"; Name = "Microsoft Copilot" }
+    @{ Prefix = "Claude_"; Name = "Claude" }
+    @{ Prefix = "AnthropicPBC.Claude_"; Name = "Claude" }
     @{ Prefix = "Microsoft.GamingApp_"; Name = "Xbox app" }
+    @{ Prefix = "MSTeams_"; Name = "Microsoft Teams" }
 )
 
 # --- GAME LAUNCHERS AT STARTUP (OPT-IN, PER LAUNCHER) ---
@@ -955,7 +962,8 @@ $DefaultBlockedGameLaunchers = @()
 
 # --- WINDOWS EXTRAS (OPT-IN) ---
 # Windows' own telemetry service and tasks, Widgets / news feed, Phone Link and Search's WebView2 processes in the
-# background, and Downloaded Maps Manager. These change Windows itself, so they are off by default.
+# background, Downloaded Maps Manager, and Microsoft Teams starting with Windows. These change Windows itself, so they
+# are off by default.
 # Change this to $true to block them by default.
 $DefaultBlockWindowsExtras = $false
 
@@ -1025,6 +1033,9 @@ $RgbInfoOnlyApps = @(
        Text = "Turn on On-Board Memory Mode for your device in G HUB (gear icon on the device's page). The device then keeps its lighting and settings without G HUB running." }
     @{ Name = "Kingston FURY CTRL"; Kind = "NOT NEEDED"; Match = "fury ctrl|furyctrl|furycontroller"; Exes = @()
        Text = "Set your Kingston FURY RGB memory from your motherboard's RGB app instead (MSI Mystic Light, ASUS Aura, Gigabyte RGB Fusion or ASRock Polychrome). Kingston supports all four, and RGB protector starts the MSI, ASUS and Gigabyte ones." }
+    @{ Name = "G.SKILL Trident Z Lighting Control"; Kind = "NOT NEEDED"; Match = "trident z lighting"
+       Exes = @("${env:ProgramFiles(x86)}\G.SKILL\Trident Z Lighting Control\HID.exe")
+       Text = "G.SKILL memory doesn't keep its lighting after a shutdown: it shows its default effect until Trident Z Lighting Control sets it again at sign-in. Set your G.SKILL memory from your motherboard's RGB app instead (MSI Mystic Light, ASUS Aura, Gigabyte RGB Fusion or ASRock Polychrome), and RGB protector starts the MSI, ASUS and Gigabyte ones. To keep using Trident Z Lighting Control, add it to the Exclusions List." }
     @{ Name = "Razer Synapse"; Kind = "NOT POSSIBLE"; Match = "razer|synapse"; Exes = @()
        Text = "Razer devices don't keep custom lighting in their memory: as soon as Synapse closes they go back to their built-in effect (usually spectrum cycling). To keep your Razer lighting, add Synapse to the Exclusions List." }
     @{ Name = "SteelSeries GG"; Kind = "NOT POSSIBLE"; Match = "steelseries"; Exes = @()
@@ -1135,8 +1146,11 @@ $OptionalBlockCategories = [ordered]@{
     AI = @{
         Label    = "Block AI assistant services"
         Services = $AiServicePatterns
-        # Microsoft.Copilot_*: the Copilot app's startup task, on when its 'Auto start on login' setting is (see Get-PackagedStartupItems)
-        Run      = @("Gemini", "*\Google\Gemini\GeminiAppLauncher.exe*", "Microsoft.Copilot_*")
+        # Microsoft.Copilot_*: the Copilot app's startup task, on when its 'Auto start on login' setting is (see Get-PackagedStartupItems).
+        # Claude: the desktop app's own startup entry (AppData\Local\AnthropicClaude) and the startup task of its two
+        # Microsoft Store versions (Claude_*, AnthropicPBC.Claude_*).
+        Run      = @("Gemini", "*\Google\Gemini\GeminiAppLauncher.exe*", "Microsoft.Copilot_*",
+                     "Claude", "*\AnthropicClaude\*", "Claude_*", "AnthropicPBC.Claude_*")
         # Office Actions Server (ActionsServer.exe) runs from these two tasks, at sign-in and daily. Microsoft doesn't
         # document what it does; Word, Excel and the other Office apps don't need it.
         Tasks    = @("\Microsoft\Office\Office Actions Server", "\Microsoft\Office\Office Startup Maintenance")
@@ -1201,7 +1215,9 @@ $OptionalBlockCategories = [ordered]@{
         # DiagTrack: Windows telemetry service, set to Disabled (not Manual) because other parts of Windows start it on demand.
         # MapsBroker (Downloaded Maps Manager): updates offline maps; set to Manual, so a maps app can still start it.
         Services = @("DiagTrack", "MapsBroker")
-        Run      = @()
+        # MSTeams_*: Microsoft Teams' startup task (TeamsTfwStartupTask, see Get-PackagedStartupItems). Teams still opens
+        # normally when started; people who need it running for work calls and chats can leave this unticked.
+        Run      = @("MSTeams_*")
         # Windows telemetry tasks that other parts of Windows use (the Compatibility Appraiser is part of
         # checking a PC for big Windows updates), so they stay opt-in. Widgets / news feed and Phone Link are
         # Windows policy settings ($WindowsPolicyItems).
@@ -1275,6 +1291,8 @@ foreach ($glKey in $GameLauncherProfiles.Keys) {
 $StartupUtilityKeywords = @(
     "msi center", "msicenter", "mystic light", "mysticlight", "mystic_light", "dragon center", "lightkeeper", "ledkeeper2",
     "kingston", "fury ctrl", "furyctrl", "furycontroller",
+    # G.SKILL Trident Z Lighting Control: its startup entry (named Spectrum) runs HID.exe to set the RAM lighting
+    "trident z lighting",
     "samsung magician", "samsungmagician",
     "armoury crate", "armourycrate", "aura", "asus", "rog live",
     "corsair", "icue",
@@ -1295,6 +1313,8 @@ $StartupUtilityKeywords = @(
     "opera gx browser assistant", "browser_assistant.exe",
     "overwolf",
     "hp support assistant", "mcafeetsk\oobeupgrader",
+    # HP Print and Scan Doctor: its Printer Health Monitor tasks (\HP\HP Print Scan Doctor\), next to its services
+    "hp print scan doctor",
     "startdvr", "microsoftedgeautolaunch",
     # Chrome's background mode at sign-in: GoogleChromeAutoLaunch_<id> starts Chrome hidden so that extensions and web
     # apps which asked to run in the background keep running (like Edge's auto-launch above). Chrome opens normally.
@@ -1314,9 +1334,14 @@ $StartupUtilityKeywords = @(
 
 # Short keywords must stand alone, otherwise "cam" also matches "Camera", "Camtasia" or a user named "Cameron".
 $WholeWordStartupKeywords = @("cam", "gcc", "aura")
+# These must start a word, where a capital after a small letter also counts (MyASUS): "asus" still matches
+# AsusUpdateCheck and ASUS Update Checker, but not AtlasOS's AtlasUserUpgrade (Atl-asus-erUpgrade) or Pegasus.
+$WordStartStartupKeywords = @("asus")
 $StartupKeywordRegex = (@($StartupUtilityKeywords | ForEach-Object {
     $escaped = [regex]::Escape($_)
-    if ($WholeWordStartupKeywords -contains $_) { "(?<![a-z])$escaped(?![a-z])" } else { $escaped }
+    if ($WholeWordStartupKeywords -contains $_) { "(?<![a-z])$escaped(?![a-z])" }
+    elseif ($WordStartStartupKeywords -contains $_) { "(?:(?<![a-z])|(?-i:(?<=[a-z])(?=[A-Z])))$escaped" }
+    else { $escaped }
 }) -join "|")
 
 $StartupLocations = @(
@@ -1379,7 +1404,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.1.8"
+$AppVersion             = "1.1.9"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -1403,6 +1428,24 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.1.9"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "Improved" = @(
+                "Block AI assistant services now also covers the Microsoft Store version of Claude (its CoworkVMServiceStore service) and stops Claude starting with Windows, like Gemini and the Microsoft Copilot app.",
+                "Block Windows extras now also stops Microsoft Teams starting with Windows. Teams still opens normally when you start it; leave the option unticked if you need Teams running for work calls and chats.",
+                "HP Print and Scan Doctor's newer version (the HPAppPrintScanDoctorService service and its two Printer Health Monitor tasks) is now blocked like the older one.",
+                "Razer Cortex's CortexLauncherService is now set to Manual with Razer's other services.",
+                "G.SKILL Trident Z Lighting Control no longer starts with Windows. Without it, G.SKILL memory shows its default lighting after a shutdown: set the memory from your motherboard's RGB app instead (RGB protector can start MSI, ASUS and Gigabyte's), or keep Trident Z Lighting Control with the Exclusions List.",
+                "Windows Errors now names NVIDIA's RTX Dynamic Vibrance plugin when a game crashes in it and points to Block: RTX Dynamic Vibrance, which keeps it out of games. A crash in a game's own copy of the plugin (sl.deepdvc.dll) used to say not to block it."
+            )
+            "Fixed" = @(
+                "Startup apps with 'asus' inside a word, such as AtlasOS's AtlasUserUpgrade, were listed under ASUS and turned off. ASUS now has to start a word, as in AsusUpdateCheck or MyASUS. If ZeroHook turned one off, turn it back on in Task Manager > Startup apps.",
+                "With a regional format that uses a comma for decimals (German, French, Polish and others), the Defender Exclusions tab showed an error ('string cannot be converted to Length') whenever one of its lists was empty, and the Active Windows Defender Exclusions list stayed empty. The Guide, Windows Errors and a few other windows could fail the same way."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.1.8"
         Date     = "December 2026"
@@ -3650,6 +3693,8 @@ function Get-AppGroupName {
     if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller") { return "BACKGROUND UPDATERS" }
     if ($s -match "(?<![a-z])gemini(?![a-z])") { return "GEMINI" }
     if ($s -match "microsoft\.copilot_|microsoft copilot \(store app") { return "COPILOT" }
+    # Microsoft Teams' startup task. Checked before STEAM, because its package name (MSTeams) contains "steam".
+    if ($s -match "msteams_|microsoft teams \(store app") { return "MICROSOFT TEAMS" }
     if ($s -match "office actions server|office startup maintenance|actionsserver") { return "OFFICE ACTIONS" }
     if ($s -match "send to onenote|onenotem\.exe|office startup boost") { return "MICROSOFT OFFICE" }
     if ($s -match "riotclient") { return "RIOT CLIENT" }
@@ -3675,7 +3720,7 @@ function Get-AppGroupName {
     if ($s -match "rtss|rivatuner") { return "RTSS / RIVATUNER" }
     if ($s -match "nvidia|nvspcap") { return "NVIDIA" }
     if ($s -match "\\amd\\|amddvr|startdvr|(?<![a-z])startcn|amdihk|ryzen ?master|rsservcmd|radeonsoftware|amdrsserv|amdrssrcext") { return "AMD" }
-    if ($s -match "hewlett-packard|hp support assistant|hpapphelpercap|hpdiagscap|hpnetworkcap|hpsysinfocap|hp comm recover|hpprintscandoctor|hpmedianetwork") { return "HP" }
+    if ($s -match "hewlett-packard|hp support assistant|hpapphelpercap|hpdiagscap|hpnetworkcap|hpsysinfocap|hp comm recover|hpprintscandoctor|hpappprintscandoctor|hp print scan doctor|hpprinterhealthmonitor|hpmedianetwork") { return "HP" }
     if ($s -match "mcafee") { return "MCAFEE" }
     if ($s -match "microsoftedgeautolaunch") { return "MICROSOFT EDGE" }
     if ($s -match "googlechromeautolaunch") { return "GOOGLE CHROME" }
@@ -3690,6 +3735,7 @@ function Get-AppGroupName {
     if ($s -match "nzxt|camhelper|\bcam\b") { return "NZXT" }
     if ($s -match "lghub|logitech|lamparray|logilda|logi download assistant|logi_download_assistant|logidownloadassistant") { return "LOGITECH" }
     if ($s -match "kingston|fury|kccservice") { return "KINGSTON" }
+    if ($s -match "g\.skill|trident z lighting") { return "G.SKILL" }
     if ($s -match "samsung|magician|cmigrationservice") { return "SAMSUNG" }
     if ($s -match "atkhub|atk hub|atk-hub|vgn hub|vgnhub") { return "ATK / VGN" }
     if ($s -match "bluestacks") { return "BLUESTACKS" }
@@ -3698,7 +3744,7 @@ function Get-AppGroupName {
     if ($s -match "openrgb|signalrgb") { return "OPENRGB / SIGNALRGB" }
     if ($s -match "onedrive") { return "ONEDRIVE" }
     if ($s -match "dropbox") { return "DROPBOX" }
-    if ($s -match "coworkvmservice|cowork-svc") { return "CLAUDE" }
+    if ($s -match "coworkvmservice|cowork-svc|\\anthropicclaude\\|claude \(store app") { return "CLAUDE" }
     if ($s -match "wsaifabricsvc|windows ai components host") { return "WINDOWS AI" }
     if ($s -match "codexsandboxservice|openai\.codex|chatgpt") { return "CHATGPT" }
     if ($s -match "adobe|acrobat|acrotray|elements|creative cloud|ccxprocess|adobeipcbroker|armservice") { return "ADOBE" }
@@ -9061,11 +9107,11 @@ $ThemeResources
                             <Button x:Name="BtnFossilizeInfo" Content="?" Width="22" Height="22" Padding="0" Margin="6,0,0,0" FontSize="12" FontWeight="Bold" Foreground="#60A5FA" VerticalAlignment="Center"
                                     ToolTip="What is Steam Fossilize?"/>
                             <CheckBox x:Name="ChkBlockAiServices" Content="AI services" VerticalAlignment="Center" Margin="16,0,0,0"
-                                      ToolTip="Block AI assistant services: sets the background services of the Claude and ChatGPT desktop apps (CoworkVMService, CodexSandboxService) and Windows' own AI service (Windows AI Components Host, for Recall and Click to Do) to Manual, stops the Gemini and Microsoft Copilot apps starting with Windows, and turns off Office Actions Server, which Office starts at every sign-in. Chat and Office keep working; the Claude and ChatGPT apps' local agent workspace or sandbox may stop working until you untick this. On by default."/>
+                                      ToolTip="Block AI assistant services: sets the background services of the Claude and ChatGPT desktop apps (CoworkVMService, CodexSandboxService) and Windows' own AI service (Windows AI Components Host, for Recall and Click to Do) to Manual, stops the Claude, Gemini and Microsoft Copilot apps starting with Windows, and turns off Office Actions Server, which Office starts at every sign-in. Chat and Office keep working; the Claude and ChatGPT apps' local agent workspace or sandbox may stop working until you untick this. On by default."/>
                             <CheckBox x:Name="ChkBlockTelemetry" Content="Telemetry" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block telemetry: turns off things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry tasks, HP Insights Analytics, the AMD User Experience Program, AppsFlyer tracking IDs left in the startup list, and Windows' own feedback and Customer Experience Improvement Program tasks and tips and promotions tasks. For your account it also turns off suggested apps Windows installs by itself and the 'finish setting up your device' and welcome screens after updates. Nothing else changes. On by default."/>
                             <CheckBox x:Name="ChkBlockWindows" Content="Windows extras" VerticalAlignment="Center" Margin="16,0,0,0"
-                                      ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, sets Downloaded Maps Manager to Manual, the Widgets board and news feed, Phone Link running in the background, and the Microsoft Edge WebView2 processes Windows Search keeps running (Windows 11). Widgets and Phone Link changes take effect after you sign out, the Search change after a restart. Off by default."/>
+                                      ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, sets Downloaded Maps Manager to Manual, the Widgets board and news feed, Phone Link running in the background, Microsoft Teams starting with Windows, and the Microsoft Edge WebView2 processes Windows Search keeps running (Windows 11). Widgets and Phone Link changes take effect after you sign out, the Search change after a restart. Off by default."/>
                             <CheckBox x:Name="ChkBlockUpdaters" Content="Updaters" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet, Visual Studio and Java updaters, GIGABYTE's OnFly X3D installer, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's updater service and Autodesk Access. Office still updates from File > Account. Firefox and Opera still update when opened; Chrome and Edge stop checking in the background (open their About page to update). Also stops the motherboard's BIOS installing apps such as GIGABYTE Update Service or Armoury Crate at every start (WPBT, from the next restart; leave this off on a laptop with anti-theft software), and stops Windows installing companion apps by itself when you plug in a device, such as LG's monitor app with its McAfee ads (drivers still install). Off by default."/>
                             <CheckBox x:Name="ChkBlockBrowserAi" Content="Browser AI models" VerticalAlignment="Center" Margin="16,0,0,0"
@@ -9075,7 +9121,7 @@ $ThemeResources
                             <CheckBox x:Name="ChkBlockNvTelemetry" Content="NVIDIA telemetry" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
                                       ToolTip="Block NVIDIA telemetry in games: blocks NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into your games. Only programs you start (games, launchers) are blocked; NVIDIA's own background services can still load it, because its LocalSystem Container service keeps crashing without it. DLSS keeps working. Restart Windows afterwards. If the NVIDIA App or a game acts up, untick it."/>
                             <CheckBox x:Name="ChkBlockDeepDvc" Content="RTX Dynamic Vibrance" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
-                                      ToolTip="Block RTX Dynamic Vibrance: blocks NVIDIA's AI colour filter plugin (DeepDVC), which games load together with DLSS even when the effect is off: the copy your NVIDIA driver downloads and the sl.deepdvc.dll copies games ship. DLSS, Frame Generation and Reflex should keep working; RTX Dynamic Vibrance stops working in games. Restart the game afterwards. Using Steam's file verification may re-download a blocked .dll in the game folder; Block Everything and Auto-Run block it again. If a game shows an error or won't start, untick it."/>
+                                      ToolTip="Block RTX Dynamic Vibrance: blocks NVIDIA's AI colour filter plugin (DeepDVC), which games load together with DLSS even when the effect is off: the copy your NVIDIA driver downloads and the sl.deepdvc.dll copies games ship. DLSS, Frame Generation and Reflex should keep working; RTX Dynamic Vibrance stops working in games. It also helps when Windows Errors shows games crashing in the plugin: a broken NVIDIA update of it can crash games that never use the effect. Restart the game afterwards. Using Steam's file verification may re-download a blocked .dll in the game folder; Block Everything and Auto-Run block it again. If a game shows an error or won't start, untick it."/>
                             <CheckBox x:Name="ChkBlockAmdOverlay" Content="AMD overlay" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
                                       ToolTip="Block AMD overlay: blocks AMD's overlay hook (amdihk64.dll / amdihk32.dll) so it can't load into your games, the same way ZeroHook blocks NVIDIA's capture DLL. AMD Software keeps running with its tuning and per-game settings; its in-game overlay, metrics overlay and recording stop working. Restart Windows afterwards. Not tested yet."/>
                             <CheckBox x:Name="ChkBlockAmdSoftware" Content="AMD Software" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
@@ -11059,7 +11105,9 @@ function New-UiText {
     $tb.Text = $Text
     $tb.TextWrapping = [System.Windows.TextWrapping]::Wrap
     $tb.FontSize = $Size
-    $tb.Margin = [System.Windows.ThicknessConverter]::new().ConvertFromString($Margin)
+    # Invariant: ConvertFromString follows the PC's regional format, and where the decimal separator is a comma
+    # (de-DE, fr-FR, pl-PL...) WPF expects ';' between the numbers, so "6,10,6,6" threw a FormatException
+    $tb.Margin = [System.Windows.ThicknessConverter]::new().ConvertFromInvariantString($Margin)
     $tb.Foreground = if ($Color -is [string]) { [System.Windows.Media.BrushConverter]::new().ConvertFromString($Color) } else { $Color }
     if ($Bold) { $tb.FontWeight = [System.Windows.FontWeights]::Bold }
     if ($Mono) { $tb.FontFamily = New-Object System.Windows.Media.FontFamily("Consolas") }
@@ -11286,7 +11334,7 @@ $ThemeResources
         "You keep:", "Steam's shader pre-caches, which Steam still downloads. Click ? next to the option for the full explanation."
     ) -Pill (New-GuideStatePill (Get-BlockSteamFossilize))
     Add-GuideTerms $opt "AI services (on by default)" @(
-        "Turns off:", "the background services of the Claude and ChatGPT desktop apps and Windows AI Components Host (set to Manual), the Gemini and Microsoft Copilot apps starting with Windows, and Office Actions Server, which Office starts at every sign-in.",
+        "Turns off:", "the background services of the Claude and ChatGPT desktop apps and Windows AI Components Host (set to Manual), the Claude, Gemini and Microsoft Copilot apps starting with Windows, and Office Actions Server, which Office starts at every sign-in.",
         "Why:", "since Windows 11 25H2, Windows AI Components Host starts with Windows and can keep gigabytes of AI models in memory for Recall, Click to Do and AI search in Settings. Windows still starts it when a feature needs it.",
         "Keep in mind:", "chat and Office keep working. If the Claude or ChatGPT app's local agent workspace or sandbox stops working, untick this."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "AI"))
@@ -11296,7 +11344,7 @@ $ThemeResources
         "Good to know:", "Windows turns its tips task (SoftLandingCreativeManagementTask) back on at every sign-in. ZeroHook and Auto-Run turn it off again, and the log shows it in grey as WINDOWS TURNS THIS BACK ON. Nothing else changes."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "TELEMETRY"))
     Add-GuideTerms $opt "Windows extras (off by default)" @(
-        "Turns off:", "the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, the Widgets board and news feed, Phone Link in the background, and the Microsoft Edge WebView2 processes Windows Search keeps in memory (Windows 11, often 100 MB or more). Downloaded Maps Manager is set to Manual.",
+        "Turns off:", "the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, the Widgets board and news feed, Phone Link in the background, Microsoft Teams starting with Windows, and the Microsoft Edge WebView2 processes Windows Search keeps in memory (Windows 11, often 100 MB or more). Downloaded Maps Manager is set to Manual.",
         "Takes effect:", "Widgets and Phone Link after you sign out, the Search change after a restart. Searching from Start keeps working.",
         "Keep in mind:", "these change how Windows itself works, so they're off by default. If your Windows build won't let ZeroHook change Widgets, the log shows NOT AVAILABLE: turn Widgets off in Settings > Personalisation > Taskbar, and it then shows OFF IN WINDOWS SETTINGS."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "WINDOWS"))
@@ -11321,6 +11369,7 @@ $ThemeResources
     Add-GuideTerms $opt "RTX Dynamic Vibrance (off by default, shown on PCs with NVIDIA's DLSS updates)" @(
         "Turns off:", "NVIDIA's AI colour filter plugin (DeepDVC), which games load together with DLSS even when the effect is off: the copy your NVIDIA driver downloads and the sl.deepdvc.dll copies games ship.",
         "You keep:", "DLSS, Frame Generation and Reflex. RTX Dynamic Vibrance itself stops working in games.",
+        "Also helps:", "when Windows Errors shows games crashing in the plugin. A broken NVIDIA update of it can crash games that never use the effect.",
         "Keep in mind:", "restart the game afterwards. Steam's file verification may download a blocked copy in a game folder again; Block Everything and Auto-Run block it again."
     ) -Pill (New-GuideStatePill (Get-BlockDeepDvc))
     Add-GuideTerms $opt "AMD overlay (off by default, AMD graphics, not tested yet)" @(
@@ -11430,7 +11479,7 @@ $ThemeResources
         "Set to Manual and stopped. MSI OLED Care, MSI Center's burn-in protection for OLED screens, is never blocked. The options add more services; their lists are further down."
     ) -Detail ($TargetServicePatterns -join ", ")
     Add-GuideCard $block "Startup entries, shortcuts and scheduled tasks" @(
-        "Startup entries, Startup-folder shortcuts and non-Microsoft scheduled tasks whose name or program contains one of these words. Short words ($($WholeWordStartupKeywords -join ', ')) only match as whole words."
+        "Startup entries, Startup-folder shortcuts and non-Microsoft scheduled tasks whose name or program contains one of these words. Short words ($($WholeWordStartupKeywords -join ', ')) only match as whole words, and $($WordStartStartupKeywords -join ', ') only at the start of a word."
     ) -Detail ($StartupUtilityKeywords -join ", ")
     Add-GuideCard $block "Running in the background (listed, never closed)" @(
         "When one of these programs is running, the activity log lists it with a tip, such as how to turn off NVIDIA Overlay in the NVIDIA app, or that an app whose startup is blocked can simply be closed and won't be back after a restart."
@@ -11909,6 +11958,16 @@ function Get-CrashModuleHint {
     $m = $Module.ToLowerInvariant()
     if ($AppName -and $m -ieq $AppName) {
         return [PSCustomObject]@{ Text = "It happened in the program's own code."; Color = "#9CA3AF" }
+    }
+    # NVIDIA's RTX Dynamic Vibrance plugin: the copy the driver downloads (NGX\models\sl_deepdvc_*, named like
+    # 1B0_E658703.dll on RTX 50 cards) or a game's own sl.deepdvc.dll. Games load it together with DLSS even when the
+    # effect is off, and a broken update of it crashed games on several RTX 50 PCs on 19 November 2026. Without this
+    # the game's copy would get the 'part of the game, don't block it' hint below (DLSSStreamline).
+    if (($ModulePath -match '(?i)\\NGX\\models\\sl_deepdvc_') -or $m -eq "sl.deepdvc.dll" -or
+        (-not $ModulePath -and $m -match '^[0-9a-f]{3}_e658703\.dll$')) {
+        $dvcTip = if (Get-BlockDeepDvc) { "Block: RTX Dynamic Vibrance is ticked. If this happened after you ticked it, click Full Rescan and then Block Everything to block a newer copy." }
+                  else { "To keep it out of games, tick Block: RTX Dynamic Vibrance." }
+        return [PSCustomObject]@{ Text = "It happened inside $Module, NVIDIA's RTX Dynamic Vibrance plugin, which games load together with DLSS even when the effect is off. $dvcTip"; Color = "#FB923C"; Type = "Hook" }
     }
     $hookGroup = $null
     $isOverlayDll = $false
@@ -14101,7 +14160,7 @@ $ThemeResources
 # Quick selects by app type, shared by the Exclusions List ("Keep these if ...") and Restore Selected
 # ("Restore these if ..."). Each covers what it says on the button; the tooltip explains why you might want it.
 $Script:QuickSelectBlockedOnly = $false
-$RgbPeripheralApps = @("MSI", "ASUS", "CORSAIR", "GIGABYTE", "ASROCK", "NZXT", "LOGITECH", "KINGSTON", "STEELSERIES", "OPENRGB / SIGNALRGB", "RAZER", "ATK / VGN")
+$RgbPeripheralApps = @("MSI", "ASUS", "CORSAIR", "GIGABYTE", "ASROCK", "NZXT", "LOGITECH", "KINGSTON", "G.SKILL", "STEELSERIES", "OPENRGB / SIGNALRGB", "RAZER", "ATK / VGN")
 function Get-AppQuickSelectPresets {
     param([string]$Verb = "Keep")
     return @(
@@ -14120,7 +14179,7 @@ function Get-AppQuickSelectPresets {
         @{ Label = "Cloud storage"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("ONEDRIVE", "DROPBOX")) }
            Tip = "OneDrive and Dropbox starting with Windows. $Verb these if you want your files to sync right after sign-in." },
         @{ Label = "AI assistants"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("CLAUDE", "CHATGPT", "GEMINI", "COPILOT", "OFFICE ACTIONS", "WINDOWS AI")) }
-           Tip = "The Claude and ChatGPT background services, the Gemini and Microsoft Copilot apps at startup, Office Actions Server, and Windows AI Components Host (Recall, Click to Do). $Verb these if you use their local agent features or Recall, or want Copilot to start with Windows." },
+           Tip = "The Claude and ChatGPT background services, the Claude, Gemini and Microsoft Copilot apps at startup, Office Actions Server, and Windows AI Components Host (Recall, Click to Do). $Verb these if you use their local agent features or Recall, or want Claude or Copilot to start with Windows." },
         @{ Label = "Background updaters"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "BACKGROUND UPDATERS") }
            Tip = "Browser and driver updaters (Edge, Google, Firefox, AMD ...), apps your motherboard's BIOS installs at every start (WPBT) and companion apps Windows installs for devices you plug in. $Verb these if you want apps to update or install in the background." },
         @{ Label = "Microsoft Edge"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "MICROSOFT EDGE") }
@@ -17349,7 +17408,7 @@ function Invoke-ToggleOptionalCategory {
 
 function Invoke-ToggleAiServices {
     Invoke-ToggleOptionalCategory -Key "AI" -Enabled ([bool]$ChkBlockAiServices.IsChecked) -Title "AI ASSISTANT SERVICES" `
-        -OnText "Setting Claude and ChatGPT background services to Manual and turning off Gemini, Microsoft Copilot and Office Actions Server at startup..." `
+        -OnText "Setting Claude and ChatGPT background services to Manual and turning off Claude, Gemini, Microsoft Copilot and Office Actions Server at startup..." `
         -OnNote "Chat keeps working. If their local agent workspace or sandbox stops working, untick this." `
         -NoneText "No Claude, ChatGPT, Gemini, Copilot or Office Actions Server items found."
 }
@@ -17488,8 +17547,8 @@ function Get-WindowsExtrasNote {
 function Invoke-ToggleWindowsExtras {
     Invoke-ToggleOptionalCategory -Key "WINDOWS" -Enabled ([bool]$ChkBlockWindows.IsChecked) -Title "WINDOWS EXTRAS" `
         -OnText {
-            if (Test-WidgetsPolicyAvailable) { "Turning off Windows telemetry, Widgets and news feed, and Phone Link in the background..." }
-            else { "Turning off Windows telemetry and Phone Link in the background..." }
+            if (Test-WidgetsPolicyAvailable) { "Turning off Windows telemetry, Widgets and news feed, Phone Link in the background and Teams at startup..." }
+            else { "Turning off Windows telemetry, Phone Link in the background and Teams at startup..." }
         } `
         -OnNote { Get-WindowsExtrasNote } `
         -NoneText "Nothing to change."
