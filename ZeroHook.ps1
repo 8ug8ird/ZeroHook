@@ -1188,7 +1188,10 @@ $OptionalBlockCategories = [ordered]@{
                      # Autodesk Access: the tray app that offers Autodesk product updates (Autodesk's component updaters are left alone)
                      "Autodesk Access", "*\AdODIS\V1\Access\AdskAccessCore.exe*",
                      # Java Update Scheduler: checks for Java updates and asks to install them. Java still updates from the Java Control Panel.
-                     "SunJavaUpdateSched", "*\Java\Java Update\jusched.exe*")
+                     "SunJavaUpdateSched", "*\Java\Java Update\jusched.exe*",
+                     # HidHide's updater (Nefarius' vicius, named <publisher>_<product>_Updater): checks for a new HidHide
+                     # version at every sign-in and once a day. HidHide keeps working; a new version can still be installed by hand.
+                     "nefarius_*_Updater", "*\Nefarius Software Solutions\*_Updater.exe*")
         # \MicrosoftEdgeUpdate*: Edge Update's tasks, including MicrosoftEdgeUpdateBrowserReplacementTask, which runs Edge's updater at every boot
         Tasks    = @("\MicrosoftEdgeUpdate*", "\GoogleSystem\GoogleUpdater\*", "\GoogleUser\GoogleUpdater\*",
                      "\GoogleUpdateTask*", "\Mozilla\Firefox Background Update*", "\Opera GX scheduled*", "\Opera scheduled*",
@@ -1208,7 +1211,10 @@ $OptionalBlockCategories = [ordered]@{
                      # Office still updates from File > Account > Update Options.
                      "\Microsoft\Office\Office Feature Updates*", "\Microsoft\Office\Office Automatic Updates*",
                      "\Microsoft\Office\Office Serviceability Manager",
-                     "\Microsoft\VisualStudio\Updates\*")
+                     "\Microsoft\VisualStudio\Updates\*",
+                     # HidHide's updater: the daily task of HidHide 1.5.212 and later (nefarius_HidHide_Updater) and the
+                     # daily task of older versions (HidHide_Updater, Advanced Installer's updater)
+                     "\nefarius_*_Updater*", "\HidHide_Updater*")
     }
     WINDOWS = @{
         Label    = "Block Windows extras"
@@ -1404,7 +1410,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.1.9"
+$AppVersion             = "1.2.0"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -1428,6 +1434,17 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.2.0"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "Improved" = @(
+                "Block: NVIDIA telemetry now asks first when the NVIDIA app or GeForce Experience is installed. They need NVIDIA's telemetry library: while it's blocked, the NVIDIA app shows 'There was a problem with NVIDIA App' and won't open. To use it again, just untick the option: ZeroHook restarts NVIDIA's background service, so the app opens right away without a PC restart. Ticking it restarts the service too, so the block applies straight away. If you ticked it in an earlier version, ZeroHook tells you once.",
+                "Block background updaters now also covers HidHide's updater, which checks for a new HidHide version at every sign-in and once a day. HidHide itself keeps working, and you can still install a new version yourself.",
+                "Live DLL Hooks now recognises Tencent's Anti-Cheat Expert (ACE), used by Delta Force and other games. When it stops ZeroHook reading a game's DLL list, the log says so, as it does for Easy Anti-Cheat and BattlEye."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.1.9"
         Date     = "December 2026"
@@ -3690,7 +3707,7 @@ function Get-AppGroupName {
     if ($s -match '\\ngx\\models\\sl_deepdvc_|(^|[\\ ])sl\.deepdvc\.dll') { return "RTX DYNAMIC VIBRANCE" }
     if ($s -match "diagtrack|mapsbroker|downloaded maps manager|(?<![a-z])widgetboard|microsoftstartfeedprovider|compatibility appraiser|programdataupdater|customer experience improvement|\\feedback\\siuf|\\autochk\\proxy|diskdiagnosticdatacollector|\\softlanding\\") { return "WINDOWS" }
     if ($s -match "googleuserpeh|platform_experience_helper|default browser agent|officetelemetryagent|office performance monitor|operfmon|office clicktorun service monitor|(?<![a-z])nvtmrep|hptouchpointanalytics|autodesk cer|cer_service|consent manager launcher|(?<![a-z])af_(counter|uuid)_|(?<![a-z])auep|startauep") { return "TELEMETRY" }
-    if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller") { return "BACKGROUND UPDATERS" }
+    if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller|nefarius_[a-z0-9]+_updater|hidhide_updater") { return "BACKGROUND UPDATERS" }
     if ($s -match "(?<![a-z])gemini(?![a-z])") { return "GEMINI" }
     if ($s -match "microsoft\.copilot_|microsoft copilot \(store app") { return "COPILOT" }
     # Microsoft Teams' startup task. Checked before STEAM, because its package name (MSTeams) contains "steam".
@@ -4641,6 +4658,63 @@ function Set-BlockAmdOverlay {
 }
 
 # Block NVIDIA's telemetry DLLs in games (opt-in). Cached for 10 seconds.
+# The NVIDIA app and GeForce Experience need NVIDIA's telemetry library: with it blocked, the NVIDIA app shows
+# 'There was a problem with NVIDIA App' and won't open, and after unticking it only opens again once NVIDIA's LocalSystem Container restarts
+# (tested 2026-12-02). Checks the apps' exe files: a driver-only install also has an 'NVIDIA App' folder (its EULA).
+$NvAppTelemetryWarning = "The NVIDIA app needs NVIDIA's telemetry library. While it's blocked, the NVIDIA app shows 'There was a problem with NVIDIA App' and won't open. DLSS, Frame Generation and Reflex keep working in your games.`n`nTo use the NVIDIA app again, untick NVIDIA telemetry. ZeroHook restarts NVIDIA's background service when you tick or untick it, so the change applies right away."
+function Test-NvidiaAppInstalled {
+    foreach ($p in @("$env:ProgramFiles\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe",
+                     "$env:ProgramFiles\NVIDIA Corporation\NVIDIA GeForce Experience\NVIDIA GeForce Experience.exe",
+                     "${env:ProgramFiles(x86)}\NVIDIA Corporation\NVIDIA GeForce Experience\NVIDIA GeForce Experience.exe")) {
+        if (Test-Path -LiteralPath $p -PathType Leaf) { return $true }
+    }
+    return $false
+}
+
+# Once, for users who ticked Block: NVIDIA telemetry before ZeroHook asked about the NVIDIA app
+function Show-NvAppTelemetryNoticeOnce {
+    try {
+        $s = Read-ZeroHookSettings
+        if ($s -and $s.PSObject.Properties['NvAppTelemetryNoticeShown']) { return }
+        if (-not (Get-BlockNvTelemetry) -or -not (Test-NvidiaAppInstalled)) { return }
+        Save-ZeroHookSetting -Name "NvAppTelemetryNoticeShown" -Value $true
+        Write-DiagnosticLog -Level "INFO" -Source "NVIDIA" -Message "NVIDIA telemetry is blocked and the NVIDIA app is installed: notice shown once."
+        [void](Show-ZeroHookMessage -Title "NVIDIA telemetry" -Kind Warning -Heading "Block: NVIDIA telemetry stops the NVIDIA app from opening until you untick it" -Text $NvAppTelemetryWarning)
+    } catch {
+        Write-DiagnosticSkip -Source "NVIDIA" -Context "NVIDIA app notice" -Target "NvTelemetry" -ErrorRecord $_
+    }
+}
+
+# The NVIDIA app's background processes run as the user, so while the library is blocked they can't load it, and
+# NVIDIA's LocalSystem Container keeps them that way until it restarts: ending the processes alone isn't enough
+# (tested 2026-12-02; signing out also works). Restarting it applies a tick or untick right away. A service that
+# isn't running (for example one the user disabled) is left alone.
+function Restart-NvContainerService {
+    $name = "NvContainerLocalSystem"
+    $sc = $null
+    try {
+        $sc = New-Object System.ServiceProcess.ServiceController $name
+        if ($sc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Running) { return $false }
+        Get-Process -Name "NVIDIA App", "NVIDIA Overlay", "NVIDIA Share", "NVIDIA Web Helper", "nvcontainer", "nvsphelper64" -ErrorAction SilentlyContinue |
+            Where-Object { $_.SessionId -ne 0 } | Stop-Process -Force -ErrorAction SilentlyContinue
+        if (@($sc.DependentServices | Where-Object { $_.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped }).Count -gt 0) {
+            Restart-Service -Name $name -Force -ErrorAction Stop -WarningAction SilentlyContinue
+        } else {
+            $sc.Stop()
+            $sc.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(30))
+            $sc.Start()
+            $sc.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running, [TimeSpan]::FromSeconds(30))
+        }
+        Write-DiagnosticLog -Level "INFO" -Source "NVIDIA" -Message "Restarted $name so NVIDIA's background processes pick up the telemetry change."
+        return $true
+    } catch {
+        Write-DiagnosticSkip -Source "NVIDIA" -Context "Restart NVIDIA LocalSystem Container" -Target $name -ErrorRecord $_
+        return $false
+    } finally {
+        if ($sc) { $sc.Dispose() }
+    }
+}
+
 function Get-BlockNvTelemetry {
     if ($Script:NvTelSettingCache -and ([DateTime]::UtcNow - $Script:NvTelSettingCache.Time).TotalSeconds -lt 10) {
         return $Script:NvTelSettingCache.Value
@@ -6243,13 +6317,16 @@ function Get-UnrecognisedModules {
 # Anti-cheat drivers usually stop other programs from reading a game's module list. Finding the
 # anti-cheat lets ZeroHook explain that instead of showing an unexplained error.
 $AntiCheatServices = [ordered]@{
-    "EasyAntiCheat"      = "Easy Anti-Cheat"
-    "EasyAntiCheat_EOS"  = "Easy Anti-Cheat"
-    "BEService"          = "BattlEye"
-    "vgc"                = "Riot Vanguard"
-    "FACEIT"             = "FACEIT Anti-Cheat"
-    "EAAntiCheatService" = "EA Javelin Anti-Cheat"
-    "PnkBstrA"           = "PunkBuster"
+    "EasyAntiCheat"              = "Easy Anti-Cheat"
+    "EasyAntiCheat_EOS"          = "Easy Anti-Cheat"
+    "BEService"                  = "BattlEye"
+    "vgc"                        = "Riot Vanguard"
+    "FACEIT"                     = "FACEIT Anti-Cheat"
+    "EAAntiCheatService"         = "EA Javelin Anti-Cheat"
+    "PnkBstrA"                   = "PunkBuster"
+    # Tencent's Anti-Cheat Expert (Delta Force, Mecha BREAK and others): a user-mode service and a protection service
+    "AntiCheatExpert Service"    = "Anti-Cheat Expert (ACE)"
+    "AntiCheatExpert Protection" = "Anti-Cheat Expert (ACE)"
 }
 
 function Get-AntiCheatInfo {
@@ -6271,6 +6348,7 @@ function Get-AntiCheatInfo {
                     elseif ($e.Name -match '(?i)^EasyAntiCheat') { $base["Easy Anti-Cheat"] = "files in game folder" }
                     elseif ($e.Name -match '(?i)^(BattlEye|BEClient|BEService)') { $base["BattlEye"] = "files in game folder" }
                     elseif ($e.Name -match '(?i)^EAAntiCheat') { $base["EA Javelin Anti-Cheat"] = "files in game folder" }
+                    elseif ($e.Name -match '(?i)^AntiCheatExpert') { $base["Anti-Cheat Expert (ACE)"] = "files in game folder" }
                 }
             }
             if ($GamePath -match '(?i)\\Riot Games\\') {
@@ -9113,13 +9191,13 @@ $ThemeResources
                             <CheckBox x:Name="ChkBlockWindows" Content="Windows extras" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, sets Downloaded Maps Manager to Manual, the Widgets board and news feed, Phone Link running in the background, Microsoft Teams starting with Windows, and the Microsoft Edge WebView2 processes Windows Search keeps running (Windows 11). Widgets and Phone Link changes take effect after you sign out, the Search change after a restart. Off by default."/>
                             <CheckBox x:Name="ChkBlockUpdaters" Content="Updaters" VerticalAlignment="Center" Margin="16,0,0,0"
-                                      ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet, Visual Studio and Java updaters, GIGABYTE's OnFly X3D installer, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's updater service and Autodesk Access. Office still updates from File > Account. Firefox and Opera still update when opened; Chrome and Edge stop checking in the background (open their About page to update). Also stops the motherboard's BIOS installing apps such as GIGABYTE Update Service or Armoury Crate at every start (WPBT, from the next restart; leave this off on a laptop with anti-theft software), and stops Windows installing companion apps by itself when you plug in a device, such as LG's monitor app with its McAfee ads (drivers still install). Off by default."/>
+                                      ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet, Visual Studio, Java and HidHide updaters, GIGABYTE's OnFly X3D installer, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's updater service and Autodesk Access. Office still updates from File > Account. Firefox and Opera still update when opened; Chrome and Edge stop checking in the background (open their About page to update). Also stops the motherboard's BIOS installing apps such as GIGABYTE Update Service or Armoury Crate at every start (WPBT, from the next restart; leave this off on a laptop with anti-theft software), and stops Windows installing companion apps by itself when you plug in a device, such as LG's monitor app with its McAfee ads (drivers still install). Off by default."/>
                             <CheckBox x:Name="ChkBlockBrowserAi" Content="Browser AI models" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block browser AI model downloads: stops Chrome downloading Google's on-device AI model (Gemini Nano, about 4 GB, downloaded again if you delete it) and Microsoft Edge its own, and removes a model already downloaded. Chrome's writing help and on-device scam detection stop working, and Chrome and Edge show they are managed by your organization while this is on (ZeroHook keeps their Secure DNS on automatic, the browsers' default). Off by default."/>
                             <CheckBox x:Name="ChkBlockPrivacy" Content="Privacy" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Privacy: turns off data Windows and Microsoft Edge send about you: optional diagnostic data (only the required data is sent, which also stops inking and typing samples), the advertising ID, tailored experiences, feedback requests, activity history, and Edge's optional diagnostic data and ad personalization. Set as policies, so unticking gives back your own choices. It doesn't make games faster. Windows Settings and Edge show these as managed by your organization, and Windows Insiders should leave this off. Off by default."/>
                             <CheckBox x:Name="ChkBlockNvTelemetry" Content="NVIDIA telemetry" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
-                                      ToolTip="Block NVIDIA telemetry in games: blocks NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into your games. Only programs you start (games, launchers) are blocked; NVIDIA's own background services can still load it, because its LocalSystem Container service keeps crashing without it. DLSS keeps working. Restart Windows afterwards. If the NVIDIA App or a game acts up, untick it."/>
+                                      ToolTip="Block NVIDIA telemetry in games: blocks NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into your games. Only programs you start (games, launchers) are blocked; NVIDIA's own background services can still load it, because its LocalSystem Container service keeps crashing without it. DLSS keeps working. Close running games afterwards. The NVIDIA app and GeForce Experience need the library and won't open while it's blocked. Untick it to use them again: ZeroHook restarts NVIDIA's background service, so they open right away."/>
                             <CheckBox x:Name="ChkBlockDeepDvc" Content="RTX Dynamic Vibrance" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
                                       ToolTip="Block RTX Dynamic Vibrance: blocks NVIDIA's AI colour filter plugin (DeepDVC), which games load together with DLSS even when the effect is off: the copy your NVIDIA driver downloads and the sl.deepdvc.dll copies games ship. DLSS, Frame Generation and Reflex should keep working; RTX Dynamic Vibrance stops working in games. It also helps when Windows Errors shows games crashing in the plugin: a broken NVIDIA update of it can crash games that never use the effect. Restart the game afterwards. Using Steam's file verification may re-download a blocked .dll in the game folder; Block Everything and Auto-Run block it again. If a game shows an error or won't start, untick it."/>
                             <CheckBox x:Name="ChkBlockAmdOverlay" Content="AMD overlay" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
@@ -11291,7 +11369,7 @@ $ThemeResources
         "Nothing is deleted and nothing keeps running in the background. Every change can be undone with one click."
     )
     Add-GuideCard $how "Quick start (recommended)" @(
-        "1. Tick every option in the Block row under the buttons, then click Block Everything.",
+        "1. Tick every option in the Block row under the buttons (leave NVIDIA telemetry unticked if you use the NVIDIA app), then click Block Everything.",
         "2. Auto-Run turns on with it. About a minute after every sign-in it blocks again whatever an update or Steam turned back on.",
         "3. Restart Windows, then check that your RGB lighting, mouse and keyboard software and controllers still work.",
         "4. Something stopped working? Restore Selected... brings back just that item; add it to the Exclusions List so it stays. Restore Everything undoes it all.",
@@ -11349,7 +11427,7 @@ $ThemeResources
         "Keep in mind:", "these change how Windows itself works, so they're off by default. If your Windows build won't let ZeroHook change Widgets, the log shows NOT AVAILABLE: turn Widgets off in Settings > Personalisation > Taskbar, and it then shows OFF IN WINDOWS SETTINGS."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "WINDOWS"))
     Add-GuideTerms $opt "Updaters (off by default)" @(
-        "Turns off:", "updaters that run on a schedule or at sign-in: Edge, Google, Brave, Opera, Firefox, Ubisoft Connect, NVIDIA App, AMD, Ryzen Master, Microsoft Office, OneDrive, Zoom, Plex, MEGA, Autodesk Access, Java, GIGABYTE's OnFly X3D installer and more.",
+        "Turns off:", "updaters that run on a schedule or at sign-in: Edge, Google, Brave, Opera, Firefox, Ubisoft Connect, NVIDIA App, AMD, Ryzen Master, Microsoft Office, OneDrive, Zoom, Plex, MEGA, Autodesk Access, Java, HidHide, GIGABYTE's OnFly X3D installer and more.",
         "Also:", "the motherboard's BIOS installing apps at every start (WPBT, which puts back GIGABYTE Update Service or Armoury Crate), and Windows installing a device's companion app by itself when you plug the device in (such as LG's monitor app, which shows McAfee ads). Drivers still install.",
         "Keep in mind:", "Firefox and Opera still update when you open them. Chrome and Edge stop checking in the background: open their About page to update them. Office updates from File > Account > Update Options. Leave this off on a laptop with anti-theft software."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "UPDATERS"))
@@ -11364,7 +11442,7 @@ $ThemeResources
     Add-GuideTerms $opt "NVIDIA telemetry (off by default, shown on PCs with NVIDIA's telemetry)" @(
         "Turns off:", "NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into your games.",
         "You keep:", "DLSS, Frame Generation and Reflex. Only programs you start, such as games and launchers, are blocked: NVIDIA's own services can still load it, because its LocalSystem Container service crashes without it.",
-        "Keep in mind:", "restart Windows afterwards. If the NVIDIA App or a game acts up, untick it."
+        "Keep in mind:", "close running games afterwards. The NVIDIA app and GeForce Experience need the library and won't open while it's blocked, so ZeroHook asks first when one is installed. To use them again, untick it: ZeroHook restarts NVIDIA's background service, so they open right away."
     ) -Pill (New-GuideStatePill (Get-BlockNvTelemetry))
     Add-GuideTerms $opt "RTX Dynamic Vibrance (off by default, shown on PCs with NVIDIA's DLSS updates)" @(
         "Turns off:", "NVIDIA's AI colour filter plugin (DeepDVC), which games load together with DLSS even when the effect is off: the copy your NVIDIA driver downloads and the sl.deepdvc.dll copies games ship.",
@@ -17415,6 +17493,15 @@ function Invoke-ToggleAiServices {
 
 function Invoke-ToggleNvTelemetry {
     $enabled = [bool]$ChkBlockNvTelemetry.IsChecked
+    # The NVIDIA app and GeForce Experience need the library: ask first, and restart NVIDIA's LocalSystem Container on
+    # tick and untick so the change applies right away (Restart-NvContainerService)
+    $nvApp = Test-NvidiaAppInstalled
+    if ($enabled -and $nvApp) {
+        $ok = Show-ZeroHookMessage -Title "NVIDIA telemetry" -Kind Warning -Heading "This stops the NVIDIA app from opening until you untick it" `
+            -Text "$NvAppTelemetryWarning`n`nBlock it anyway?" -OkText "Block it" -CancelText "Cancel"
+        if (-not $ok) { $ChkBlockNvTelemetry.IsChecked = $false; return }
+        try { Save-ZeroHookSetting -Name "NvAppTelemetryNoticeShown" -Value $true } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save NVIDIA app notice flag" -Target $SettingsFile -ErrorRecord $_ }
+    }
     Set-BlockNvTelemetry -Enabled $enabled
     if ($enabled) {
         Clear-Log "ACTIVITY LOG - NVIDIA TELEMETRY BLOCKING ON"
@@ -17433,12 +17520,25 @@ function Invoke-ToggleNvTelemetry {
             }
         }
         if ($done -eq 0 -and -not $targets.Count) { Add-Log -Message "No NVIDIA telemetry DLLs found." -MsgColor "Muted" -NoScroll }
-        Add-Log -Message "Restart Windows: programs that already loaded it keep it until then. DLSS keeps working. If the NVIDIA App or a game acts up, untick this." -MsgColor "Muted" -NoScroll
+        if ($nvApp -and $done -gt 0 -and (Restart-NvContainerService)) {
+            Add-Log -Message "Restarted NVIDIA's background service, so it no longer uses the library: the NVIDIA app won't open while this is on. To use it again, untick this. Games that are already running keep the library until you close them. DLSS keeps working." -MsgColor "Muted" -NoScroll
+        } else {
+            $nvTip = if ($nvApp) { "The NVIDIA app won't open while this is on: to use it again, untick this." } else { "If a game acts up, untick this." }
+            Add-Log -Message "Restart Windows: programs that already loaded it keep it until then. DLSS keeps working. $nvTip" -MsgColor "Muted" -NoScroll
+        }
     } else {
         Clear-Log "ACTIVITY LOG - NVIDIA TELEMETRY BLOCKING OFF"
         Add-Log -Badge "[SETTING] " -Message "NVIDIA's telemetry library is no longer blocked. Restoring anything blocked earlier..." -BadgeColor "Cyan" -NoScroll
         $n = Restore-NvTelemetryTargets
         if ($n -eq 0) { Add-Log -Message "Nothing was blocked." -MsgColor "Muted" -NoScroll }
+        if ($n -gt 0 -and $nvApp) {
+            if (Restart-NvContainerService) {
+                Add-Log -Message "Restarted NVIDIA's background service: the NVIDIA app opens again." -MsgColor "Muted" -NoScroll
+            } else {
+                Add-Log -Message "Restart your PC: the NVIDIA app opens again after a restart." -MsgColor "Muted" -NoScroll
+                [void](Show-ZeroHookMessage -Title "NVIDIA telemetry" -Heading "Restart your PC" -Text "NVIDIA's telemetry library is no longer blocked. The NVIDIA app opens again after you restart your PC; until then it can still show 'There was a problem with NVIDIA App'.")
+            }
+        }
     }
     Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
     Update-Dashboard -Filter "NONE"
@@ -17674,7 +17774,7 @@ $ThemeResources
     $panel = $win.FindName("WelcomePanel")
     $sections = @(
         @{ Head = "RECOMMENDED FIRST STEP"; Color = "#4ADE80"
-           Text = "Tick every option in the Block row under the buttons, then click Block Everything. It blocks overlay hooks, vendor services, startup apps and background tasks in one go, plus everything the options cover, and skips anything on your Exclusions List. Hover over an option to see what it turns off. Worth knowing: with Updaters ticked, Chrome and Edge no longer update in the background; open their About page to update them." },
+           Text = "Tick every option in the Block row under the buttons, then click Block Everything. It blocks overlay hooks, vendor services, startup apps and background tasks in one go, plus everything the options cover, and skips anything on your Exclusions List. Hover over an option to see what it turns off. Worth knowing: with Updaters ticked, Chrome and Edge no longer update in the background; open their About page to update them. If you use the NVIDIA app, leave NVIDIA telemetry unticked: the NVIDIA app doesn't open while it's on." },
         @{ Head = "AUTO-RUN TURNS ON WITH IT"; Color = "#C084FC"
            Text = "Block Everything also turns on Auto-Run, which re-applies your blocks a minute after every sign-in. Steam and app updates turn some of them back on, and Auto-Run keeps them blocked. Click Auto-Run (above the activity log) to turn it off." },
         @{ Head = "THEN RESTART WINDOWS"; Color = "#38BDF8"
@@ -18705,6 +18805,7 @@ $Window.Add_ContentRendered({
             try { Save-ZeroHookSetting -Name "WelcomeShown" -Value $true } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save welcome flag" -Target $SettingsFile -ErrorRecord $_ }
             Show-WelcomeWindow
         }
+        Show-NvAppTelemetryNoticeOnce
         Invoke-StartupUpdateCheck
     } catch {
         $Script:LaunchScanRunning = $false
