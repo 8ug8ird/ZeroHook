@@ -26,15 +26,403 @@ param(
     [switch]$ShowWelcome,
     # Set by Auto-Run when it has just updated its own copy: applies the new version's blocks, without the
     # RGB protector (already done by the run before) and without another update check
-    [switch]$AfterUpdate
+    [switch]$AfterUpdate,
+    # Set by the Auto-Run task of a signed-in account without admin rights (see WHOSE ACCOUNT). That task runs as
+    # SYSTEM: -ForUser is the account's SID, -DataDir the ZeroHook folder of the admin account that set Auto-Run up
+    [string]$ForUser = "",
+    [string]$DataDir = ""
 )
 
 # Captured at script scope: inside a function $MyInvocation describes the function, not the script.
 $Script:SelfPath        = $PSCommandPath
 $Script:SelfScriptBlock = $MyInvocation.MyCommand.ScriptBlock
 
+# --- WHOSE ACCOUNT ---
+# ZeroHook's own files (options, Exclusions List, logs) belong to the account it runs as. Part of what it blocks
+# belongs to one Windows account: startup apps, Store apps' startup tasks, Vulkan layers registered for one account,
+# Game DVR, the settings Windows keeps per account, and the apps installed in that account's own folders. Those
+# should be the ones of the person at the PC. Normally that is the account ZeroHook runs as. It isn't when a
+# standard user types an admin account's password at the UAC prompt: Windows then runs ZeroHook as that admin
+# account (its folders, its part of the registry, its name), while Explorer, the desktop and the games belong to the
+# account that is signed in. ZeroHook then works for the signed-in account, and changes nothing that belongs to the
+# admin account alone.
+#   $Script:SignedInAccount   the account signed in to this Windows session (found by the window and 'Test now')
+#   $Script:UserContext       the account whose per-account items ZeroHook works on
+#   $UserRegRoot, $UserLocalAppData, $UserAppData, $UserStartupFolder   that account's registry and folders
+# Where ZeroHook runs as the signed-in account, these are that account's own (HKCU:, %LOCALAPPDATA%, %APPDATA%).
+$Script:RunsAsSystem = $false
+try { $Script:RunsAsSystem = [bool][System.Security.Principal.WindowsIdentity]::GetCurrent().IsSystem } catch { }
+$Script:SignedInAccount = $null
+$Script:UserContext = $null
+# Other accounts whose names Hide-Username hides, besides the account ZeroHook runs as: Profile, Names, Placeholder
+$Script:OtherAccountMasks = @()
+
+# One of the folders of another account whose registry is loaded (a signed-in account's is), by its name in the
+# account's shell folders ("Desktop", "AppData", "Local AppData"): OneDrive or the user may have moved it. Else
+# $Default under its profile folder. %USERPROFILE% in it means that account's folder, not the one of the account
+# ZeroHook runs as. "" when none of them exists.
+function Get-AccountShellFolder {
+    param([string]$Sid, [string]$ProfilePath, [string]$Name, [string]$Default)
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+    try {
+        $key = Get-Item -LiteralPath "Registry::HKEY_USERS\$Sid\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" -ErrorAction Stop
+        $raw = [string]$key.GetValue($Name, "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($raw -and $ProfilePath) { $raw = $raw -ireplace '%USERPROFILE%', $ProfilePath.Replace('$', '$$') }
+        # Any other per-account variable would be filled in for the wrong account
+        if ($raw -and ($raw -ireplace '%(SystemDrive|SystemRoot)%', '') -notmatch '%[^%]+%') { $candidates.Add([Environment]::ExpandEnvironmentVariables($raw)) }
+    } catch { }
+    try {
+        $key = Get-Item -LiteralPath "Registry::HKEY_USERS\$Sid\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders" -ErrorAction Stop
+        $plain = [string]$key.GetValue($Name, "")
+        if ($plain) { $candidates.Add($plain) }
+    } catch { }
+    if ($ProfilePath -and $Default) { $candidates.Add((Join-Path $ProfilePath $Default)) }
+    foreach ($c in $candidates) {
+        try { if ($c -and (Test-Path -LiteralPath $c -PathType Container)) { return $c.TrimEnd('\') } } catch { }
+    }
+    return ""
+}
+
+# What ZeroHook needs to know about another Windows account, from its SID: its name, its profile folder, and the
+# names to hide in logs and reports (the profile folder's name and the account name, unless they are the name of
+# the account ZeroHook runs as)
+function Get-OtherAccountInfo {
+    param([string]$Sid)
+    $o = [PSCustomObject]@{ Sid = $Sid; Account = ""; Name = ""; ProfilePath = ""; Names = @() }
+    try { $o.Account = ([System.Security.Principal.SecurityIdentifier]$Sid).Translate([System.Security.Principal.NTAccount]).Value } catch { }
+    $o.Name = if ($o.Account) { ($o.Account -split '\\')[-1] } else { "" }
+    try {
+        $profileKey = Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$Sid" -Name ProfileImagePath -ErrorAction Stop
+        $o.ProfilePath = ([string]$profileKey.ProfileImagePath).TrimEnd('\')
+    } catch { }
+    $names = New-Object 'System.Collections.Generic.List[string]'
+    $leaf = if ($o.ProfilePath) { Split-Path -Leaf $o.ProfilePath } else { "" }
+    foreach ($n in @($leaf, $o.Name)) {
+        if ($n -and -not ([string]$n).Equals([string]$env:USERNAME, [System.StringComparison]::OrdinalIgnoreCase) -and -not ($names -contains $n)) { $names.Add([string]$n) }
+    }
+    $o.Names = @($names.ToArray())
+    return $o
+}
+
+# Finds the account that is signed in to this Windows session. Once, before the first log line, so both names are
+# hidden from the start. A quick look at the loaded user registries settles the usual case without asking Windows
+# for its processes.
+function Initialize-SignedInAccount {
+    if ($null -ne $Script:SignedInAccount) { return }
+    $info = [PSCustomObject]@{ Known = $false; Differs = $false; Sid = ""; Account = ""; Name = ""; ProfilePath = ""; Desktop = ""; Source = "" }
+    $Script:SignedInAccount = $info
+    try {
+        $mySid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        if (-not $mySid -or $mySid -eq "S-1-5-18") { return }
+        # No other account's registry loaded: no other account is signed in (local and Microsoft accounts are
+        # S-1-5-21-..., work or school accounts S-1-12-1-...)
+        $loaded = @(Get-ChildItem -LiteralPath "Registry::HKEY_USERS" -ErrorAction Stop | ForEach-Object { [string]$_.PSChildName } | Where-Object { $_ -match '^S-1-(5-21|12-1)(-\d+)+$' })
+        if (@($loaded | Where-Object { $_ -ne $mySid }).Count -eq 0) {
+            $info.Known = $true; $info.Sid = $mySid; $info.Source = "registry"
+            return
+        }
+        # The owner of Explorer in this session is the account whose desktop the user sees
+        $session = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+        $sid = ""
+        try {
+            foreach ($proc in @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'explorer.exe' AND SessionId = $session" -ErrorAction Stop)) {
+                $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid -ErrorAction Stop
+                if ($owner -and [int]$owner.ReturnValue -eq 0 -and $owner.Sid) { $sid = [string]$owner.Sid; $info.Source = "Explorer"; break }
+            }
+        } catch { }
+        if (-not $sid) {
+            # No Explorer (another shell): the account signed in at the PC's screen
+            try {
+                $cs = Get-CimInstance -ClassName Win32_ComputerSystem -Property UserName -ErrorAction Stop
+                if ($cs -and $cs.UserName) {
+                    $sid = ([System.Security.Principal.NTAccount][string]$cs.UserName).Translate([System.Security.Principal.SecurityIdentifier]).Value
+                    $info.Source = "the console user"
+                }
+            } catch { }
+        }
+        if (-not $sid) { return }
+        $info.Known = $true
+        $info.Sid = $sid
+        if ($sid -eq $mySid) { return }
+        $info.Differs = $true
+        $other = Get-OtherAccountInfo -Sid $sid
+        $info.Account = [string]$other.Account
+        $info.Name = [string]$other.Name
+        $info.ProfilePath = [string]$other.ProfilePath
+        $Script:OtherAccountMasks = @([PSCustomObject]@{ Profile = $info.ProfilePath; Names = @($other.Names); Placeholder = "%SIGNEDINUSER%" })
+        $info.Desktop = Get-AccountShellFolder -Sid $sid -ProfilePath $info.ProfilePath -Name "Desktop" -Default "Desktop"
+    } catch { }
+}
+
+# Sets $Script:UserContext. Auto-Run is told the account with -ForUser when it isn't the one it runs as; the window
+# and 'Test now' take the signed-in account when ZeroHook runs as another one. When ZeroHook can't work on that
+# account, Problem says why and the context stays the running account's own: Auto-Run then stops before it changes
+# anything, the window says so at launch.
+function Initialize-UserContext {
+    $ownSid = ""
+    $ownAccount = ""
+    try {
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        $ownSid = [string]$me.User.Value
+        $ownAccount = [string]$me.Name
+    } catch { }
+    $ctx = [PSCustomObject]@{
+        Other = $false; Sid = $ownSid; Account = $ownAccount; Name = "$env:USERNAME"; RegRoot = "HKCU:"
+        ProfilePath = "$env:USERPROFILE"; LocalAppData = "$env:LOCALAPPDATA"; AppData = "$env:APPDATA"
+        Wanted = ""; Problem = ""
+    }
+    $Script:UserContext = $ctx
+    $wantSid = ""
+    if ($AutoBlock) { $wantSid = "$ForUser".Trim() }
+    elseif ($Script:SignedInAccount -and $Script:SignedInAccount.Differs) { $wantSid = [string]$Script:SignedInAccount.Sid }
+    if (-not $wantSid -or $wantSid -eq $ownSid) { return }
+    $ctx.Wanted = $wantSid
+    if ($wantSid -notmatch '^S-1-(5-21|12-1)(-\d+)+$') { $ctx.Problem = "its SID is not a Windows account's"; return }
+    try {
+        $info = Get-OtherAccountInfo -Sid $wantSid
+        # Auto-Run hides that account's name as the window does (which has it from Initialize-SignedInAccount)
+        if ($AutoBlock) { $Script:OtherAccountMasks = @([PSCustomObject]@{ Profile = [string]$info.ProfilePath; Names = @($info.Names); Placeholder = "%SIGNEDINUSER%" }) }
+        # A signed-in account's registry is loaded under HKEY_USERS; nothing can be read or set for one that isn't
+        if (-not (Test-Path -LiteralPath "Registry::HKEY_USERS\$wantSid")) { $ctx.Problem = "that account isn't signed in"; return }
+        if (-not (Get-PSDrive -Name "HKU" -ErrorAction SilentlyContinue)) {
+            New-PSDrive -Name "HKU" -PSProvider Registry -Root "HKEY_USERS" -Scope Global -ErrorAction Stop | Out-Null
+        }
+        if (-not (Test-Path -LiteralPath "HKU:\$wantSid")) { $ctx.Problem = "that account's registry can't be reached"; return }
+        if (-not $info.ProfilePath -or -not (Test-Path -LiteralPath $info.ProfilePath -PathType Container)) { $ctx.Problem = "that account's profile folder wasn't found"; return }
+        $local = Get-AccountShellFolder -Sid $wantSid -ProfilePath $info.ProfilePath -Name "Local AppData" -Default "AppData\Local"
+        $roaming = Get-AccountShellFolder -Sid $wantSid -ProfilePath $info.ProfilePath -Name "AppData" -Default "AppData\Roaming"
+        if (-not $local -or -not $roaming) { $ctx.Problem = "that account's AppData folders weren't found"; return }
+        $Script:UserContext = [PSCustomObject]@{
+            Other = $true; Sid = $wantSid; Account = [string]$info.Account; Name = [string]$info.Name; RegRoot = "HKU:\$wantSid"
+            ProfilePath = [string]$info.ProfilePath; LocalAppData = $local; AppData = $roaming
+            Wanted = $wantSid; Problem = ""
+        }
+    } catch { $ctx.Problem = "$($_.Exception.Message)" }
+}
+
+# The window and 'Test now' find the signed-in account themselves. Auto-Run doesn't: it starts at the sign-in of the
+# account it works for, and is told which one when that isn't the account it runs as.
+if (-not $AutoBlock) { Initialize-SignedInAccount }
+Initialize-UserContext
+$UserRegRoot       = [string]$Script:UserContext.RegRoot
+$UserLocalAppData  = [string]$Script:UserContext.LocalAppData
+$UserAppData       = [string]$Script:UserContext.AppData
+$UserStartupFolder = "$UserAppData\Microsoft\Windows\Start Menu\Programs\Startup"
+
+# Where ZeroHook keeps its own files: the folder of the account it runs as. Auto-Run for a signed-in account without
+# admin rights runs as SYSTEM, and is given the folder of the admin account that set it up (-DataDir), so Auto-Run and
+# the window read the same options and write the same logs. That admin account is %USERNAME% in the window's log,
+# so it is here too.
+$Script:OwnDataDir = Join-Path $env:LOCALAPPDATA "ZeroHook"
+$Script:DataDirProblem = ""
+if ($AutoBlock -and $DataDir) {
+    try {
+        $wantDir = "$DataDir".Trim().Trim('"').TrimEnd('\')
+        if ([System.IO.Path]::IsPathRooted($wantDir) -and ((Split-Path -Leaf $wantDir) -ieq "ZeroHook") -and (Test-Path -LiteralPath $wantDir -PathType Container)) {
+            $Script:OwnDataDir = $wantDir
+            if ($wantDir -match '(?i)^(.+)\\AppData\\Local\\ZeroHook$') {
+                $ownerProfile = [string]$Matches[1]
+                $Script:OtherAccountMasks = @($Script:OtherAccountMasks) + @([PSCustomObject]@{ Profile = $ownerProfile; Names = @(Split-Path -Leaf $ownerProfile); Placeholder = "%USERNAME%" })
+            }
+        } else { $Script:DataDirProblem = "the folder given with -DataDir wasn't found" }
+    } catch { $Script:DataDirProblem = "$($_.Exception.Message)" }
+}
+
 # --- CONFIGURATION ---
+# The name of Auto-Run's scheduled task. Each Windows account that uses ZeroHook has its own task (see AUTO-RUN
+# TASKS): the first one on a PC has this name, as in every version before 1.2.1.
 $TaskName = "ZeroHook_AutoBlock"
+
+# --- AUTO-RUN TASKS ---
+# Auto-Run is a scheduled task that re-applies the blocks a minute after sign-in. Every Windows account that uses
+# ZeroHook has its own, so turning Auto-Run on in one account never takes it away from another. A task works for one
+# account: it runs as that account when it signs in, or as SYSTEM with -ForUser for an account without admin rights
+# (see WHOSE ACCOUNT).
+#   Names   The first account's task on a PC is named $TaskName. A further account's task is named $TaskName, "_"
+#           and that account's SID.
+#   Owner   A task says whom it works for with -ForUser in its arguments, or with the SID ZeroHook writes into its
+#           description. A task from a version before 1.2.1 has neither. It runs as the account it works for; one
+#           from 1.0.x runs as SYSTEM at every account's sign-in, and counts as every account's task. A task whose
+#           account can't be told at all counts as the task of the account ZeroHook runs as, as before 1.2.1.
+#   Rule    ZeroHook shows, sets up again and removes only the task of the account it works for, and never blocks
+#           an Auto-Run task. Only Restore Everything removes every account's, and a task whose account has no
+#           profile on this PC any more is removed at launch.
+# Scheduled runs take turns (see ONE AUTO-RUN AT A TIME), so two accounts' runs never work at the same time.
+$AutoRunTaskDescription = "ZeroHook Auto-Run: re-applies ZeroHook's blocks about a minute after sign-in. Windows account:"
+$Script:RunningAccount = $null
+$Script:LastAutoRunTaskName = ""
+# Accounts Windows was asked for by name (Test-AutoRunTaskFor), so each is asked for once a session
+$Script:AutoRunOwnerLookups = @{}
+
+# The account ZeroHook runs as: its SID, its name with PC or domain, and its bare user name
+function Get-RunningAccount {
+    if ($null -eq $Script:RunningAccount) {
+        $acc = [PSCustomObject]@{ Sid = ""; Name = ""; User = "$env:USERNAME" }
+        try {
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+            $acc.Sid = [string]$me.User.Value
+            $acc.Name = [string]$me.Name
+            if ($acc.Name) { $acc.User = ($acc.Name -split '\\')[-1] }
+        } catch { }
+        $Script:RunningAccount = $acc
+    }
+    return $Script:RunningAccount
+}
+
+# The SID in the name of a further account's Auto-Run task. "" for the plain name and for any other name.
+function Get-AutoRunTaskNameSid {
+    param([string]$Name)
+    $prefix = $TaskName + "_"
+    if ($Name -and $Name.Length -gt $prefix.Length -and $Name.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $rest = $Name.Substring($prefix.Length)
+        if ($rest -match '^S-1-(5-21|12-1)(-\d+)+$') { return $rest }
+    }
+    return ""
+}
+
+# True for the name of one of ZeroHook's Auto-Run tasks, whichever account it belongs to
+function Test-IsAutoRunTaskName {
+    param([string]$Name)
+    return [bool]($Name -and ($Name -ieq $TaskName -or (Get-AutoRunTaskNameSid $Name)))
+}
+
+# ZeroHook's Auto-Run tasks, of every account. -AllTasks: the PC's scheduled tasks when they were just read, so they
+# aren't read again (about 0.4 s).
+function Get-AutoRunTasks {
+    param($AllTasks = $null)
+    if ($null -eq $AllTasks) { $AllTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue) }
+    $found = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($t in @($AllTasks)) {
+        if (-not $t) { continue }
+        $n = [string]$t.TaskName
+        if ($n.StartsWith($TaskName, [System.StringComparison]::OrdinalIgnoreCase) -and "$($t.TaskPath)" -eq "\" -and (Test-IsAutoRunTaskName $n)) { [void]$found.Add($t) }
+    }
+    return $found.ToArray()
+}
+
+# Whom an Auto-Run task works for.
+#   ForUser       the SID after -ForUser in its arguments; "" for a task that runs as the account it works for
+#   DataDir       the folder after -DataDir
+#   UserSid       the SID of the account it works for, as far as the task says so itself: -ForUser, the SID in its
+#                 description, the SID in its name, or an account Windows could only name by its SID. "" otherwise.
+#   EveryAccount  a task that isn't one account's: from 1.0.x it runs as SYSTEM at every account's sign-in, for all
+#                 of them (or someone changed the task to run as a group)
+function Get-AutoRunTaskInfo {
+    param($Task)
+    $info = [PSCustomObject]@{ ForUser = ""; DataDir = ""; UserSid = ""; EveryAccount = $false }
+    if (-not $Task) { return $info }
+    try {
+        $taskArgs = "$((@($Task.Actions)[0]).Arguments)"
+        if ($taskArgs -match '(?i)(?:^|\s)-ForUser\s+(S-1-[\d-]+)') { $info.ForUser = [string]$Matches[1] }
+        if ($taskArgs -match '(?i)(?:^|\s)-DataDir\s+"([^"]+)"') { $info.DataDir = [string]$Matches[1] }
+        $nameSid = Get-AutoRunTaskNameSid "$($Task.TaskName)"
+        $uid = "$($Task.Principal.UserId)"
+        if ($info.ForUser) { $info.UserSid = $info.ForUser }
+        elseif ("$($Task.Description)" -match '(?i)Windows account:\s*(S-1-[\d-]+)') { $info.UserSid = [string]$Matches[1] }
+        elseif ($nameSid) { $info.UserSid = $nameSid }
+        elseif (-not $uid -or "$($Task.Principal.LogonType)" -in @("ServiceAccount", "5", "Group", "4")) { $info.EveryAccount = $true }
+        elseif ($uid -match '^S-1-(5-21|12-1)(-\d+)+$') { $info.UserSid = $uid }
+    } catch { }
+    return $info
+}
+
+# True when the task is the Auto-Run task of the Windows account with this SID
+function Test-AutoRunTaskFor {
+    param($Task, [string]$Sid)
+    if (-not $Task -or -not $Sid) { return $false }
+    $info = Get-AutoRunTaskInfo -Task $Task
+    if ($info.UserSid) { return ($info.UserSid -eq $Sid) }
+    if ($info.EveryAccount) { return $true }
+    # A task from a version before 1.2.1 names its account only by name, and runs as that account. So it can only be
+    # the task of the account ZeroHook runs as. It is when the names are the same. When they differ, Windows is asked
+    # for the account behind the task's name, once a session: only an answer that is another account makes the task
+    # another account's. Without an answer it stays this account's, as before 1.2.1.
+    $me = Get-RunningAccount
+    if (-not $me.Sid -or $Sid -ne $me.Sid) { return $false }
+    $uid = "$($Task.Principal.UserId)"
+    if ($uid.Contains('\')) { if ($uid -ieq $me.Name) { return $true } }
+    elseif ($uid -ieq $me.User) { return $true }
+    $key = "$($Task.TaskName)|$uid"
+    if (-not $Script:AutoRunOwnerLookups.ContainsKey($key)) {
+        $found = ""
+        try { $found = ([System.Security.Principal.NTAccount]$uid).Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { }
+        $Script:AutoRunOwnerLookups[$key] = $found
+    }
+    $found = [string]$Script:AutoRunOwnerLookups[$key]
+    return [bool](-not $found -or $found -eq $Sid)
+}
+
+# The Auto-Run task of the account ZeroHook works for (see WHOSE ACCOUNT), or of the account -Sid. $null when it has
+# none. -Tasks: ZeroHook's Auto-Run tasks when they were just read (Get-AutoRunTasks), so they aren't read again.
+function Get-AccountAutoRunTask {
+    param($Tasks = $null, [string]$Sid = "")
+    if ($null -eq $Tasks) { $Tasks = @(Get-AutoRunTasks) }
+    if (-not $Sid) { $Sid = [string]$Script:UserContext.Sid }
+    foreach ($t in @($Tasks)) {
+        if ($t -and (Test-AutoRunTaskFor -Task $t -Sid $Sid)) { return $t }
+    }
+    return $null
+}
+
+# The Auto-Run tasks among -Tasks that belong to other accounts than the one ZeroHook works for (or than -Sid)
+function Get-OtherAutoRunTasks {
+    param($Tasks, [string]$Sid = "")
+    if (-not $Sid) { $Sid = [string]$Script:UserContext.Sid }
+    $others = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($t in @($Tasks)) {
+        if ($t -and -not (Test-AutoRunTaskFor -Task $t -Sid $Sid)) { [void]$others.Add($t) }
+    }
+    return $others.ToArray()
+}
+
+# The name for the Auto-Run task of the account -Sid: the one its task has now, else the plain name when no task has
+# it yet, else the name with the account's SID
+function Get-AutoRunTaskNameFor {
+    param([string]$Sid, $Tasks)
+    if (-not $Sid) { return $TaskName }
+    $current = Get-AccountAutoRunTask -Tasks @($Tasks) -Sid $Sid
+    if ($current) { return [string]$current.TaskName }
+    foreach ($t in @($Tasks)) {
+        if ($t -and "$($t.TaskName)" -ieq $TaskName) { return "$($TaskName)_$Sid" }
+    }
+    return $TaskName
+}
+
+# Auto-Run turned off with its button (not by Restore Everything): Block actions then leave it off. Remembered per
+# Windows account, under a name that ends in the SID of the account ZeroHook works for (see WHOSE ACCOUNT). The
+# account has to be in the name: settings.json belongs to the admin account ZeroHook runs as, which may work for
+# another account, and its copy in ProgramData is read by an account that has no settings of its own yet, so a plain
+# name would pass one account's choice on to another.
+# Before 1.2.1 the PC had one Auto-Run and one choice, "AutoRunOffByUser". That one still counts for the account
+# ZeroHook runs as, until the account uses the Auto-Run button again.
+function Get-AutoRunOffSettingName {
+    $sid = if ($Script:UserContext) { [string]$Script:UserContext.Sid } else { "" }
+    if ($sid -match '^S-1-(5-21|12-1)(-\d+)+$') { return "AutoRunOffByUser_$sid" }
+    return "AutoRunOffByUser"
+}
+
+function Get-AutoRunOffByUser {
+    $s = Read-ZeroHookSettings
+    if (-not $s) { return $false }
+    $own = $s.PSObject.Properties[(Get-AutoRunOffSettingName)]
+    if ($own) { return [bool]$own.Value }
+    if ($Script:UserContext -and $Script:UserContext.Other) { return $false }
+    $old = $s.PSObject.Properties['AutoRunOffByUser']
+    return [bool]($old -and $old.Value)
+}
+
+function Set-AutoRunOffByUser {
+    param([bool]$Off)
+    $name = Get-AutoRunOffSettingName
+    Save-ZeroHookSetting -Name $name -Value $Off
+    # The choice from before 1.2.1 has become this account's own, so it no longer counts for any other account
+    if ($name -ne "AutoRunOffByUser" -and -not ($Script:UserContext -and $Script:UserContext.Other)) {
+        $s = Read-ZeroHookSettings
+        $old = if ($s) { $s.PSObject.Properties['AutoRunOffByUser'] } else { $null }
+        if ($old -and $old.Value) { Save-ZeroHookSetting -Name "AutoRunOffByUser" -Value $false }
+    }
+}
+
 $EveryoneSID = New-Object System.Security.Principal.SecurityIdentifier("S-1-1-0")
 # INTERACTIVE: programs started from the signed-in desktop (games, launchers). Windows services running as
 # SYSTEM don't have it, so a deny for INTERACTIVE keeps a DLL out of games but lets services load it.
@@ -80,9 +468,9 @@ $BaseSearchPaths = @(
     "${env:ProgramFiles(x86)}\Steam\bin",
     "$env:ProgramFiles\Steam",
     "$env:ProgramFiles\Steam\bin",
-    "$env:LOCALAPPDATA\Discord",
-    "$env:LOCALAPPDATA\DiscordCanary",
-    "$env:LOCALAPPDATA\DiscordPTB",
+    "$UserLocalAppData\Discord",
+    "$UserLocalAppData\DiscordCanary",
+    "$UserLocalAppData\DiscordPTB",
     "$env:ProgramFiles\Electronic Arts",
     "${env:ProgramFiles(x86)}\Origin",
     "${env:ProgramFiles(x86)}\Epic Games\Launcher",
@@ -95,14 +483,14 @@ $BaseSearchPaths = @(
     "$env:ProgramData\GOG.com\Galaxy\redists",
     "${env:ProgramFiles(x86)}\Overwolf",
     "$env:ProgramFiles\Overwolf",
-    "$env:LOCALAPPDATA\Overwolf",
+    "$UserLocalAppData\Overwolf",
     "$env:ProgramFiles\obs-studio",
     "$env:ProgramFiles\Streamlabs OBS",
     "$env:ProgramData\obs-studio-hook",
     "${env:ProgramFiles(x86)}\RivaTuner Statistics Server",
     "$env:ProgramFiles\NVIDIA Corporation",
     "$env:ProgramData\NVIDIA Corporation",
-    "$env:LOCALAPPDATA\NVIDIA Corporation",
+    "$UserLocalAppData\NVIDIA Corporation",
     "$env:SystemRoot\System32",
     "$env:ProgramFiles\AMD",
     "$env:ProgramFiles\Razer",
@@ -630,7 +1018,7 @@ $LiveHookFeatures = [ordered]@{
     Steam = @{
         Label   = "Steam Overlay / Vulkan Layer"
         Off     = "Steam Library > right-click game > Properties > General > turn off Enable the Steam Overlay while in-game (or block via Bloat & Overlay Blocker tab)."
-        Cost    = "Loses Steam overlay chat, invites, screenshots, or purchase UI."
+        Cost    = "Loses Steam overlay chat, invites, screenshots and purchase UI, and Steam Input: PlayStation, Switch and other controllers can stop working in games that only support Xbox controllers."
         Restart = "Restart the game for a fresh module check."
     }
     Discord = @{
@@ -837,9 +1225,9 @@ $IgnoredForegroundProcesses = @(
 $VulkanKeys = @(
     "HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers",
     "HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers",
-    "HKCU:\SOFTWARE\Khronos\Vulkan\ImplicitLayers",
+    "$UserRegRoot\SOFTWARE\Khronos\Vulkan\ImplicitLayers",
     # The loader reads this one instead for 32-bit games on 64-bit Windows
-    "HKCU:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers"
+    "$UserRegRoot\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers"
 )
 
 # Filled by Update-RtssLocations: RTSS install folders and renamed RTSS hook DLLs (RTSS 7.3.7+)
@@ -858,7 +1246,8 @@ $TargetServicePatterns = @(
     "MSI_*", "MSICenter*", "MysticLight*", "Mystic_Light*", "LightKeeper*", "VoiceControlService",
     "Kingston*", "FuryCtrl*", "FURYcontroller*", "FURY_controller*", "KCCService*",
     "SamsungMagician*", "Samsung Magician*",
-    "ArmouryCrate*", "AsusCertService", "ASUS*", "LightingService*", "ROGLiveService*", "Aac3572MbHal*",
+    # ROG Live Service: Armoury Crate's service, named with spaces ("ROGLiveService*" never matched it). Kept on a ROG Ally (see ROG ALLY).
+    "ArmouryCrate*", "AsusCertService", "ASUS*", "LightingService*", "ROGLiveService*", "ROG Live Service*", "Aac3572MbHal*",
     "Corsair*", "iCUE*",
     "Gigabyte*", "GBT_*", "RGBFusion*", "SelLed*",
     "ASRock*", "AsrPolychrome*",
@@ -943,8 +1332,10 @@ $AmdSoftwarePackagePrefix = "AdvancedMicroDevicesInc-2.AMDRadeonSoftware_"
 # patterns match the package name: AMD Software (Block AMD Software at startup), the Microsoft Copilot app, whose
 # 'Auto start on login' setting starts it in the background at every sign-in, and the two Microsoft Store versions of
 # Claude (Block AI assistant services), the Xbox app, whose 'Launch Xbox when I start my computer' setting does the
-# same (Game launchers), and Microsoft Teams, which starts at every sign-in while its auto-start setting is on
-# (Block Windows extras).
+# same (Game launchers), and Microsoft Teams, which starts at every sign-in while its auto-start setting is on, and the
+# Microsoft Start app's feed provider (MicrosoftStartFeedProvider, the news for Widgets), which starts at every sign-in
+# (both Block Windows extras). MSI Center's Microsoft Store version has no option: its name matches the startup words,
+# so its startup task is blocked by default, like MSI Center's services (Get-UtilityStartupItems).
 $PackagedStartupApps = @(
     @{ Prefix = $AmdSoftwarePackagePrefix; Name = "AMD Software" }
     @{ Prefix = "Microsoft.Copilot_"; Name = "Microsoft Copilot" }
@@ -952,6 +1343,8 @@ $PackagedStartupApps = @(
     @{ Prefix = "AnthropicPBC.Claude_"; Name = "Claude" }
     @{ Prefix = "Microsoft.GamingApp_"; Name = "Xbox app" }
     @{ Prefix = "MSTeams_"; Name = "Microsoft Teams" }
+    @{ Prefix = "Microsoft.StartExperiencesApp_"; Name = "Microsoft Start feed" }
+    @{ Prefix = "9426MICRO-STARINTERNATION.MSICenter_"; Name = "MSI Center" }
 )
 
 # --- GAME LAUNCHERS AT STARTUP (OPT-IN, PER LAUNCHER) ---
@@ -962,10 +1355,10 @@ $DefaultBlockedGameLaunchers = @()
 
 # --- WINDOWS EXTRAS (OPT-IN) ---
 # Windows' own telemetry service and tasks, Widgets / news feed, Phone Link and Search's WebView2 processes in the
-# background, Downloaded Maps Manager, and Microsoft Teams starting with Windows. These change Windows itself, so they
-# are off by default.
+# background, Downloaded Maps Manager, and Microsoft Teams and the Microsoft Start feed app starting with Windows. These
+# change Windows itself, so they are off by default.
 # Change this to $true to block them by default.
-$DefaultBlockWindowsExtras = $false
+$DefaultBlockWindowsExtras = $true
 
 # --- BROWSER AI MODELS (OPT-IN) ---
 # Chrome downloads Google's on-device AI model (Gemini Nano, about 4 GB: OptGuideOnDeviceModel\weights.bin) and Edge
@@ -994,23 +1387,27 @@ $DefaultRgbProtector = $false
 # Exes:      used when no startup entry is found; Args go with them
 # NoLaunch:  the lighting comes from the app's services alone (ASUS LightingService), nothing to start
 # Tested:    confirmed working on real PCs (shown as TESTED in the RGB protector window; the others as NOT TESTED YET)
+# NeedsAdmin: the program only starts with admin rights. When ZeroHook works for an account without them (see
+#            WHOSE ACCOUNT), the RGB protector window and the activity log say upfront that the app is skipped.
+#            Whether an app is skipped is decided when Windows refuses to start its program (Invoke-RgbProtectorApply).
 $RgbProtectorProfiles = [ordered]@{
     "SIGNALRGB" = @{ Name = "SignalRGB"; Match = "signalrgb|vortxengine"; Processes = @("SignalRgb", "SignalRgbLauncher");
-                     Exes = @("$env:LOCALAPPDATA\VortxEngine\SignalRgbLauncher.exe"); Args = ""; Wait = 45; NoLaunch = $false; Tested = $true }
+                     Exes = @("$UserLocalAppData\VortxEngine\SignalRgbLauncher.exe"); Args = ""; Wait = 45; NoLaunch = $false; Tested = $true }
     "ICUE"      = @{ Name = "Corsair iCUE"; Match = "corsair|icue"; Processes = @("iCUE", "iCUEDevicePluginHost");
                      Exes = @("$env:ProgramFiles\Corsair\Corsair iCUE5 Software\iCUE.exe", "$env:ProgramFiles\Corsair\CORSAIR iCUE 4 Software\iCUE.exe",
                               "${env:ProgramFiles(x86)}\Corsair\CORSAIR iCUE Software\iCUE.exe"); Args = ""; Wait = 45; NoLaunch = $false }
     "ARMOURY"   = @{ Name = "ASUS Armoury Crate / Aura"; Match = "armourycrate|armoury crate|lightingservice|aac3572|(?<![a-z])aura(?![a-z])";
                      Processes = @("ArmouryCrate"); Exes = @(); Args = ""; Wait = 30; NoLaunch = $true }
     "OPENRGB"   = @{ Name = "OpenRGB"; Match = "openrgb"; Processes = @("OpenRGB");
-                     Exes = @("$env:ProgramFiles\OpenRGB\OpenRGB.exe", "${env:ProgramFiles(x86)}\OpenRGB\OpenRGB.exe", "$env:LOCALAPPDATA\Programs\OpenRGB\OpenRGB.exe");
+                     Exes = @("$env:ProgramFiles\OpenRGB\OpenRGB.exe", "${env:ProgramFiles(x86)}\OpenRGB\OpenRGB.exe", "$UserLocalAppData\Programs\OpenRGB\OpenRGB.exe");
                      Args = "--startminimized"; Wait = 20; NoLaunch = $false }
     # MSI's LEDKeeper2 is started at sign-in by MSI's own task ("MSI Task Host - LEDKeeper2_Host") and stays running.
     # Block Everything turns that task off like any other startup item. AdoptRunning: if it is already running
     # (the first sign-in before the task was blocked), it is closed instead of being skipped.
+    # NeedsAdmin: LEDKeeper2 only starts with admin rights (without them Windows answers "requires elevation").
     "MSI"       = @{ Name = "MSI Mystic Light"; Match = "ledkeeper2"; Processes = @("LEDKeeper2");
                      Exes = @("${env:ProgramFiles(x86)}\MSI\MSI Center\Mystic Light\LEDKeeper2.exe", "$env:ProgramFiles\MSI\MSI Center\Mystic Light\LEDKeeper2.exe");
-                     Args = ""; Wait = 30; NoLaunch = $false; AdoptRunning = $true; Tested = $true }
+                     Args = ""; Wait = 30; NoLaunch = $false; AdoptRunning = $true; NeedsAdmin = $true; Tested = $true }
     # Gigabyte: RGB Fusion 2 (RGBFusion.exe, GvLedServices) or the RGB part of GIGABYTE Control Center (GCC.exe).
     # Gigabyte boards keep the lighting in the board's own controller after the app is ended, which is how
     # ZeroHook closes it (closing RGB Fusion the normal way can turn the lights off instead).
@@ -1051,9 +1448,23 @@ $RgbInfoOnlyApps = @(
 #                    installs): it shifts and dims static parts of the screen, and blocking it could let
 #                    an OLED panel burn in without the user noticing
 $NeverBlockRegex = '(?i)MSI_OLED|\\OLED Care\\'
+# --- ROG ALLY ---
+# Armoury Crate SE runs a ROG Ally's Command Center and Armoury Crate buttons, Desktop Mode (the controller as a mouse)
+# and the joystick lights, and can't reach its service when that is set to Manual (ASUS forum). ASUS supports
+# Armoury Crate SE only on the ROG Ally series (Ally, Ally X, ROG Xbox Ally and Ally X), so where its service is installed
+# these are kept, whatever the patterns above match: its service, Armoury Crate Control Interface, and ROG Live Service
+# and the Aura lighting service (LightingService), which Armoury Crate SE lists as its parts in its About page, and
+# ROG Screen Manager at sign-in. On every other PC they are blocked as before. What an earlier version blocked of them
+# is put back by Block Everything, Auto-Run and Restore Everything (Restore-ArmouryCrateSeKept).
+$ArmouryCrateSeService = "ArmouryCrateSEService"
+$ArmouryCrateSeKeptServices = @("ArmouryCrateSEService", "ArmouryCrateControlInterface", "ROG Live Service*", "ROGLiveService*", "LightingService*")
+$ArmouryCrateSeKeptRun = @("ROG Screen Manager", "*\ROG Screen Manager\ROGScreenManager.exe*")
 $RgbMsiNote = "MSI Mystic Light: MSI's LEDKeeper2 sets your saved lighting at sign-in and then keeps running in the background (about 120 MB). Block Everything turns it off like the other RGB apps; keep MSI Mystic Light ticked here so your lighting is still set at sign-in."
 $RgbProtectorMinWait = 10
 $RgbProtectorMaxWait = 180
+# A scheduled task's result when its program only starts with admin rights and was started without them:
+# 0x800702E4, Windows' "The requested operation requires elevation" (error 740)
+$RgbNeedsAdminTaskResult = 2147943140
 $RgbTestResultFile = Join-Path $env:TEMP "ZeroHook-RgbTest.json"
 
 # Windows policy settings used by 'Block Windows extras'. DWord items set a policy value and remove it
@@ -1103,18 +1514,18 @@ $WindowsPolicyItems = @(
     [PSCustomObject]@{ Id = "DeviceAppsOff"; Name = "Apps Windows installs by itself when you plug in a device (monitors, mice ...)"; Category = "UPDATERS"; App = "BACKGROUND UPDATERS"
         Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Device Metadata"; ValueName = "PreventDeviceMetadataFromNetwork"; Type = "DWord"; Value = 1 }
     [PSCustomObject]@{ Id = "TipsUser"; Name = "Windows tips for your account (SoftLanding)"; Category = "TELEMETRY"
-        Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; ValueName = "SoftLandingEnabled"; Type = "DWord"; Value = 0 }
+        Path = "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; ValueName = "SoftLandingEnabled"; Type = "DWord"; Value = 0 }
     [PSCustomObject]@{ Id = "TipsUserSetting"; Name = "Get tips and suggestions when using Windows"; Category = "TELEMETRY"
-        Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; ValueName = "SubscribedContent-338389Enabled"; Type = "DWord"; Value = 0 }
+        Path = "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; ValueName = "SubscribedContent-338389Enabled"; Type = "DWord"; Value = 0 }
     # Suggested Store apps Windows installs by itself (Microsoft consumer experiences), the full-screen 'Let's finish
     # setting up your device' prompt and the welcome screen after updates. Microsoft's policy for suggested apps only
     # works on Enterprise and Education, so the account's own switches are set, like the tips above. Part of 'Block telemetry'.
     [PSCustomObject]@{ Id = "SuggestedAppInstalls"; Name = "Suggested apps Windows installs by itself"; Category = "TELEMETRY"
-        Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; ValueName = "SilentInstalledAppsEnabled"; Type = "DWord"; Value = 0 }
+        Path = "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; ValueName = "SilentInstalledAppsEnabled"; Type = "DWord"; Value = 0 }
     [PSCustomObject]@{ Id = "FinishSetupScreen"; Name = "'Finish setting up your device' screen after updates"; Category = "TELEMETRY"
-        Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement"; ValueName = "ScoobeSystemSettingEnabled"; Type = "DWord"; Value = 0 }
+        Path = "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement"; ValueName = "ScoobeSystemSettingEnabled"; Type = "DWord"; Value = 0 }
     [PSCustomObject]@{ Id = "WelcomeScreen"; Name = "Windows welcome screen after updates"; Category = "TELEMETRY"
-        Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; ValueName = "SubscribedContent-310093Enabled"; Type = "DWord"; Value = 0 }
+        Path = "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"; ValueName = "SubscribedContent-310093Enabled"; Type = "DWord"; Value = 0 }
     # On-device AI models the browsers download by themselves (opt-in 'Browser AI models'). This policy can't be set as
     # Recommended like the Edge items above, so the browsers' own setting is locked while it is on.
     [PSCustomObject]@{ Id = "ChromeAiModel"; Name = "Chrome downloading its on-device AI model (Gemini Nano, about 4 GB)"; Category = "BROWSERAI"; App = "BROWSER AI MODELS"
@@ -1129,7 +1540,7 @@ $WindowsPolicyItems = @(
     [PSCustomObject]@{ Id = "PrivacyAdId"; Name = "Advertising ID for personalized ads in apps"; Category = "PRIVACY"; App = "PRIVACY"
         Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo"; ValueName = "DisabledByGroupPolicy"; Type = "DWord"; Value = 1 }
     [PSCustomObject]@{ Id = "PrivacyTailored"; Name = "Tailored experiences (tips, ads and offers based on your diagnostic data)"; Category = "PRIVACY"; App = "PRIVACY"
-        Path = "HKCU:\Software\Policies\Microsoft\Windows\CloudContent"; ValueName = "DisableTailoredExperiencesWithDiagnosticData"; Type = "DWord"; Value = 1 }
+        Path = "$UserRegRoot\Software\Policies\Microsoft\Windows\CloudContent"; ValueName = "DisableTailoredExperiencesWithDiagnosticData"; Type = "DWord"; Value = 1 }
     [PSCustomObject]@{ Id = "PrivacyFeedback"; Name = "Windows asking for your feedback"; Category = "PRIVACY"; App = "PRIVACY"
         Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection"; ValueName = "DoNotShowFeedbackNotifications"; Type = "DWord"; Value = 1 }
     [PSCustomObject]@{ Id = "PrivacyActivity"; Name = "Activity history"; Category = "PRIVACY"; App = "PRIVACY"
@@ -1160,8 +1571,9 @@ $OptionalBlockCategories = [ordered]@{
         # Autodesk CER Service sends Autodesk crash reports; the Autodesk apps and their licensing are not touched
         # AUEPLauncher is AMD's User Experience Program data uploader; \StartAUEP starts that program at logon
         Services = @("HpTouchpointAnalyticsService", "Autodesk CER Service", "AUEPLauncher")
-        # AF_counter_* / AF_uuid_* are AppsFlyer tracking IDs some apps write into the Run key (they are not programs)
-        Run      = @("AF_counter_*", "AF_uuid_*")
+        # AF_counter_* / AF_uuid_* are AppsFlyer tracking IDs some apps write into the Run key (they are not programs).
+        # StartAUEP: the AMD User Experience Program's startup entry (AUEPMaster.exe), next to its \StartAUEP task.
+        Run      = @("AF_counter_*", "AF_uuid_*", "StartAUEP")
         # "*Default Browser Agent*" also covers Firefox-based browsers such as Zen and LibreWolf
         # Windows' own Customer Experience Improvement Program and Feedback tasks only collect usage data, and the
         # SoftLanding tasks only schedule tips, suggestions and promotions, so they are here (on by default) and
@@ -1214,7 +1626,10 @@ $OptionalBlockCategories = [ordered]@{
                      "\Microsoft\VisualStudio\Updates\*",
                      # HidHide's updater: the daily task of HidHide 1.5.212 and later (nefarius_HidHide_Updater) and the
                      # daily task of older versions (HidHide_Updater, Advanced Installer's updater)
-                     "\nefarius_*_Updater*", "\HidHide_Updater*")
+                     "\nefarius_*_Updater*", "\HidHide_Updater*",
+                     # Zen Browser's background update (Firefox's, under Zen's name) and Vivaldi's daily update check
+                     # (update_notifier.exe). Both browsers still update when opened.
+                     "\Mozilla\Zen Background Update*", "\VivaldiUpdateCheck-*")
     }
     WINDOWS = @{
         Label    = "Block Windows extras"
@@ -1223,7 +1638,9 @@ $OptionalBlockCategories = [ordered]@{
         Services = @("DiagTrack", "MapsBroker")
         # MSTeams_*: Microsoft Teams' startup task (TeamsTfwStartupTask, see Get-PackagedStartupItems). Teams still opens
         # normally when started; people who need it running for work calls and chats can leave this unticked.
-        Run      = @("MSTeams_*")
+        # Microsoft.StartExperiencesApp_*: the Microsoft Start app's feed provider (MicrosoftStartFeedProvider), which
+        # starts at every sign-in to fetch news for Widgets.
+        Run      = @("MSTeams_*", "Microsoft.StartExperiencesApp_*")
         # Windows telemetry tasks that other parts of Windows use (the Compatibility Appraiser is part of
         # checking a PC for big Windows updates), so they stay opt-in. Widgets / news feed and Phone Link are
         # Windows policy settings ($WindowsPolicyItems).
@@ -1312,8 +1729,12 @@ $StartupUtilityKeywords = @(
     "logitech download assistant", "logi download assistant", "logilda", "logi_download_assistant", "logidownloadassistant",
     "razer", "synapse", "cortex",
     "steelseries",
+    # HyperX NGENUITY (HyperX keyboards, mice and headsets)
+    "ngenuity",
     "openrgb", "signalrgb",
     "onedrive", "dropbox", "adobe", "creative cloud",
+    # Google Drive for desktop: its startup entry GoogleDriveFS, in Program Files\Google\Drive File Stream
+    "googledrivefs", "drive file stream",
     "vgn hub", "vgnhub", "atk hub", "atkhub",
     "bluestacks services", "bluestacksservices",
     "opera gx browser assistant", "browser_assistant.exe",
@@ -1351,7 +1772,7 @@ $StartupKeywordRegex = (@($StartupUtilityKeywords | ForEach-Object {
 }) -join "|")
 
 $StartupLocations = @(
-    @{ Run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"; Approved = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" },
+    @{ Run = "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Run"; Approved = "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" },
     @{ Run = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run"; Approved = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" },
     @{ Run = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"; Approved = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32" }
 )
@@ -1360,7 +1781,8 @@ function Get-EffectiveStartupLocations {
     $locs = [System.Collections.Generic.List[object]]::new()
     foreach ($l in $StartupLocations) { [void]$locs.Add($l) }
     $isSys = ($env:USERNAME -eq "SYSTEM") -or ([System.Security.Principal.WindowsIdentity]::GetCurrent().IsSystem)
-    if ($isSys) {
+    # Under SYSTEM every signed-in account's Run key is listed too, unless this run works for one account (see WHOSE ACCOUNT)
+    if ($isSys -and -not $Script:UserContext.Other) {
         if (-not (Get-PSDrive -Name "HKU" -ErrorAction SilentlyContinue)) {
             try { New-PSDrive -Name "HKU" -PSProvider Registry -Root "HKEY_USERS" -ErrorAction SilentlyContinue | Out-Null } catch { Write-DiagnosticSkip -Source "STARTUP" -Context "Mount HKEY_USERS drive" -Target "HKU" -ErrorRecord $_ }
         }
@@ -1377,23 +1799,35 @@ function Get-EffectiveStartupLocations {
     return $locs.ToArray()
 }
 
+# The Startup folder of the account ZeroHook works for (see WHOSE ACCOUNT), and the one for all users
 $StartupFolderPaths = @(
-    "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup",
+    $UserStartupFolder,
     "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup"
 )
 $StartupBackupDir       = "$env:ProgramData\ZeroHook_StartupBackup"
+# A shortcut moved out of a Startup folder waits in a subfolder of that: Common for the all-users Startup folder,
+# User for the account's own. Working for another account (see WHOSE ACCOUNT), that account's shortcuts get a
+# subfolder with its SID instead, so they can't end up in the Startup folder of the account ZeroHook runs as. The
+# first name is where a shortcut is moved to; all of them are looked in.
+$StartupBackupUserSubs  = @("User")
+if ($Script:UserContext.Sid) {
+    if ($Script:UserContext.Other) { $StartupBackupUserSubs = @("User-$($Script:UserContext.Sid)") }
+    else { $StartupBackupUserSubs = @("User", "User-$($Script:UserContext.Sid)") }
+}
 $LocalInstallDir        = "$env:ProgramData\ZeroHook"
 $LocalScriptPath        = Join-Path $LocalInstallDir "ZeroHook.ps1"
 # Auto-Run starts this copy of the exe: only admins can change it, unlike Downloads or the Desktop, where any
 # program could replace ZeroHook.exe and get admin rights at the next sign-in
 $LocalExePath           = Join-Path $LocalInstallDir "ZeroHook.exe"
-$UserConfigDir          = Join-Path $env:LOCALAPPDATA "ZeroHook"
+$UserConfigDir          = $Script:OwnDataDir
 $ExclusionsFile         = Join-Path $UserConfigDir "exclusions.json"
 $SharedExclusionsFile   = Join-Path $LocalInstallDir "exclusions.json"
 $RoamingExclusionsFile  = Join-Path $env:APPDATA "ZeroHook\exclusions.json"
 $LegacyExclusionsFile   = Join-Path $StartupBackupDir "exclusions.json"
 $SettingsFile           = Join-Path $UserConfigDir "settings.json"
 $SharedSettingsFile     = Join-Path $LocalInstallDir "settings.json"
+# How each item was right before ZeroHook first changed it, so Restore can put it back that way (see UNDO RECORD)
+$UndoRecordFile         = Join-Path $LocalInstallDir "undo-record.txt"
 # Installed games from the last store scan. Used at launch so the window is ready sooner; refreshed
 # in a quiet moment after launch when older than $StoreCacheMaxHours, and by Full Rescan.
 $StoreCacheFile         = Join-Path $UserConfigDir "store-games.json"
@@ -1410,7 +1844,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.2.0"
+$AppVersion             = "1.2.1"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -1434,6 +1868,39 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.2.1"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "Restore now puts things back the way they were. ZeroHook notes how each item was right before it first blocks it: a service's start type and whether it was running, the Game DVR and Game Bar values, and a Windows or browser setting's earlier value. Restore Everything, Restore Selected..., unticking an option and the Exclusions List put the item back like that, so a service that was Manual goes back to Manual instead of Automatic.",
+                "Restore Everything leaves alone what was already off before ZeroHook, because ZeroHook never changed it. Its window says how many items go back, and has a tick box to switch on the ones that were already off as well. Restore Selected... lists those as 'Was off': the quick selects skip them, and you can still tick them yourself. Items that a version before 1.2.1 blocked were never noted, so they are switched on as before, and Restore Everything says how many there are.",
+                "If your Windows account isn't an administrator, you type an admin's password when ZeroHook starts, and Windows runs ZeroHook as that admin account. ZeroHook now works for your account all the same, the one that is signed in: your own startup apps, Store apps' startup tasks, Game DVR, the settings Windows keeps per account and the overlays in your own folders (Discord's, for example) are blocked and restored, and Auto-Run starts when you sign in. Before, all of that went to the admin account and yours stayed as it was. The activity log says so at launch. RGB protector starts your RGB apps as your account; an app whose program needs admin rights, such as MSI Mystic Light, can't be started that way and is skipped. To undo what an earlier version changed in the admin account, sign in as that account, open ZeroHook and use Restore.",
+                "Auto-Run is now per Windows account. Each account that uses ZeroHook has its own Auto-Run, which starts when that account signs in and re-applies its blocks, and turning Auto-Run on or off in one account leaves the others' as they are. Before, a PC had a single Auto-Run that ran only at the sign-in of the account that turned it on, so on a PC with several accounts the others' own startup apps, Game DVR and per-account settings weren't re-applied. If another account has Auto-Run on and yours hasn't, the activity log says so at launch, and both Block buttons turn yours on as usual. Restore Everything turns Auto-Run off for every account, and its window says so. When two accounts sign in close together, their Auto-Runs take turns.",
+                "Defender Exclusions: new tick box, 'Excluding a folder also excludes its game executables', on by default. + Exclude Folder on a library, Exclude All Libraries and + Folder on a game then also exclude every .exe of each detected game in that folder (the files the game's Executables window lists), so Defender also doesn't scan what those games open while they run, and removing such a folder's exclusion also removes the .exe exclusions ZeroHook added for the games in it. Untick it to exclude only folders."
+            )
+            "Improved" = @(
+                "Block Windows extras is now on by default for new installs, as the welcome window already suggests. If you already use ZeroHook, your setting stays as it was.",
+                "Defender Exclusions: Remove ZeroHook Exclusions, Remove Selected... and the tab's other long actions show a progress bar in the tab's message bar, and many exclusions are removed with fewer calls to Defender.",
+                "Guide: new tip, Controllers in Steam games. Steam Input runs through the Steam overlay, so while ZeroHook blocks the overlay a PlayStation, Switch or other controller can stop working in games that only support Xbox controllers. The tip says how to keep the overlay, and how to turn Steam Input off for one game. Live DLL Hooks' note on the Steam overlay says so too.",
+                "Windows Errors now names two more blue screens that come from the graphics driver, VIDEO_SCHEDULER_INTERNAL_ERROR and VIDEO_MEMORY_MANAGEMENT_INTERNAL, and says what usually causes them: the driver itself, or an unstable graphics card overclock or undervolt.",
+                "New items: Google Drive starting with Windows (in the Cloud storage quick select, with OneDrive and Dropbox), HyperX NGENUITY starting with Windows, and the Microsoft Store version of MSI Center starting with Windows (ZeroHook already set MSI Center's services to Manual).",
+                "Block Windows extras now also stops the Microsoft Start feed app starting with Windows, and Block telemetry the AMD User Experience Program's startup entry (its task and service were already covered). Block background updaters now also covers Zen Browser's background update and Vivaldi's update check; both browsers still update when you open them."
+            )
+            "Fixed" = @(
+                "The update window cut the release notes off after a few lines, with no way to scroll. It now shows them in full and scrolls when they're long.",
+                "With ZeroHook running as an admin account other than yours, Share System Scan saved its zip on that account's Desktop and Windows then said 'Location is not available'. The zip and Save Report's file now go on your own Desktop, or where you choose, and Open Logs says where the logs are instead of failing.",
+                "In that case your own user name could show in the log file, reports and scans. It's now hidden too, as %SIGNEDINUSER%.",
+                "Share System Scan, the log file and reports could show part of your user name when a program used the short form of your user folder (such as C:\Users\JOHNSM~1). That's hidden now too.",
+                "Windows Errors didn't add the GameInput note to errors of Xbox Service, the name newer GameInput versions use for XBOX Input Service. It does now.",
+                "RGB protector's line in the log file now says how each app was started: as admin, or without admin rights. That part was missing.",
+                "Some services showed their name twice, as in 'Microsoft Edge Update Service (edgeupdatem) (edgeupdatem)', in the activity log, the log file and the Restore Everything window, because Windows' own name for them already ends with it. It shows once now.",
+                "ROG Ally: Block Everything set Armoury Crate SE's services to Manual, like Armoury Crate's on other PCs, but on a ROG Ally they run the Command Center and Armoury Crate buttons, Desktop Mode and the joystick lights. Where Armoury Crate SE is installed (ASUS supports it only on the ROG Ally series), ZeroHook now keeps its service, Armoury Crate Control Interface, ROG Live Service, the Aura lighting service and ROG Screen Manager. If an earlier version blocked them, Block Everything, Auto-Run and Restore Everything put them back.",
+                "ROG Live Service, part of Armoury Crate, was never blocked on other PCs: Windows names it with spaces, which ZeroHook's list didn't expect. It's set to Manual like the rest of Armoury Crate now.",
+                "A program kept in your OneDrive or Dropbox folder (in Documents, for example, when OneDrive backs it up) was blocked at startup as if it were OneDrive or Dropbox. Those folders' names in a program's path no longer count; OneDrive and Dropbox themselves are still blocked."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.2.0"
         Date     = "December 2026"
@@ -1712,7 +2179,7 @@ $PatchNotes = @(
 )
 
 # --- DIAGNOSTIC LOGGING ---
-$LogDir                 = Join-Path $env:LOCALAPPDATA "ZeroHook\Logs"
+$LogDir                 = Join-Path $Script:OwnDataDir "Logs"
 $GuiLogFile             = Join-Path $LogDir "zerohook-current.log"
 # The scheduled run writes to its own file, so a later GUI session cannot push it out of the log
 $AutoBlockLogFile       = Join-Path $LogDir "zerohook-autoblock.log"
@@ -1741,6 +2208,28 @@ $ChangeJournalSources   = @{
     UPDATE     = '^(Installed |Auto-Run updated |Auto-Run is installing )'
     RESTORE    = '^(User confirmed Restore Everything|Restoring \d+ selected)'
     DEFENDER   = '^(Added|Removed) Defender '
+}
+# Whether ZeroHook was used on this PC before this session. Read here, before anything is written: the option
+# defaults further down save settings.json on a new install too. The first-launch welcome and the undo record go by it.
+$Script:SettingsExistedAtLoad = [bool]((Test-Path -LiteralPath $SettingsFile) -or (Test-Path -LiteralPath $SharedSettingsFile))
+$Script:UsedBeforeAtLoad = $Script:SettingsExistedAtLoad
+foreach ($usedPath in @($ExclusionsFile, $SharedExclusionsFile, $RoamingExclusionsFile, $LegacyExclusionsFile, $StartupBackupDir, $LocalScriptPath, $LocalExePath, $ChangeJournalFile)) {
+    if (-not $Script:UsedBeforeAtLoad -and $usedPath -and (Test-Path -LiteralPath $usedPath)) { $Script:UsedBeforeAtLoad = $true }
+}
+# The same for this Windows account alone, from the files ZeroHook keeps per account: the undo record looks at each
+# account once, and another account may have started it
+$Script:AccountUsedBeforeAtLoad = $false
+foreach ($usedPath in @($SettingsFile, $ExclusionsFile, $RoamingExclusionsFile, $ChangeJournalFile)) {
+    if (-not $Script:AccountUsedBeforeAtLoad -and $usedPath -and (Test-Path -LiteralPath $usedPath)) { $Script:AccountUsedBeforeAtLoad = $true }
+}
+# Working for another account (see WHOSE ACCOUNT): what counts is whether that account ran ZeroHook itself before.
+# Versions before 1.2.1 never changed its own items when they were started with another account's admin password.
+if ($Script:UserContext.Other) {
+    $Script:AccountUsedBeforeAtLoad = $false
+    foreach ($usedPath in @((Join-Path $UserLocalAppData "ZeroHook\settings.json"), (Join-Path $UserLocalAppData "ZeroHook\exclusions.json"),
+                            (Join-Path $UserAppData "ZeroHook\exclusions.json"), (Join-Path $UserLocalAppData "ZeroHook\Logs\zerohook-changes.log"))) {
+        if (-not $Script:AccountUsedBeforeAtLoad -and (Test-Path -LiteralPath $usedPath)) { $Script:AccountUsedBeforeAtLoad = $true }
+    }
 }
 # Flight recorder: detailed (DEBUG) lines are only written in Debug Mode, but the last ones are kept in memory
 # and the next error writes them first, so most errors come with what led up to them
@@ -1775,10 +2264,30 @@ function Hide-Username {
     param([string]$Text)
     if ([string]::IsNullOrEmpty($Text)) { return "" }
     $out = $Text
-    if ($env:USERPROFILE) {
+    # Other accounts first (see WHOSE ACCOUNT). The signed-in account, when ZeroHook runs as another one or works
+    # for it from Auto-Run: its profile folder and name become %SIGNEDINUSER%, so a report still tells the two
+    # accounts apart. For Auto-Run under SYSTEM also the admin account whose ZeroHook files it uses: %USERNAME%, as
+    # in the window's own log.
+    foreach ($mask in @($Script:OtherAccountMasks)) {
+        if (-not $mask) { continue }
+        $ph = [string]$mask.Placeholder
+        if ($mask.Profile) { $out = $out -ireplace ([regex]::Escape([string]$mask.Profile) + '(?![\w.-])'), "C:\Users\$ph" }
+        foreach ($name in @($mask.Names)) {
+            if (-not $name) { continue }
+            $nameEsc = [regex]::Escape([string]$name)
+            $out = $out -ireplace ("(?i)(\\Users\\)" + $nameEsc + "(\\|$)"), "`$1$ph`$2"
+            $out = $out -ireplace ("(?i)(?<![\w%\\/:.-])[\w.-]+\\" + $nameEsc + "(?![\w%])"), "%COMPUTERNAME%\$ph"
+            if (([string]$name).Length -ge 3) { $out = $out -ireplace ("(?i)(?<![\w%])" + $nameEsc + "(?![\w%])"), $ph }
+        }
+    }
+    # The account ZeroHook runs as. Not under SYSTEM: its name and folder say nothing about a person, and "SYSTEM"
+    # is a word logs use
+    if ($env:USERPROFILE -and -not $Script:RunsAsSystem) {
         $out = $out -ireplace [regex]::Escape($env:USERPROFILE), "C:\Users\%USERNAME%"
     }
-    if ($env:USERNAME) {
+    # The short 8.3 form of a profile folder (C:\Users\JOHNSM~1\...), which some programs use for Temp paths
+    $out = $out -ireplace '(\\Users\\)[^\\~\s"]{1,6}~\d{1,3}(?=[\\",\s]|$)', '$1%USERNAME%'
+    if ($env:USERNAME -and -not $Script:RunsAsSystem) {
         $userEsc = [regex]::Escape($env:USERNAME)
         $out = $out -ireplace ("(?i)(\\Users\\)" + $userEsc + "(\\|$)"), "`$1%USERNAME%`$2"
         # Account names such as DESKTOP-ABC\John or AzureAD\John
@@ -1793,7 +2302,25 @@ function Hide-Username {
     }
     # Account SIDs identify the machine; keep only the well-known prefix and the RID
     $out = $out -replace 'S-1-5-21-\d+-\d+-\d+-(\d+)', 'S-1-5-21-x-x-x-$1'
+    # A work or school account's SID is the account's ID in four parts
+    $out = $out -replace 'S-1-12-1-\d+-\d+-\d+-\d+', 'S-1-12-1-x-x-x-x'
     return $out
+}
+
+# An account's name for the screen and the log, without its PC or domain: the placeholder Hide-Username gives it, and
+# "another account" for an account Hide-Username doesn't hide (any third account on this PC)
+function Get-AccountNameForLog {
+    param([string]$Account)
+    $shown = (Hide-Username "$Account") -replace '^.*\\', ''
+    if ($shown -match '^%(USERNAME|SIGNEDINUSER)%$') { return $shown }
+    return "another account"
+}
+
+# An Auto-Run task's arguments for the screen and reports: user names hidden, also the one in the -DataDir folder of
+# an account Hide-Username doesn't hide (the admin account that set the task up, seen from another account)
+function Get-MaskedTaskArguments {
+    param([string]$Arguments)
+    return ((Hide-Username "$Arguments") -replace '(?i)(-DataDir\s+"[A-Za-z]:\\Users\\)(?!%)[^\\"]+', '$1%OTHERUSER%')
 }
 
 function Format-DiagnosticLine {
@@ -2054,12 +2581,19 @@ function Write-DiagnosticSkip {
     Write-DiagnosticLog -Level "DEBUG" -Source $Source -Message "Handled: $detail"
 }
 
+# Auto-Run for bug reports: the task of the account ZeroHook works for, and how many other accounts have one (see
+# AUTO-RUN TASKS)
 function Get-ScheduledTaskDiagInfo {
+    $others = 0
     try {
-        $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        $autoRunTasks = @(Get-AutoRunTasks)
+        $t = Get-AccountAutoRunTask -Tasks $autoRunTasks
+        $others = @(Get-OtherAutoRunTasks -Tasks $autoRunTasks).Count
         if (-not $t) {
             return [PSCustomObject]@{
                 State          = "NotRegistered"
+                Name           = "N/A"
+                OtherAccounts  = $others
                 LastRunTime    = "N/A"
                 LastTaskResult = "N/A"
                 Execute        = "N/A"
@@ -2067,20 +2601,24 @@ function Get-ScheduledTaskDiagInfo {
                 WorkingDir     = "N/A"
             }
         }
-        $info = Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction SilentlyContinue
+        $info = Get-ScheduledTaskInfo -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue
         $act = $t.Actions | Select-Object -First 1
         return [PSCustomObject]@{
             State          = "$($t.State)"
+            Name           = Hide-Username "$($t.TaskName)"
+            OtherAccounts  = $others
             LastRunTime    = if ($info -and $info.LastRunTime) { "$($info.LastRunTime)" } else { "N/A" }
             LastTaskResult = if ($info) { "$($info.LastTaskResult)" } else { "N/A" }
             Execute        = if ($act) { Hide-Username ([string]$act.Execute) } else { "N/A" }
-            Arguments      = if ($act) { Hide-Username ([string]$act.Arguments) } else { "N/A" }
+            Arguments      = if ($act) { Get-MaskedTaskArguments ([string]$act.Arguments) } else { "N/A" }
             WorkingDir     = if ($act -and $act.WorkingDirectory) { Hide-Username ([string]$act.WorkingDirectory) } else { "N/A" }
         }
     } catch {
         Write-DiagnosticSkip -Source "TASK" -Context "Query scheduled task" -Target $TaskName -ErrorRecord $_
         return [PSCustomObject]@{
             State          = "QueryFailed ($($_.Exception.GetBaseException().Message))"
+            Name           = "N/A"
+            OtherAccounts  = $others
             LastRunTime    = "N/A"
             LastTaskResult = "N/A"
             Execute        = "N/A"
@@ -2176,6 +2714,73 @@ function Get-EnvironmentSummary {
     }
 }
 
+# --- SIGNED-IN ACCOUNT: FILES AND FILE EXPLORER ---
+# When ZeroHook runs as another account than the one that is signed in (see WHOSE ACCOUNT), File Explorer and the
+# desktop still belong to the signed-in account, and Windows doesn't let that account open the profile folder of the
+# account ZeroHook runs as, where ZeroHook's own files are.
+
+# Where ZeroHook puts a file for the user (a system scan, a copy of a saved report): the Desktop of the account that
+# is signed in. That is ZeroHook's own Desktop, unless ZeroHook runs as another account. "" when that account's
+# Desktop isn't known.
+function Get-UserFilesFolder {
+    $acc = $Script:SignedInAccount
+    if ($acc -and $acc.Differs) { return [string]$acc.Desktop }
+    $desktop = [Environment]::GetFolderPath("Desktop")
+    if (-not $desktop -or -not (Test-Path -LiteralPath $desktop)) { $desktop = $env:USERPROFILE }
+    return $desktop
+}
+
+# False when File Explorer can't open a path for the user: ZeroHook runs as another account than the signed-in one,
+# and the path is in the profile folder of the account ZeroHook runs as
+function Test-ExplorerCanOpen {
+    param([string]$Path)
+    $acc = $Script:SignedInAccount
+    if (-not $acc -or -not $acc.Differs -or -not $env:USERPROFILE) { return $true }
+    $own = "$env:USERPROFILE".TrimEnd('\')
+    $target = "$Path".TrimEnd('\')
+    return -not ($target.Equals($own, [System.StringComparison]::OrdinalIgnoreCase) -or $target.StartsWith($own + '\', [System.StringComparison]::OrdinalIgnoreCase))
+}
+
+# Shows a file (-Select) or a folder in File Explorer. Where the signed-in account isn't allowed in (see
+# Test-ExplorerCanOpen), says so and where it is, instead of Windows' "Location is not available".
+function Open-InExplorer {
+    param([string]$Path, [switch]$Select, [string]$Hint = "")
+    if (-not (Test-ExplorerCanOpen -Path $Path)) {
+        Write-DiagnosticLog -Level "INFO" -Source "UI" -Message "Not shown in File Explorer: it is in the folder of the account ZeroHook runs as, which the signed-in account can't open | $Path"
+        try {
+            [void](Show-ZeroHookMessage -Title "File Explorer" -Kind Info -Heading "The account that is signed in can't open this folder" `
+                -Text ("ZeroHook runs as the admin account whose password was typed at the Windows prompt, and this is in that account's folder:`n`n$(Get-UserNameDisplayText $Path)`n`nWindows doesn't let another account open it in File Explorer." + $(if ($Hint) { "`n`n$Hint" } else { "" })))
+        } catch { }
+        return $false
+    }
+    try {
+        $arg = if ($Select) { "/select,`"$Path`"" } else { "`"$Path`"" }
+        Start-Process -FilePath "explorer.exe" -ArgumentList $arg | Out-Null
+        return $true
+    } catch {
+        Write-DiagnosticSkip -Source "UI" -Context "Open File Explorer" -Target $Path -ErrorRecord $_
+        return $false
+    }
+}
+
+# One line for the log, bug reports and system scans when ZeroHook runs as another account than the one it works
+# for, or than the one that is signed in. Nothing otherwise. %USERNAME% is the account ZeroHook runs as (for Auto-Run
+# under SYSTEM: the admin account whose ZeroHook files it uses), %SIGNEDINUSER% the signed-in account.
+function Get-SignedInAccountReportLine {
+    $ctx = $Script:UserContext
+    if ($AutoBlock) {
+        if (-not $ctx -or -not $ctx.Wanted) { return }
+        if ($ctx.Other) { return "Accounts: Auto-Run runs as SYSTEM and works for %SIGNEDINUSER%, an account without admin rights: per-account items are %SIGNEDINUSER%'s. Options and logs are those of %USERNAME%, the admin account that set Auto-Run up." }
+        return "Accounts: Auto-Run was set up for %SIGNEDINUSER%, an account without admin rights, but can't work on it: $(Hide-Username "$($ctx.Problem)")."
+    }
+    $acc = $Script:SignedInAccount
+    if (-not $acc -or -not $acc.Differs) { return }
+    if ($ctx -and $ctx.Other) {
+        return "Accounts: ZeroHook runs as %USERNAME% (an admin's password typed at the UAC prompt) and works for %SIGNEDINUSER%, the signed-in account (found from $($acc.Source)): per-account items are %SIGNEDINUSER%'s, and Auto-Run starts at its sign-in. Options and logs are kept with %USERNAME%."
+    }
+    return "Accounts: ZeroHook runs as %USERNAME% (an admin's password typed at the UAC prompt); signed in: %SIGNEDINUSER% (found from $($acc.Source)). ZeroHook can't work on that account ($(if ($ctx) { Hide-Username "$($ctx.Problem)" })), so per-account changes go to %USERNAME%, and Auto-Run starts at its sign-in."
+}
+
 Write-DiagnosticLog -Level "INFO" -Source "SESSION" -Message "Session started | Version=$AppDisplayVersion | SessionId=$Script:SessionId | PID=$PID | Mode=$(if ($AutoBlock) { '-AutoBlock' } elseif ($RgbTest) { '-RgbTest' } else { 'GUI' }) | Debug=$(Get-DebugStateText)" -ForceTrim
 if ($Script:DebugFlagAtStart.Expired) {
     Write-DiagnosticLog -Level "INFO" -Source "SESSION" -Message "Saved debug mode expired at $($Script:DebugFlagAtStart.ExpiresUtc.ToString('yyyy-MM-dd HH:mm'))Z and was switched off."
@@ -2184,6 +2789,11 @@ if ($Script:DebugFlagAtStart.Expired) {
 }
 $initEnv = Get-EnvironmentSummary
 Write-DiagnosticLog -Level "INFO" -Source "ENV" -Message "OS=$($initEnv.OsInfo) ($($initEnv.Arch)) | PS=$($initEnv.PsVer) | Culture=$($initEnv.Culture) | Admin=$($initEnv.IsAdmin) | Exe=$($initEnv.ExePath) | Script=$($initEnv.ScriptPath)" -ForceTrim
+$accountLine = Get-SignedInAccountReportLine
+if ($accountLine) { Write-DiagnosticLog -Level $(if ($Script:UserContext.Problem) { "WARN" } else { "INFO" }) -Source "ENV" -Message $accountLine -ForceTrim }
+if ($Script:DataDirProblem) {
+    Write-DiagnosticLog -Level "WARN" -Source "ENV" -Message "Auto-Run's files: $($Script:DataDirProblem). This run keeps its log in $LogDir and takes the options from $LocalInstallDir." -ForceTrim
+}
 
 # --- ELEVATION CHECK ---
 # Every block/restore action needs Administrator rights; without them most of them fail.
@@ -2584,9 +3194,9 @@ function Get-EpicGames {
         }
     }
 
-    $eglv2Jsonl = Join-Path $env:LOCALAPPDATA "com.epicgames.eglv2\installations.jsonl"
+    $eglv2Jsonl = Join-Path $UserLocalAppData "com.epicgames.eglv2\installations.jsonl"
     if (Test-Path -LiteralPath $eglv2Jsonl) {
-        $catalogCachePath = Join-Path $env:LOCALAPPDATA "com.epicgames.eglv2\cache\prod\catalog-cache.json"
+        $catalogCachePath = Join-Path $UserLocalAppData "com.epicgames.eglv2\cache\prod\catalog-cache.json"
         $catalogItems = $null
         if (Test-Path -LiteralPath $catalogCachePath) {
             try {
@@ -2620,7 +3230,7 @@ function Get-EpicGames {
                 $name = ""
 
                 if ($artifactId) {
-                    $uninstKey = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\EpicGames-$artifactId"
+                    $uninstKey = "$UserRegRoot\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\EpicGames-$artifactId"
                     $name = Get-RegistryStringValue -Path $uninstKey -Names @("DisplayName")
                 }
 
@@ -2815,7 +3425,7 @@ function Get-EaGames {
         }
     }
 
-    $eaAppData = Join-Path $env:LOCALAPPDATA "Electronic Arts\EA Desktop"
+    $eaAppData = Join-Path $UserLocalAppData "Electronic Arts\EA Desktop"
     if (Test-Path -LiteralPath $eaAppData) {
         # -LiteralPath: a Windows user name with [ ] in it would be read as a wildcard
         $cfgFiles = @(Get-ChildItem -LiteralPath $eaAppData -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq ".ini" -or $_.Extension -eq ".json" })
@@ -2882,7 +3492,7 @@ function Get-UbisoftGames {
         }
     }
 
-    $settingsYml = Join-Path $env:LOCALAPPDATA "Ubisoft Game Launcher\settings.yml"
+    $settingsYml = Join-Path $UserLocalAppData "Ubisoft Game Launcher\settings.yml"
     if (Test-Path -LiteralPath $settingsYml) {
         try {
             $lines = Get-Content -LiteralPath $settingsYml -Encoding UTF8 -ErrorAction Stop
@@ -2982,7 +3592,7 @@ function Get-BattleNetGames {
     $scanRoots = [System.Collections.Generic.List[string]]::new()
     $seenRoots = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
-    $bnetCfg = Join-Path $env:APPDATA "Battle.net\Battle.net.config"
+    $bnetCfg = Join-Path $UserAppData "Battle.net\Battle.net.config"
     if (Test-Path -LiteralPath $bnetCfg) {
         try {
             $cfgObj = Get-Content -LiteralPath $bnetCfg -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
@@ -3206,7 +3816,11 @@ function Save-StoreGamesCache {
     try {
         if (-not (Test-Path -LiteralPath $UserConfigDir)) { [void][System.IO.Directory]::CreateDirectory($UserConfigDir) }
         $rows = @($Script:DetectedStoreGames | ForEach-Object { [PSCustomObject]@{ Store = $_.Store; Name = $_.Name; InstallPath = $_.InstallPath; LaunchUri = $_.LaunchUri; Id = $_.Id } })
-        $json = ConvertTo-Json -InputObject ([PSCustomObject]@{ SavedUtc = [DateTime]::UtcNow.ToString("o"); Version = $AppDisplayVersion; Schema = $Script:StoreCacheSchema; Games = $rows }) -Depth 4 -Compress
+        $cache = [ordered]@{ SavedUtc = [DateTime]::UtcNow.ToString("o"); Version = $AppDisplayVersion; Schema = $Script:StoreCacheSchema; Games = $rows }
+        # Found while working for another account (see WHOSE ACCOUNT): noted, because some launchers keep their game
+        # lists in the account's own folders
+        if ($Script:UserContext.Other) { $cache["For"] = [string]$Script:UserContext.Sid }
+        $json = ConvertTo-Json -InputObject ([PSCustomObject]$cache) -Depth 4 -Compress
         [System.IO.File]::WriteAllText($StoreCacheFile, $json, (New-Object System.Text.UTF8Encoding($false)))
     } catch { Write-DiagnosticSkip -Source "STORE" -Context "Save store games cache" -Target $StoreCacheFile -ErrorRecord $_ }
 }
@@ -3219,6 +3833,10 @@ function Import-StoreGamesCache {
         # A different ZeroHook version or store-scanner schema may detect games differently, so it scans again
         $schemaOk = ($c.PSObject.Properties['Schema'] -and ([int]$c.Schema -eq $Script:StoreCacheSchema))
         if ("$($c.Version)" -ne $AppDisplayVersion -or -not $schemaOk -or -not $c.SavedUtc) { return -1 }
+        # A list saved while working for another Windows account isn't this account's, and the other way round
+        $cacheFor = if ($c.PSObject.Properties['For']) { "$($c.For)" } else { "" }
+        $wantFor = if ($Script:UserContext.Other) { [string]$Script:UserContext.Sid } else { "" }
+        if ($cacheFor -ne $wantFor) { return -1 }
         $saved = if ($c.SavedUtc -is [DateTime]) { $c.SavedUtc.ToUniversalTime() } else { [DateTime]::Parse("$($c.SavedUtc)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime() }
         $games = @($c.Games | Where-Object { $_ -and $_.InstallPath })
         $Script:DetectedStoreGames = @($games | ForEach-Object {
@@ -3344,6 +3962,8 @@ function Test-IsUsableAppFolder {
     if ($sysRoot -and ($p -ieq $sysRoot -or $p.StartsWith($sysRoot + "\", [System.StringComparison]::OrdinalIgnoreCase))) { return $false }
     $broad = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:USERPROFILE, $env:LOCALAPPDATA,
         $env:APPDATA, "$env:LOCALAPPDATA\Programs", $env:PUBLIC, $(if ($env:USERPROFILE) { Split-Path $env:USERPROFILE -Parent }))
+    # Working for another account (see WHOSE ACCOUNT): its folders are as broad as the running account's
+    if ($Script:UserContext.Other) { $broad += @([string]$Script:UserContext.ProfilePath, $UserLocalAppData, $UserAppData, "$UserLocalAppData\Programs") }
     foreach ($b in $broad) {
         $nb = Normalize-StorePath $b
         if (-not $nb) { continue }
@@ -3362,8 +3982,8 @@ function Get-UninstallFolderEntries {
     $roots = @(
         "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
         "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
-        "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
-        "HKCU:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+        "$UserRegRoot\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        "$UserRegRoot\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
     )
     foreach ($root in $roots) {
         foreach ($sub in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
@@ -3707,7 +4327,7 @@ function Get-AppGroupName {
     if ($s -match '\\ngx\\models\\sl_deepdvc_|(^|[\\ ])sl\.deepdvc\.dll') { return "RTX DYNAMIC VIBRANCE" }
     if ($s -match "diagtrack|mapsbroker|downloaded maps manager|(?<![a-z])widgetboard|microsoftstartfeedprovider|compatibility appraiser|programdataupdater|customer experience improvement|\\feedback\\siuf|\\autochk\\proxy|diskdiagnosticdatacollector|\\softlanding\\") { return "WINDOWS" }
     if ($s -match "googleuserpeh|platform_experience_helper|default browser agent|officetelemetryagent|office performance monitor|operfmon|office clicktorun service monitor|(?<![a-z])nvtmrep|hptouchpointanalytics|autodesk cer|cer_service|consent manager launcher|(?<![a-z])af_(counter|uuid)_|(?<![a-z])auep|startauep") { return "TELEMETRY" }
-    if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller|nefarius_[a-z0-9]+_updater|hidhide_updater") { return "BACKGROUND UPDATERS" }
+    if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|zen background update|vivaldiupdatecheck|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller|nefarius_[a-z0-9]+_updater|hidhide_updater") { return "BACKGROUND UPDATERS" }
     if ($s -match "(?<![a-z])gemini(?![a-z])") { return "GEMINI" }
     if ($s -match "microsoft\.copilot_|microsoft copilot \(store app") { return "COPILOT" }
     # Microsoft Teams' startup task. Checked before STEAM, because its package name (MSTeams) contains "steam".
@@ -3758,9 +4378,11 @@ function Get-AppGroupName {
     if ($s -match "bluestacks") { return "BLUESTACKS" }
     if ($s -match "opera gx|browser_assistant") { return "OPERA GX" }
     if ($s -match "steelseries") { return "STEELSERIES" }
+    if ($s -match "ngenuity|hyperx") { return "HYPERX" }
     if ($s -match "openrgb|signalrgb") { return "OPENRGB / SIGNALRGB" }
     if ($s -match "onedrive") { return "ONEDRIVE" }
     if ($s -match "dropbox") { return "DROPBOX" }
+    if ($s -match "googledrivefs|drive file stream") { return "GOOGLE DRIVE" }
     if ($s -match "coworkvmservice|cowork-svc|\\anthropicclaude\\|claude \(store app") { return "CLAUDE" }
     if ($s -match "wsaifabricsvc|windows ai components host") { return "WINDOWS AI" }
     if ($s -match "codexsandboxservice|openai\.codex|chatgpt") { return "CHATGPT" }
@@ -3981,7 +4603,8 @@ function Get-BugReportText {
         "PowerShell: $($envInfo.PsVer) | Admin: $($envInfo.IsAdmin) | WorkingSet: $($envInfo.WorkingSet)"
         "Executable: $($envInfo.ExePath)"
         "Script: $($envInfo.ScriptPath)"
-        "StartupTask: State=$($taskDiag.State) | LastRun=$($taskDiag.LastRunTime) | LastResult=$($taskDiag.LastTaskResult) | Exec=$($taskDiag.Execute) | Args=$($taskDiag.Arguments) | WorkDir=$($taskDiag.WorkingDir)"
+        Get-SignedInAccountReportLine
+        "StartupTask: State=$($taskDiag.State) | LastRun=$($taskDiag.LastRunTime) | LastResult=$($taskDiag.LastTaskResult) | Exec=$($taskDiag.Execute) | Args=$($taskDiag.Arguments) | WorkDir=$($taskDiag.WorkingDir) | Name=$($taskDiag.Name) | OtherAccountsWithAutoRun=$($taskDiag.OtherAccounts)"
         "LastAutoBlock: $($lastRun.Summary)"
         "ExclusionsSummary: $($exclInfo.Summary)"
         "ExclusionsIDs: $($exclInfo.IdsText)"
@@ -4041,18 +4664,45 @@ function Save-BugReportToFile {
             catch { Write-DiagnosticSkip -Source "REPORT" -Context "Remove old report" -Target $oldReport -ErrorRecord $_ }
         }
     Write-DiagnosticLog -Level "INFO" -Source "REPORT" -Message "Saved bug report to $path ($($report.Length) chars)." -ForceTrim
-    try {
-        Start-Process -FilePath "explorer.exe" -ArgumentList "/select,`"$path`"" | Out-Null
-    } catch {
-        Write-DiagnosticSkip -Source "REPORT" -Context "Open Explorer at report" -Target $path -ErrorRecord $_
+    # ZeroHook runs as another account than the signed-in one: that account can't open this folder, so a copy goes on
+    # its Desktop, or where the user picks
+    $shown = $path
+    $acc = $Script:SignedInAccount
+    if ($acc -and $acc.Differs) {
+        $copy = ""
+        $folder = Get-UserFilesFolder
+        if ($folder) {
+            $copy = Join-Path $folder (Split-Path -Leaf $path)
+            try { [System.IO.File]::WriteAllText($copy, $report, (New-Object System.Text.UTF8Encoding($true))) }
+            catch {
+                Write-DiagnosticSkip -Source "REPORT" -Context "Save a copy on the signed-in account's Desktop" -Target $copy -ErrorRecord $_
+                $copy = ""
+            }
+        }
+        if (-not $copy) {
+            $copy = Select-SaveFilePath -Title "Save the bug report" -FileName (Split-Path -Leaf $path) -Filter "Text file (*.txt)|*.txt" -InitialFolder $acc.ProfilePath
+            if ($copy) {
+                try { [System.IO.File]::WriteAllText($copy, $report, (New-Object System.Text.UTF8Encoding($true))) }
+                catch {
+                    Write-DiagnosticSkip -Source "REPORT" -Context "Save a copy where the user chose" -Target $copy -ErrorRecord $_
+                    $copy = ""
+                }
+            }
+        }
+        if ($copy) {
+            $shown = $copy
+            Write-DiagnosticLog -Level "INFO" -Source "REPORT" -Message "Saved a copy where the signed-in account can open it: $copy" -ForceTrim
+        }
     }
-    return $path
+    [void](Open-InExplorer -Path $shown -Select -Hint "Copy Log for Dev copies the same report.")
+    return $shown
 }
 
 function Open-LogsFolder {
     if (-not (Test-Path -LiteralPath $LogDir)) { [void][System.IO.Directory]::CreateDirectory($LogDir) }
-    Start-Process -FilePath "explorer.exe" -ArgumentList "`"$LogDir`"" | Out-Null
-    Write-DiagnosticLog -Level "DEBUG" -Source "UI" -Message "Opened logs folder."
+    if (Open-InExplorer -Path $LogDir -Hint "Save Report puts a copy of the report on the Desktop of the account that is signed in, and Copy Log for Dev copies it.") {
+        Write-DiagnosticLog -Level "DEBUG" -Source "UI" -Message "Opened logs folder."
+    }
 }
 
 function Get-HostRuntimeInfo {
@@ -4077,7 +4727,9 @@ function Get-HostRuntimeInfo {
 
 # ZeroHook's own message dialog, dark like the rest of the app, instead of the light Windows message box.
 # Returns $true when the main button is clicked. Danger: red main button, and Enter does not confirm.
-# Falls back to the Windows message box if the dialog cannot be shown.
+# -CheckText adds a tick box above the buttons; -CheckState is an object whose Checked says how the box starts and,
+# after the main button is clicked, how the user left it.
+# Falls back to the Windows message box if the dialog cannot be shown (there the box keeps its starting state).
 function Show-ZeroHookMessage {
     param(
         [string]$Heading,
@@ -4085,7 +4737,9 @@ function Show-ZeroHookMessage {
         [string]$Title = "ZeroHook",
         [string]$OkText = "OK",
         [string]$CancelText = "",
-        [ValidateSet("Info", "Question", "Warning", "Error", "Danger")][string]$Kind = "Info"
+        [ValidateSet("Info", "Question", "Warning", "Error", "Danger")][string]$Kind = "Info",
+        [string]$CheckText = "",
+        $CheckState = $null
     )
     try {
         [xml]$msgXaml = @"
@@ -4103,6 +4757,9 @@ $ThemeResources
         <ScrollViewer x:Name="MsgScroll" MaxHeight="380" VerticalScrollBarVisibility="Auto" Margin="0,10,0,0">
             <TextBlock x:Name="MsgText" FontSize="13.5" LineHeight="20" TextWrapping="Wrap" Foreground="#D4D4D8"/>
         </ScrollViewer>
+        <CheckBox x:Name="MsgCheck" Margin="-6,14,0,0" Visibility="Collapsed">
+            <TextBlock x:Name="MsgCheckText" FontSize="13.5" TextWrapping="Wrap"/>
+        </CheckBox>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
             <Button x:Name="BtnMsgOk" Height="34" MinWidth="96" Padding="16,0" FontWeight="SemiBold"/>
             <Button x:Name="BtnMsgCancel" Height="34" MinWidth="96" Padding="16,0" Margin="8,0,0,0" FontWeight="SemiBold"/>
@@ -4143,10 +4800,18 @@ $ThemeResources
             $cancel.Visibility = [System.Windows.Visibility]::Collapsed
             $ok.IsDefault = $true; $ok.IsCancel = $true
         }
+        $check = $win.FindName("MsgCheck")
+        $useCheck = (-not [string]::IsNullOrWhiteSpace($CheckText)) -and ($null -ne $CheckState)
+        if ($useCheck) {
+            $win.FindName("MsgCheckText").Text = $CheckText
+            $check.IsChecked = [bool]$CheckState.Checked
+            $check.Visibility = [System.Windows.Visibility]::Visible
+        }
         $state = [PSCustomObject]@{ Ok = $false }
         $ok.Add_Click({ $state.Ok = $true; $win.Close() })
         $cancel.Add_Click({ $win.Close() })
         [void]$win.ShowDialog()
+        if ($useCheck -and $state.Ok) { $CheckState.Checked = [bool]$check.IsChecked }
         return [bool]$state.Ok
     } catch {
         Write-DiagnosticSkip -Source "UI" -Context "Show ZeroHook dialog" -Target $Title -ErrorRecord $_
@@ -4209,8 +4874,13 @@ function Get-SavedExclusions {
     $sharedPath = if ($SharedExclusionsFile) { $SharedExclusionsFile } else { Join-Path "$env:ProgramData\ZeroHook" "exclusions.json" }
     $isSystemContext = ($env:USERNAME -eq "SYSTEM") -or ([System.Security.Principal.WindowsIdentity]::GetCurrent().IsSystem)
 
+    # The list of the account ZeroHook's files belong to comes first, for Auto-Run as for the window: every account
+    # has its own Auto-Run (see AUTO-RUN TASKS), and the copy in ProgramData is the list of whichever account saved
+    # its list last. Only a task from 1.0.x, which runs as SYSTEM without a folder of its own (-DataDir), still
+    # takes the copy in ProgramData first.
+    $sharedFirst = $isSystemContext -and -not ($DataDir -and -not $Script:DataDirProblem)
     $candidatePaths = [System.Collections.Generic.List[string]]::new()
-    if ($AutoBlock -or $isSystemContext) {
+    if ($sharedFirst) {
         if ($sharedPath) { [void]$candidatePaths.Add($sharedPath) }
         if ($targetPath -and ($targetPath -ne $sharedPath)) { [void]$candidatePaths.Add($targetPath) }
     } else {
@@ -4271,7 +4941,7 @@ function Save-Exclusions {
 
         $cleanIds = @(
             $Ids |
-                ForEach-Object { [string]$_ } |
+                ForEach-Object { ConvertTo-SavedExclusionId ([string]$_) } |
                 Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
                 Select-Object -Unique
         )
@@ -4320,7 +4990,24 @@ function Get-ExclusionKey {
         $key = $key -replace '\\\d+(\.\d+){2,}(-\d+)?\\', '\*\'
         $key = $key -replace '\\discord_hook\\[0-9a-f]{8,}\\', '\discord_hook\*\'
     }
+    # An item read from another account's registry (HKU:\<SID>: see WHOSE ACCOUNT, and runs under SYSTEM) compares
+    # like the account's own (HKCU), which is how the list is saved
+    if ($key.Contains('|hku:\s-1-')) {
+        $key = $key -replace '\|hku:\\s-1-(5-21|12-1)-[\d-]+_classes\\', '|hkcu:\software\classes\'
+        $key = $key -replace '\|hku:\\s-1-(5-21|12-1)-[\d-]+\\', '|hkcu:\'
+    }
     return $key
+}
+
+# The Exclusions List is saved the way an account sees its own items (HKCU), also when ZeroHook reads them from
+# another account's registry (see WHOSE ACCOUNT), so the same list fits however ZeroHook is started
+function ConvertTo-SavedExclusionId {
+    param([string]$Id)
+    if (-not $Script:UserContext.Other -or [string]::IsNullOrWhiteSpace($Id)) { return $Id }
+    $rootRx = [regex]::Escape([string]$UserRegRoot)
+    $out = $Id -ireplace ("\|" + $rootRx + "_Classes\\"), '|HKCU:\Software\Classes\'
+    $out = $out -ireplace ("\|" + $rootRx + "\\"), '|HKCU:\'
+    return $out
 }
 
 function Test-ItemExcluded {
@@ -4911,6 +5598,23 @@ function Get-BlockWindowsExtras {
     return $value
 }
 
+# Block Windows extras is on by default from 1.2.1, for new installs only. Settings from an earlier version had it
+# off by default, so when they have no saved value, "off" is saved before anything reads it (Auto-Run included) and
+# an update never turns it on by itself. DefaultsVersion marks settings that are already past this check.
+$DefaultsVersion = "1.2.1"
+function Initialize-OptionDefaults {
+    try {
+        $s = Read-ZeroHookSettings
+        if ($s -and $s.PSObject.Properties['DefaultsVersion']) { return }
+        if ($s -and -not $s.PSObject.Properties['BlockWindowsExtras']) {
+            Save-ZeroHookSetting -Name 'BlockWindowsExtras' -Value $false
+            Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Kept Block Windows extras off (the default before 1.2.1) for settings from an earlier version." -ForceTrim
+        }
+        Save-ZeroHookSetting -Name 'DefaultsVersion' -Value $DefaultsVersion
+    } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Option defaults" -Target $SettingsFile -ErrorRecord $_ }
+}
+Initialize-OptionDefaults
+
 function Set-BlockWindowsExtras {
     param([bool]$Enabled)
     Save-ZeroHookSetting -Name 'BlockWindowsExtras' -Value $Enabled
@@ -5077,11 +5781,26 @@ function Test-RgbIcueServiceOnly {
 }
 $RgbIcueSkipDetail = "left out: only the Corsair service is installed, not the iCUE app, and SignalRGB (also ticked) controls Corsair devices and closes that service"
 
+# An RGB app whose program is known to start only with admin rights (the profile's NeedsAdmin), while ZeroHook works
+# for an account without them (see WHOSE ACCOUNT). Only for the texts shown upfront: whether an app is skipped is
+# decided when Windows refuses to start its program (Invoke-RgbProtectorApply), also for apps not marked that way.
+function Test-RgbAppNeedsAdminForAccount {
+    param($App)
+    return [bool]($Script:UserContext.Other -and $App -and $App.Launch -and $App.Profile.NeedsAdmin)
+}
+
+# Why such an app is skipped, for the log and the activity log, where the account ZeroHook works for is %SIGNEDINUSER%
+function Get-RgbNeedsAdminText {
+    param([string]$Exe)
+    return "$([IO.Path]::GetFileName("$Exe")) needs admin rights, which %SIGNEDINUSER% doesn't have"
+}
+
 # Short status shown next to each app in the RGB protector window
 function Get-RgbProtectorAppStatus {
     param($App)
     if (-not $App.Installed) { return "Not found on this PC" }
     if ($App.Excluded) { return "On your Exclusions List, so it already starts with Windows" }
+    if (Test-RgbAppNeedsAdminForAccount $App) { return "Found, but skipped: $([IO.Path]::GetFileName($App.Launch.Exe)) needs admin rights, which this account doesn't have" }
     if (Test-RgbIcueServiceOnly $App) { return "Found: only the Corsair service (CorsairDeviceControlService), not the iCUE app" }
     $parts = @()
     if ($App.Launch) { $parts += "starts $([IO.Path]::GetFileName($App.Launch.Exe))" }
@@ -5099,6 +5818,10 @@ function Get-RgbProtectorAppStatus {
 # plain switches like --startminimized. OpenRGB needs this for RAM and motherboard lighting.
 function Test-RgbAppMayRunAsAdmin {
     param($App)
+    # Working for another account (see WHOSE ACCOUNT), the app has to run as that account to find its own settings
+    # and lighting profile, and that account has no admin rights. A program that only starts with them is skipped
+    # (see Invoke-RgbProtectorApply).
+    if ($Script:UserContext.Other) { return $false }
     try {
         $exe = [IO.Path]::GetFullPath("$($App.Launch.Exe)")
         $inProgramFiles = $false
@@ -5124,7 +5847,9 @@ function Start-ProcessWithoutAdmin {
     if ($Arguments) { $actionArgs.Argument = $Arguments }
     if ($WorkingDirectory) { $actionArgs.WorkingDirectory = $WorkingDirectory }
     $action = New-ScheduledTaskAction @actionArgs
+    # The signed-in user is the account ZeroHook works for (see WHOSE ACCOUNT): normally the one it runs as
     $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    if ($Script:UserContext.Other) { $user = if ($Script:UserContext.Account) { [string]$Script:UserContext.Account } else { [string]$Script:UserContext.Sid } }
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
     Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
@@ -5138,11 +5863,29 @@ function Start-ProcessWithoutAdmin {
             if ($info -and $info.LastRunTime -and $info.LastRunTime.Year -gt 2000) { break }
         }
         if ($info -and $info.LastTaskResult -notin @(0, 267009, 267011)) {
-            throw "Windows could not start $([IO.Path]::GetFileName($FilePath)) without admin rights (task result $($info.LastTaskResult))."
+            $problem = "Windows could not start $([IO.Path]::GetFileName($FilePath)) without admin rights (task result $($info.LastTaskResult))."
+            # "Requires elevation": the program only starts with admin rights. Thrown as that Windows error (740), with
+            # the same text, so the caller can tell it from other failures (see Test-RgbNeedsAdminError)
+            if ([int64]$info.LastTaskResult -eq $RgbNeedsAdminTaskResult) { throw (New-Object System.ComponentModel.Win32Exception -ArgumentList 740, $problem) }
+            throw $problem
         }
     } finally {
         Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
     }
+}
+
+# True for the error Start-ProcessWithoutAdmin throws when Windows refused to start a program because it only starts
+# with admin rights (ERROR_ELEVATION_REQUIRED, 740)
+function Test-RgbNeedsAdminError {
+    param($ErrorRecord)
+    try {
+        $ex = $ErrorRecord.Exception
+        while ($ex) {
+            if ($ex -is [System.ComponentModel.Win32Exception] -and $ex.NativeErrorCode -eq 740) { return $true }
+            $ex = $ex.InnerException
+        }
+    } catch { }
+    return $false
 }
 
 # Starts one RGB app's program the safe way (see above). Returns how it was started, for the log.
@@ -5201,14 +5944,30 @@ function Invoke-RgbProtectorApply {
                 $folder = [IO.Path]::GetDirectoryName($app.Launch.Exe)
                 $workDir = $folder
                 # Anything else running from this folder is closed later, so never use a shared one (Windows, Program Files, a drive root)
-                $shared = @("$env:SystemRoot", "$env:ProgramFiles", "${env:ProgramFiles(x86)}", "$env:LOCALAPPDATA", "$env:LOCALAPPDATA\Programs", "$env:APPDATA") | Where-Object { $_ }
+                $shared = @("$env:SystemRoot", "$env:ProgramFiles", "${env:ProgramFiles(x86)}", "$env:LOCALAPPDATA", "$env:LOCALAPPDATA\Programs", "$env:APPDATA", "$UserLocalAppData", "$UserLocalAppData\Programs", "$UserAppData") | Where-Object { $_ }
                 if ($folder.Length -le 3 -or $folder.StartsWith("$env:SystemRoot", [StringComparison]::OrdinalIgnoreCase) -or (@($shared | Where-Object { $folder.TrimEnd('\') -eq $_.TrimEnd('\') }).Count)) { $folder = $null }
                 $how = Start-RgbAppProgram -App $app -WorkingDirectory $workDir
             }
-            Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "Started $($app.Name) (program: $(if ($app.Launch) { Hide-Username ("$($app.Launch.Exe) $($app.Launch.Args)".Trim()) + ", $how" } else { 'none' }); services: $(if ($started.Count) { $started -join ', ' } else { 'none' })). Closing it in $($app.Wait)s."
+            Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "Started $($app.Name) (program: $(if ($app.Launch) { (Hide-Username ("$($app.Launch.Exe) $($app.Launch.Args)".Trim())) + ", $how" } else { 'none' }); services: $(if ($started.Count) { $started -join ', ' } else { 'none' })). Closing it in $($app.Wait)s."
             $running += [PSCustomObject]@{ App = $app; Services = $started; Folder = $folder; Deadline = [DateTime]::UtcNow.AddSeconds($app.Wait) }
         } catch {
-            $errCtx = Write-DiagnosticError -Source "RGB" -Context "Start $($app.Name)" -Target $app.Key -ErrorRecord $_
+            $startError = $_
+            if ($Script:UserContext.Other -and $app.Launch -and (Test-RgbNeedsAdminError $startError)) {
+                # ZeroHook works for an account without admin rights (see WHOSE ACCOUNT), and Windows doesn't start a
+                # program for it that needs them. That is how this PC is set up, not a failure: the app is skipped
+                # with the reason, and the services started for it are stopped again. Nothing else is closed: no
+                # program was started, so anything running under the app's name belongs to another account.
+                $stoppedAgain = 0
+                foreach ($name in $started) {
+                    try { Stop-Service -Name $name -Force -ErrorAction Stop -WarningAction SilentlyContinue; $stoppedAgain++ }
+                    catch { Write-DiagnosticSkip -Source "RGB" -Context "Stop service of a skipped app" -Target $name -ErrorRecord $_ }
+                }
+                $why = Get-RgbNeedsAdminText -Exe $app.Launch.Exe
+                Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "$($app.Name): skipped, $why (task result $RgbNeedsAdminTaskResult, 'requires elevation').$(if ($stoppedAgain) { " $stoppedAgain service(s) started for it were stopped again." })"
+                [void]$results.Add([PSCustomObject]@{ Key = $app.Key; Name = $app.Name; Status = "SKIPPED"; Detail = $why })
+                continue
+            }
+            $errCtx = Write-DiagnosticError -Source "RGB" -Context "Start $($app.Name)" -Target $app.Key -ErrorRecord $startError
             [void]$results.Add([PSCustomObject]@{ Key = $app.Key; Name = $app.Name; Status = "FAILED"; Detail = $errCtx })
             # Put back whatever had started
             $running += [PSCustomObject]@{ App = $app; Services = $started; Folder = $folder; Deadline = [DateTime]::UtcNow; Failed = $true }
@@ -5325,11 +6084,11 @@ function Test-WindowsSettingUserOff {
     try {
         switch ($Id) {
             "WidgetsPolicy" {
-                $v = (Get-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "TaskbarDa" -ErrorAction Stop).TaskbarDa
+                $v = (Get-ItemProperty -LiteralPath "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" -Name "TaskbarDa" -ErrorAction Stop).TaskbarDa
                 return ([int]$v -eq 0)
             }
             "FeedsPolicy" {
-                $v = (Get-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Feeds" -Name "ShellFeedsTaskbarViewMode" -ErrorAction Stop).ShellFeedsTaskbarViewMode
+                $v = (Get-ItemProperty -LiteralPath "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Feeds" -Name "ShellFeedsTaskbarViewMode" -ErrorAction Stop).ShellFeedsTaskbarViewMode
                 return ([int]$v -eq 2)
             }
         }
@@ -5392,9 +6151,10 @@ function Set-WindowsPolicyValue {
     }
 }
 
-# Removes only what ZeroHook added. Returns $true if something changed.
+# Removes only what ZeroHook added. $PreviousValue is the number the setting held before ZeroHook (from the undo
+# record): it is written back instead. Returns $true if something changed.
 function Restore-WindowsPolicy {
-    param($Item)
+    param($Item, $PreviousValue = $null)
     if (-not (Test-Path -LiteralPath $Item.Path)) { return $false }
     $cur = $null
     try { $cur = (Get-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName -ErrorAction Stop).($Item.ValueName) } catch { return $false }
@@ -5406,6 +6166,10 @@ function Restore-WindowsPolicy {
         return $true
     }
     if ([int]$cur -ne [int]$Item.Value) { return $false }
+    if ($null -ne $PreviousValue -and [int]$PreviousValue -ne [int]$Item.Value) {
+        Set-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName -Value ([int]$PreviousValue) -Type DWord
+        return $true
+    }
     Remove-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName
     return $true
 }
@@ -5590,11 +6354,37 @@ function Get-VulkanLayersList {
 }
 
 function Get-GameBarStatus {
-    $AppCapture = (Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name "AppCaptureEnabled" -ErrorAction SilentlyContinue).AppCaptureEnabled
-    $GameDVR = (Get-ItemProperty -Path "HKCU:\System\GameConfigStore" -Name "GameDVR_Enabled" -ErrorAction SilentlyContinue).GameDVR_Enabled
+    $AppCapture = (Get-ItemProperty -Path "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name "AppCaptureEnabled" -ErrorAction SilentlyContinue).AppCaptureEnabled
+    $GameDVR = (Get-ItemProperty -Path "$UserRegRoot\System\GameConfigStore" -Name "GameDVR_Enabled" -ErrorAction SilentlyContinue).GameDVR_Enabled
     # Settings > Gaming > Xbox Game Bar > 'Open Xbox Game Bar using this button on a controller' (on when missing)
-    $Nexus = (Get-ItemProperty -Path "HKCU:\Software\Microsoft\GameBar" -Name "UseNexusForGameBarEnabled" -ErrorAction SilentlyContinue).UseNexusForGameBarEnabled
+    $Nexus = (Get-ItemProperty -Path "$UserRegRoot\Software\Microsoft\GameBar" -Name "UseNexusForGameBarEnabled" -ErrorAction SilentlyContinue).UseNexusForGameBarEnabled
     return ($AppCapture -eq 0 -and $GameDVR -eq 0 -and $Nexus -eq 0)
+}
+
+# True where Armoury Crate SE is installed (its service is there), which ASUS supports only on the ROG Ally series.
+# Checked once per run.
+function Test-ArmouryCrateSeInstalled {
+    if ($null -eq $Script:ArmouryCrateSeInstalled) {
+        $Script:ArmouryCrateSeInstalled = [bool](Get-Service -Name $ArmouryCrateSeService -ErrorAction SilentlyContinue)
+        if ($Script:ArmouryCrateSeInstalled) {
+            Write-DiagnosticLog -Level "INFO" -Source "ASUS" -Message "Armoury Crate SE is installed (ROG Ally): its services and ROG Screen Manager are kept."
+        }
+    }
+    return $Script:ArmouryCrateSeInstalled
+}
+
+# True for an item kept for Armoury Crate SE on this PC (see ROG ALLY). Kind SVC: a service; RUN: a startup entry
+# (Name and Command).
+function Test-ArmouryCrateSeKept {
+    param([string]$Kind, $Item)
+    if ($null -eq $Item -or -not (Test-ArmouryCrateSeInstalled)) { return $false }
+    if ($null -eq $Script:ArmouryCrateSeKeptMatchers) {
+        $Script:ArmouryCrateSeKeptMatchers = @{ SVC = (ConvertTo-WildcardRegex $ArmouryCrateSeKeptServices); RUN = (ConvertTo-WildcardRegex $ArmouryCrateSeKeptRun) }
+    }
+    $rx = $Script:ArmouryCrateSeKeptMatchers[$Kind]
+    if ($null -eq $rx) { return $false }
+    if ($Kind -eq "SVC") { return $rx.IsMatch("$($Item.Name)") }
+    return ($rx.IsMatch("$($Item.Name)") -or $rx.IsMatch("$($Item.Command)"))
 }
 
 function Get-UtilityServices {
@@ -5605,6 +6395,8 @@ function Get-UtilityServices {
     $Matched = @()
     foreach ($Svc in $AllServices) {
         if ($Svc.Name -match $NeverBlockRegex -or $Svc.DisplayName -match $NeverBlockRegex) { continue }
+        # ROG Ally: Armoury Crate SE's services are kept (see ROG ALLY)
+        if (Test-ArmouryCrateSeKept -Kind "SVC" -Item $Svc) { continue }
         $optKey = Get-OptionalCategoryKey -Kind "SVC" -Item $Svc
         if ($optKey) {
             if ($IncludeOptional -or (Get-OptionalCategoryEnabled $optKey)) { $Matched += $Svc }
@@ -5615,9 +6407,51 @@ function Get-UtilityServices {
     return ($Matched | Sort-Object Name -Unique)
 }
 
+# The user's OneDrive folders (OneDrive keeps each account's folder as UserFolder) and Dropbox folders (Dropbox's
+# info.json), for Get-StartupMatchCommand. Read once per run; folders in the user folder are found without them.
+function Get-SyncFolderRoots {
+    if ($null -ne $Script:SyncFolderRoots) { return $Script:SyncFolderRoots }
+    $roots = @()
+    try {
+        foreach ($acct in @(Get-ChildItem -Path "$UserRegRoot\Software\Microsoft\OneDrive\Accounts" -ErrorAction SilentlyContinue)) {
+            $folder = (Get-ItemProperty -LiteralPath $acct.PSPath -Name "UserFolder" -ErrorAction SilentlyContinue).UserFolder
+            if ($folder) { $roots += ([string]$folder).TrimEnd('\') }
+        }
+    } catch { Write-DiagnosticSkip -Source "STARTUP" -Context "Read OneDrive's folders" -Target "OneDrive" -ErrorRecord $_ }
+    try {
+        $info = Join-Path $UserLocalAppData "Dropbox\info.json"
+        if (Test-Path -LiteralPath $info) {
+            $json = Get-Content -LiteralPath $info -Raw -ErrorAction Stop | ConvertFrom-Json
+            foreach ($acct in @($json.PSObject.Properties)) {
+                $folder = $acct.Value.PSObject.Properties['path']
+                if ($folder -and $folder.Value) { $roots += ([string]$folder.Value).TrimEnd('\') }
+            }
+        }
+    } catch { Write-DiagnosticSkip -Source "STARTUP" -Context "Read Dropbox's folders" -Target "Dropbox" -ErrorRecord $_ }
+    # Longest first; never a whole drive
+    $Script:SyncFolderRoots = @($roots | Where-Object { $_ -and $_.Length -gt 3 } | Select-Object -Unique | Sort-Object Length -Descending)
+    return $Script:SyncFolderRoots
+}
+
+# A startup entry's command as it is matched against the startup words: a OneDrive or Dropbox folder in it becomes
+# "SyncedFolder", because a program kept in one is not OneDrive or Dropbox (Auto Actions in OneDrive\Documents was
+# blocked as OneDrive). OneDrive's and Dropbox's own entries still match by their name and program (OneDrive.exe,
+# Dropbox.exe), which are not in those folders.
+function Get-StartupMatchCommand {
+    param([string]$Command)
+    if ([string]::IsNullOrEmpty($Command)) { return $Command }
+    $text = $Command
+    foreach ($root in @(Get-SyncFolderRoots)) {
+        $text = [regex]::Replace($text, [regex]::Escape($root) + '(?=\\)', 'SyncedFolder', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    }
+    # Folders named OneDrive, "OneDrive - <organisation>", Dropbox or "Dropbox (<team>)" right in a user folder
+    return [regex]::Replace($text, '(?i)(\\Users\\[^\\"]+\\)(?:OneDrive|Dropbox)(?: - [^\\"]+| \([^\\"]+\))?(?=\\)', '${1}SyncedFolder')
+}
+
 function Get-UtilityStartupItems {
-    # -IncludeOptional also lists opt-in entries (AI assistants, updaters) while their setting is off
-    param([switch]$IncludeOptional)
+    # -IncludeOptional also lists opt-in entries (AI assistants, updaters) while their setting is off.
+    # -ArmouryCrateSeKept lists only the entries kept for Armoury Crate SE (see ROG ALLY), for Restore-ArmouryCrateSeKept.
+    param([switch]$IncludeOptional, [switch]$ArmouryCrateSeKept)
     $Items = @()
     foreach ($Loc in (Get-EffectiveStartupLocations)) {
         if (Test-Path $Loc.Run) {
@@ -5627,8 +6461,11 @@ function Get-UtilityStartupItems {
                 $EntryName = [string]$Prop.Name
                 $EntryCmd = [string]$Prop.Value
                 if ($EntryName -match $NeverBlockRegex -or $EntryCmd -match $NeverBlockRegex) { continue }
-                $optKey = Get-OptionalCategoryKey -Kind "RUN" -Item ([PSCustomObject]@{ Name = $EntryName; Command = $EntryCmd })
-                $wanted = if ($optKey) { $IncludeOptional -or (Get-OptionalCategoryEnabled $optKey) } else { ($EntryName -match $StartupKeywordRegex -or $EntryCmd -match $StartupKeywordRegex) }
+                $entry = [PSCustomObject]@{ Name = $EntryName; Command = $EntryCmd }
+                # ROG Ally: ROG Screen Manager is kept (see ROG ALLY); -ArmouryCrateSeKept lists only what is kept
+                if ((Test-ArmouryCrateSeKept -Kind "RUN" -Item $entry) -ne [bool]$ArmouryCrateSeKept) { continue }
+                $optKey = Get-OptionalCategoryKey -Kind "RUN" -Item $entry
+                $wanted = if ($ArmouryCrateSeKept) { $true } elseif ($optKey) { $IncludeOptional -or (Get-OptionalCategoryEnabled $optKey) } else { ($EntryName -match $StartupKeywordRegex -or (Get-StartupMatchCommand $EntryCmd) -match $StartupKeywordRegex) }
                 if ($wanted) {
                     $IsDisabled = $false
                     if (Test-Path $Loc.Approved) {
@@ -5642,9 +6479,15 @@ function Get-UtilityStartupItems {
             }
         }
     }
+    if ($ArmouryCrateSeKept) { return $Items }
     foreach ($pkg in @(Get-PackagedStartupItems)) {
         $optKey = Get-OptionalCategoryKey -Kind "RUN" -Item $pkg
-        if ($optKey -and ($IncludeOptional -or (Get-OptionalCategoryEnabled $optKey))) { $Items += $pkg }
+        if ($optKey) {
+            if ($IncludeOptional -or (Get-OptionalCategoryEnabled $optKey)) { $Items += $pkg }
+        } elseif ($pkg.Name -match $StartupKeywordRegex) {
+            # No option: blocked by default when its name matches the startup words, like the app's other items (MSI Center)
+            $Items += $pkg
+        }
     }
     return $Items
 }
@@ -5703,10 +6546,10 @@ function Get-UtilityStartupShortcuts {
             }
         }
     }
-    foreach ($Sub in @("User", "Common")) {
+    foreach ($Sub in @(@($StartupBackupUserSubs) + "Common")) {
         $BDir = Join-Path $StartupBackupDir $Sub
         if (Test-Path -LiteralPath $BDir) {
-            $OrigDir = if ($Sub -eq "User") { $StartupFolderPaths[0] } else { $StartupFolderPaths[1] }
+            $OrigDir = if ($Sub -ne "Common") { $StartupFolderPaths[0] } else { $StartupFolderPaths[1] }
             $Files = Get-ChildItem -LiteralPath $BDir -File -ErrorAction SilentlyContinue
             foreach ($File in $Files) {
                 # An opt-in shortcut that was moved here is listed like one in the Startup folder: only while its setting is on
@@ -5725,7 +6568,8 @@ function Get-UtilityScheduledTasks {
     if ($null -eq $AllTasks) { $AllTasks = Get-ScheduledTask -ErrorAction SilentlyContinue }
     $Matched = @()
     foreach ($Task in $AllTasks) {
-        if ($Task.TaskName -eq $TaskName) { continue }
+        # ZeroHook's own Auto-Run tasks, of every account (see AUTO-RUN TASKS)
+        if ("$($Task.TaskName)".StartsWith($TaskName, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-IsAutoRunTaskName "$($Task.TaskName)")) { continue }
         if ($Task.TaskName -match $NeverBlockRegex) { continue }
         $neverBlock = $false
         foreach ($act in @($Task.Actions)) { if ("$($act.Execute)" -match $NeverBlockRegex) { $neverBlock = $true; break } }
@@ -6661,7 +7505,7 @@ function Get-ProcessHookSnapshot {
 
     $historicalCapture = "Unknown"
     try {
-        $val = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name "HistoricalCaptureEnabled" -ErrorAction Stop
+        $val = Get-ItemProperty -Path "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name "HistoricalCaptureEnabled" -ErrorAction Stop
         if ($null -ne $val.HistoricalCaptureEnabled) {
             if ([int]$val.HistoricalCaptureEnabled -eq 1) {
                 $historicalCapture = "Enabled"
@@ -6711,6 +7555,18 @@ $AllTargetKinds     = @("DLL", "VULKAN", "GAMEBAR", "SVC", "RUN", "SHORTCUT", "T
 $OverlayTargetKinds = @("DLL", "VULKAN", "GAMEBAR")
 $BlockBadges   = @{ DLL = "BLOCKED DLL"; VULKAN = "DISABLED VULKAN"; GAMEBAR = "DISABLED"; SVC = "MANUAL"; RUN = "DISABLED RUN"; SHORTCUT = "MOVED SHORTCUT"; TASK = "DISABLED TASK"; REG = "TURNED OFF" }
 $RestoreBadges = @{ DLL = "RESTORED DLL"; VULKAN = "ENABLED VULKAN"; GAMEBAR = "ENABLED"; SVC = "AUTO / STARTED"; RUN = "ENABLED RUN"; SHORTCUT = "RESTORED SHORTCUT"; TASK = "ENABLED TASK"; REG = "RESTORED SETTING" }
+
+# A service as lists and logs show it: Windows' name for it with the service name in brackets, as in "Adobe Acrobat
+# Update Service (AdobeARMservice)". The service name only once when Windows' name is the service name itself or
+# already ends with it in brackets ("Microsoft Edge Update Service (edgeupdatem)", Google's updater services).
+function Get-ServiceLabel {
+    param($Service)
+    $name = [string]$Service.Name
+    $display = ([string]$Service.DisplayName).Trim()
+    if (-not $display -or $display -ieq $name) { return $name }
+    if ($name -and $display.EndsWith("($name)", [System.StringComparison]::OrdinalIgnoreCase)) { return $display }
+    return "$display ($name)"
+}
 
 function New-BlockTarget {
     param($Id, $Kind, $App, $DetailText, $LogName, $IsBlocked, $RawObject, $ExcludedIds)
@@ -6780,13 +7636,13 @@ function Get-BlockTargets {
     if ($Kinds -contains "SVC") {
         foreach ($svc in @(Get-UtilityServices -IncludeOptional:$IncludeOptional)) {
             [void]$list.Add((New-BlockTarget -Id "SVC|$($svc.Name)" -Kind "SVC" -App (Get-AppGroupName "$($svc.Name) $($svc.DisplayName)") `
-                -DetailText "[Service] $($svc.DisplayName) ($($svc.Name)) [Start: $(Get-ServiceStartTypeEffective $svc)]" -LogName "$($svc.DisplayName) ($($svc.Name))" `
+                -DetailText "[Service] $(Get-ServiceLabel $svc) [Start: $(Get-ServiceStartTypeEffective $svc)]" -LogName (Get-ServiceLabel $svc) `
                 -IsBlocked (Test-ServiceBlocked $svc) -RawObject $svc -ExcludedIds $ExcludedIds))
         }
     }
     if ($Kinds -contains "RUN") {
         foreach ($item in @(Get-UtilityStartupItems -IncludeOptional:$IncludeOptional)) {
-            [void]$list.Add((New-BlockTarget -Id "RUN|$($item.RunPath)|$($item.Name)" -Kind "RUN" -App (Get-AppGroupName "$($item.Name) $($item.Command)") `
+            [void]$list.Add((New-BlockTarget -Id "RUN|$($item.RunPath)|$($item.Name)" -Kind "RUN" -App (Get-AppGroupName "$($item.Name) $(Get-StartupMatchCommand $item.Command)") `
                 -DetailText "[Startup Run] $($item.Name)  ($(Hide-Username $item.RunPath))" -LogName $item.Name `
                 -IsBlocked $item.IsDisabled -RawObject $item -ExcludedIds $ExcludedIds))
         }
@@ -6840,6 +7696,8 @@ function Get-BlockTargets {
 }
 
 function Get-UserHiveRoots {
+    # Working for another account (see WHOSE ACCOUNT): that account's registry, and no other
+    if ($Script:UserContext.Other) { return $UserRegRoot }
     $isSystem = [System.Security.Principal.WindowsIdentity]::GetCurrent().IsSystem
     if ($isSystem) {
         if (-not (Get-PSDrive -Name "HKU" -ErrorAction SilentlyContinue)) {
@@ -6944,6 +7802,536 @@ function Set-ServiceStartMode {
     }
 }
 
+# --- UNDO RECORD ---
+# How each item was right before ZeroHook first changed it, so Restore puts it back that way and leaves alone what
+# was already off. One file for the PC, in ZeroHook's ProgramData folder (only administrators can write there).
+# Lines are only ever added and are read in order: S = noted (key, state), D = no longer noted, U = a Windows
+# account the record has looked at. The state "legacy" marks an item that an earlier version blocked, before this
+# record existed; all that is known about it is that Restore used to switch it on. Startup shortcuts need no line:
+# only ZeroHook moves a shortcut to its backup folder.
+$UndoRecordSince = "1.2.1"
+$Script:UndoRecordCache = $null
+$Script:UndoRecordReady = $false
+$Script:UndoRecordInitRunning = $false
+$Script:UndoRecordInitFailed = $false
+$Script:UndoRecordReadFailed = $false
+$Script:UndoRecordWarned = $false
+$Script:UndoDirProtected = $false
+$Script:UndoUserSid = ""
+# Game DVR's values: the word the record uses, the key under the account's registry hive, the value's name
+$GameBarUndoValues = @(
+    @("capture", "Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled"),
+    @("dvr", "System\GameConfigStore", "GameDVR_Enabled"),
+    @("button", "Software\Microsoft\GameBar", "UseNexusForGameBarEnabled"),
+    @("fse", "System\GameConfigStore", "GameDVR_FSEBehaviorMode")
+)
+
+# The SID of the account whose per-account items ZeroHook works on (see WHOSE ACCOUNT): normally the one it runs as
+function Get-UndoUserSid {
+    if (-not $Script:UndoUserSid) {
+        try {
+            $Script:UndoUserSid = if ($Script:UserContext.Other) { ([string]$Script:UserContext.Sid).ToLowerInvariant() }
+                                  else { [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value.ToLowerInvariant() }
+        }
+        catch { $Script:UndoUserSid = "unknown" }
+    }
+    return $Script:UndoUserSid
+}
+
+# An item's name in the record: its Id in small letters. What belongs to one Windows account (its Run entries, Store
+# startup tasks, Vulkan layers, Game DVR and the settings Windows keeps per account) carries that account's SID,
+# written the way a run under SYSTEM sees it (HKU\<SID>), so two accounts never share a line and every kind of run
+# names an item the same way.
+function Get-UndoKey {
+    param($Target, [string]$Hive = "")
+    $key = ("$($Target.Id)".Trim() -replace '/', '\').ToLowerInvariant()
+    if ($Target.Kind -eq "GAMEBAR") {
+        $sid = if ($Hive -match '(?i)^HKU:\\(S-1-(?:5-21|12-1)-[\d-]+)$') { $Matches[1].ToLowerInvariant() } else { Get-UndoUserSid }
+        return "$key|$sid"
+    }
+    if ($key.Contains('|hkcu:\')) {
+        $sid = Get-UndoUserSid
+        $key = $key.Replace('|hkcu:\software\classes\', ('|hku:\' + $sid + '_classes\')).Replace('|hkcu:\', ('|hku:\' + $sid + '\'))
+    }
+    # A setting's Id has no path in it; one kept in the account's own part of the registry is that account's
+    if ($Target.Kind -eq "REG" -and "$($Target.RawObject.Path)" -match '(?i)^(HKCU:|HKU:\\S-1-)') { $key = "$key|$(Get-UndoUserSid)" }
+    return ($key -replace '[\t\r\n]', ' ')
+}
+
+# Takes lines of the record into the two tables, in the order they were written
+function Add-UndoLinesToTables {
+    param([string[]]$Lines, [hashtable]$Map, [hashtable]$Accounts)
+    foreach ($line in $Lines) {
+        $f = "$line".Split("`t")
+        if ($f.Count -lt 2 -or -not $f[1]) { continue }
+        if ($f[0] -eq "S") {
+            if ($f.Count -ge 3 -and $f[2] -match '^[A-Za-z0-9=;_.\-]{1,200}$') { $Map[$f[1]] = $f[2] }
+        } elseif ($f[0] -eq "D") {
+            $Map.Remove($f[1])
+        } elseif ($f[0] -eq "U") {
+            $Accounts[$f[1]] = $true
+        }
+    }
+}
+
+# The record as a table of key and state. Read again when the file changed: Auto-Run and the window both add to it.
+function Get-UndoRecordMap {
+    $c = $Script:UndoRecordCache
+    if ($c -and ([DateTime]::UtcNow - $c.Checked).TotalSeconds -lt 1) { return $c.Map }
+    $map = @{}
+    $accounts = @{}
+    $ticks = 0L
+    $length = -1L
+    $locked = $false
+    try {
+        $fi = New-Object System.IO.FileInfo($UndoRecordFile)
+        if ($fi.Exists) {
+            $ticks = $fi.LastWriteTimeUtc.Ticks
+            $length = $fi.Length
+            if ($c -and $c.Ticks -eq $ticks -and $c.Length -eq $length) {
+                $c.Checked = [DateTime]::UtcNow
+                return $c.Map
+            }
+            # Read under the lock the writers hold; the second and third try are for a run in another Windows session
+            $locked = Enter-LogLock
+            $all = $null
+            for ($attempt = 1; $attempt -le 3 -and $null -eq $all; $attempt++) {
+                try {
+                    $all = [System.IO.File]::ReadAllLines($UndoRecordFile)
+                } catch {
+                    if ($attempt -ge 3) { throw }
+                    Start-Sleep -Milliseconds 60
+                }
+            }
+            if ($all -and $all.Count -gt 0) { Add-UndoLinesToTables -Lines $all -Map $map -Accounts $accounts }
+        }
+        $Script:UndoRecordReadFailed = $false
+    } catch {
+        # Read again at the next look instead of keeping half a file. Until it can be read, Restore works as it
+        # did before the record existed (Test-UndoRecordAvailable).
+        $map = @{}
+        $accounts = @{}
+        $ticks = 0L
+        $length = -1L
+        $Script:UndoRecordReadFailed = $true
+        if (-not $Script:UndoRecordWarned) {
+            $Script:UndoRecordWarned = $true
+            Write-DiagnosticLog -Level "WARN" -Source "UNDO" -Message "The undo record couldn't be read ($UndoRecordFile): $($_.Exception.Message)"
+        }
+    } finally {
+        if ($locked) { Exit-LogLock }
+    }
+    $Script:UndoRecordCache = [PSCustomObject]@{ Map = $map; Accounts = $accounts; Ticks = $ticks; Length = $length; Checked = [DateTime]::UtcNow }
+    return $map
+}
+
+# True when the record has looked at this Windows account (its U line)
+function Test-UndoAccountKnown {
+    [void](Get-UndoRecordMap)
+    $c = $Script:UndoRecordCache
+    return [bool]($null -ne $c -and $null -ne $c.Accounts -and $c.Accounts.ContainsKey((Get-UndoUserSid)))
+}
+
+# True once the record is there and has looked at this Windows account: nothing is left to start
+function Test-UndoRecordStarted {
+    if ($Script:UndoRecordReady) { return $true }
+    try { return [bool]((Test-Path -LiteralPath $UndoRecordFile) -and (Test-UndoAccountKnown)) } catch { return $false }
+}
+
+# A state such as "start=Automatic;delayed=0;running=1" as a table. $null for nothing and for "legacy".
+function ConvertFrom-UndoState {
+    param([string]$State)
+    if ([string]::IsNullOrWhiteSpace($State) -or $State -eq "legacy") { return $null }
+    $h = @{}
+    foreach ($pair in $State.Split(";")) {
+        $i = $pair.IndexOf("=")
+        if ($i -gt 0) { $h[$pair.Substring(0, $i)] = $pair.Substring($i + 1) }
+    }
+    if ($h.Count -eq 0) { return $null }
+    return $h
+}
+
+# Adds lines to the record. Never throws: a block or a restore must not fail because the record couldn't be written.
+# -HeaderLines are the first lines of a new record: written only while the file isn't there yet, because another run
+# of ZeroHook may have started it meanwhile.
+# The table in memory takes the new lines too when nothing else has written since it was read (the file only ever
+# grows, so its length says so). A long block or restore then doesn't read the file again for every item.
+function Add-UndoRecordLines {
+    param([string[]]$Lines, [string[]]$HeaderLines = @())
+    if ((-not $Lines -or $Lines.Count -eq 0) -and (-not $HeaderLines -or $HeaderLines.Count -eq 0)) { return $true }
+    $ok = $false
+    $kept = $false
+    $locked = $false
+    try {
+        $locked = Enter-LogLock
+        # Once a session, also when the folder is there already: the copy of the Exclusions List can have made it
+        # with ProgramData's own permissions, which let any user add files
+        if (-not $Script:UndoDirProtected) {
+            Protect-AdminDirectory -Path $LocalInstallDir
+            $Script:UndoDirProtected = $true
+        }
+        $before = New-Object System.IO.FileInfo($UndoRecordFile)
+        $lengthBefore = if ($before.Exists) { [int64]$before.Length } else { -1L }
+        $all = @()
+        if ($HeaderLines -and $HeaderLines.Count -gt 0 -and $lengthBefore -lt 0) { $all += $HeaderLines }
+        if ($Lines -and $Lines.Count -gt 0) { $all += $Lines }
+        if ($all.Count -eq 0) {
+            $ok = $true
+            $kept = $true
+        } else {
+            $encoding = New-Object System.Text.UTF8Encoding($false)
+            $text = ($all -join "`r`n") + "`r`n"
+            for ($attempt = 1; $attempt -le 3 -and -not $ok; $attempt++) {
+                try {
+                    [System.IO.File]::AppendAllText($UndoRecordFile, $text, $encoding)
+                    $ok = $true
+                } catch {
+                    # The other run of ZeroHook (Auto-Run or the window) may be writing right now
+                    if ($attempt -ge 3) { throw }
+                    Start-Sleep -Milliseconds 60
+                }
+            }
+            $c = $Script:UndoRecordCache
+            if ($ok -and $null -ne $c -and [int64]$c.Length -eq $lengthBefore) {
+                $after = New-Object System.IO.FileInfo($UndoRecordFile)
+                if ($after.Exists -and [int64]$after.Length -eq ([Math]::Max(0L, $lengthBefore) + [int64]$encoding.GetByteCount($text))) {
+                    Add-UndoLinesToTables -Lines $all -Map $c.Map -Accounts $c.Accounts
+                    $c.Ticks = $after.LastWriteTimeUtc.Ticks
+                    $c.Length = $after.Length
+                    $c.Checked = [DateTime]::UtcNow
+                    $kept = $true
+                }
+            }
+        }
+    } catch {
+        $kept = $false
+        if (-not $Script:UndoRecordWarned) {
+            $Script:UndoRecordWarned = $true
+            Write-DiagnosticLog -Level "WARN" -Source "UNDO" -Message "The undo record couldn't be written ($UndoRecordFile): $($_.Exception.Message)"
+        }
+    } finally {
+        if ($locked) { Exit-LogLock }
+    }
+    # Anything else: the next look reads the file
+    if (-not $kept) { $Script:UndoRecordCache = $null }
+    return $ok
+}
+
+function Save-UndoEntries {
+    param([object[]]$Pairs)
+    $when = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+    $lines = @($Pairs | Where-Object { $_ -and $_.Key -and $_.State } | ForEach-Object { "S`t$($_.Key)`t$($_.State)`t$when`t$AppVersion" })
+    if ($lines.Count) { [void](Add-UndoRecordLines -Lines $lines) }
+}
+
+function Remove-UndoEntry {
+    param([string]$Key)
+    if (-not $Key -or -not (Get-UndoRecordMap).ContainsKey($Key)) { return }
+    [void](Add-UndoRecordLines -Lines @("D`t$Key`t$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))"))
+}
+
+# A registry number as the record keeps it; $IfNone when there is no value or it isn't a number
+function ConvertTo-UndoNumber {
+    param($Value, [string]$IfNone = "absent")
+    if ($null -eq $Value) { return $IfNone }
+    try { return "$([int64]$Value)" } catch { return $IfNone }
+}
+
+# Game DVR's four values in one account, as the record keeps them: a number, or "absent" when the value isn't there
+function Get-GameBarStateText {
+    param([string]$Hive = $UserRegRoot)
+    $parts = @()
+    foreach ($v in $GameBarUndoValues) {
+        $cur = (Get-ItemProperty -Path "$Hive\$($v[1])" -Name $v[2] -ErrorAction SilentlyContinue).($v[2])
+        $parts += "$($v[0])=$(ConvertTo-UndoNumber $cur)"
+    }
+    return ($parts -join ";")
+}
+
+# Puts Game DVR's values in one account back the way the record has them: a number is written, "absent" removes the value
+function Restore-GameBarState {
+    param($Original, [string]$Hive = $UserRegRoot)
+    foreach ($v in $GameBarUndoValues) {
+        $path = "$Hive\$($v[1])"
+        $was = "$($Original[$v[0]])"
+        if ($was -match '^\d{1,9}$') {
+            if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
+            Set-ItemProperty -Path $path -Name $v[2] -Value ([int]$was) -Type DWord
+        } elseif ($was -eq "absent" -and (Test-Path $path)) {
+            Remove-ItemProperty -Path $path -Name $v[2] -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# "Automatic (Delayed Start)" is a second value next to the start type; Windows reads it the next time it starts
+function Set-ServiceDelayedStart {
+    param([string]$Name)
+    try {
+        $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
+        $cur = (Get-ItemProperty -LiteralPath $key -Name "DelayedAutostart" -ErrorAction SilentlyContinue).DelayedAutostart
+        if ($null -ne $cur -and [int]$cur -eq 1) { return }
+        Set-ItemProperty -LiteralPath $key -Name "DelayedAutostart" -Value 1 -Type DWord -ErrorAction Stop
+    } catch {
+        Write-DiagnosticLog -Level "INFO" -Source "SERVICE" -Message "Could not set $Name back to delayed start: $($_.Exception.Message)"
+    }
+}
+
+# How an item is right now, in the record's words. Asked right before ZeroHook switches it off for the first time.
+function Get-TargetStateText {
+    param($Target)
+    $o = $Target.RawObject
+    switch ($Target.Kind) {
+        "DLL"  { return "deny=0" }
+        "TASK" { return "enabled=1" }
+        "VULKAN" {
+            $cur = $null
+            try { $cur = (Get-ItemProperty -Path $o.Key -Name $o.Name -ErrorAction Stop).($o.Name) } catch { }
+            return "value=$(ConvertTo-UndoNumber $cur '0')"
+        }
+        "SVC" {
+            $delayed = 0
+            try {
+                $d = [Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\$($o.Name)", "DelayedAutostart", $null)
+                if ($null -ne $d -and [int]$d -eq 1) { $delayed = 1 }
+            } catch { }
+            $running = if ("$($o.Status)" -eq "Running") { 1 } else { 0 }
+            $start = Get-ServiceStartTypeEffective $o
+            return "start=$start;delayed=$delayed;running=$running"
+        }
+        "RUN" {
+            # A Store app's startup task is only listed while it is on (2) or switched off by the user (1)
+            if ($o.PSObject.Properties['AppxStatePath'] -and $o.AppxStatePath) { return "state=2" }
+            $cur = $null
+            try {
+                if (Test-Path $o.ApprovedPath) { $cur = (Get-ItemProperty -Path $o.ApprovedPath -Name $o.Name -ErrorAction SilentlyContinue).($o.Name) }
+            } catch { }
+            if ($null -eq $cur) { return "approved=absent" }
+            return "approved=enabled"
+        }
+        "REG" {
+            if ($o.Type -eq "MultiAdd") { return "list=absent" }
+            $cur = $null
+            try { $cur = (Get-ItemProperty -LiteralPath $o.Path -Name $o.ValueName -ErrorAction Stop).($o.ValueName) } catch { }
+            if ($null -eq $cur) { return "value=absent" }
+            if ($cur -is [int] -or $cur -is [long] -or $cur -is [uint32] -or $cur -is [uint64]) { return "value=$(ConvertTo-UndoNumber $cur 'other')" }
+            return "value=other"
+        }
+    }
+    return ""
+}
+
+# Starts the record the first time a version that has it runs on this PC. Where ZeroHook was used before, everything
+# that is blocked right now is marked "legacy": an earlier version most likely blocked it, and nothing says how it
+# was before. A new install starts with an empty record.
+# Each Windows account is looked at once (its U line). The first account's look covers only what that account sees,
+# so an account that used ZeroHook before and comes to a record another account started gets what is blocked for it,
+# and not in the record yet, marked the same way: its own Run entries, Game DVR, settings and apps.
+# $TaskExists and $OverlayBlocked pass on what the launch scan already found, so it isn't read twice.
+function Initialize-UndoRecord {
+    param($TaskExists = $null, $OverlayBlocked = $null)
+    # Tried once a session: when the record can't be started, looking at everything again for each item would only cost time
+    if ($Script:UndoRecordReady -or $Script:UndoRecordInitRunning -or $Script:UndoRecordInitFailed) { return }
+    $recordExists = $false
+    try {
+        $recordExists = [bool](Test-Path -LiteralPath $UndoRecordFile)
+        if ($recordExists) {
+            if (Test-UndoAccountKnown) { $Script:UndoRecordReady = $true; return }
+            # A record that can't be read right now is left as it is; the next look tries again
+            if ($Script:UndoRecordReadFailed) { return }
+        }
+    } catch { return }
+    $Script:UndoRecordInitRunning = $true
+    try {
+        $map = @{}
+        $targets = $null
+        if ($recordExists) {
+            # Another Windows account started the record: this account's own files say whether it used ZeroHook before
+            $map = Get-UndoRecordMap
+            if ($Script:UndoRecordReadFailed) { return }
+            $usedBefore = ([bool]$Script:AccountUsedBeforeAtLoad -or [bool]$AutoBlock)
+        } else {
+            $usedBefore = ([bool]$Script:UsedBeforeAtLoad -or [bool]$AutoBlock)
+            if (-not $usedBefore) {
+                if ($null -eq $TaskExists) { $TaskExists = [bool](@(Get-AutoRunTasks).Count -gt 0) }
+                $usedBefore = [bool]$TaskExists
+            }
+            if (-not $usedBefore) {
+                # As for the first-launch welcome: a blocked overlay DLL or Vulkan layer means an earlier version was used
+                if ($null -eq $OverlayBlocked) {
+                    $targets = @(Get-BlockTargets -IncludeOptional)
+                    $OverlayBlocked = [bool](@($targets | Where-Object { $_.IsBlocked -and $_.Kind -in @("DLL", "VULKAN") }).Count)
+                }
+                $usedBefore = [bool]$OverlayBlocked
+            }
+        }
+        $when = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+        $kind = if ($usedBefore) { "existing" } else { "new" }
+        $header = @(
+            "# ZeroHook undo record: how each item was right before ZeroHook first changed it. Restore uses it. Please don't edit.",
+            "V`t1`t$when`t$AppVersion`t$kind"
+        )
+        $lines = New-Object 'System.Collections.Generic.List[string]'
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+        $marked = 0
+        # Working for another account that never ran ZeroHook itself (see WHOSE ACCOUNT): what is off among its own
+        # items was never ZeroHook's doing, so only what is the same for every account is marked
+        $skipOwnItems = ([bool]$Script:UserContext.Other -and -not [bool]$Script:AccountUsedBeforeAtLoad)
+        if ($usedBefore) {
+            if ($null -eq $targets) { $targets = @(Get-BlockTargets -IncludeOptional) }
+            # ROG Ally: Armoury Crate SE's items aren't targets there (see ROG ALLY), but an earlier version blocked them too
+            $targets = @($targets) + @(Get-ArmouryCrateSeKeptTargets)
+            foreach ($t in $targets) {
+                if ($t.Kind -eq "SHORTCUT") { continue }
+                $keys = @()
+                if ($t.Kind -eq "GAMEBAR") {
+                    # One line per Windows account, as for a block. Game DVR counts as blocked only with all three
+                    # values off; an earlier version may have set just two of them, so one value that is off is enough here
+                    foreach ($hive in @(Get-UserHiveRoots)) {
+                        if ((Get-GameBarStateText -Hive $hive) -match '(^|;)(capture|dvr|button)=0(;|$)') { $keys += (Get-UndoKey -Target $t -Hive $hive) }
+                    }
+                } elseif ($t.IsBlocked) {
+                    $keys += (Get-UndoKey -Target $t)
+                }
+                foreach ($key in $keys) {
+                    if ($skipOwnItems -and $key.Contains((Get-UndoUserSid))) { continue }
+                    # What the record already has stays as it is noted
+                    if ($map.ContainsKey($key) -or -not $seen.Add($key)) { continue }
+                    $lines.Add("S`t$key`tlegacy`t$when`t$AppVersion")
+                    $marked++
+                }
+            }
+        }
+        $lines.Add("U`t$(Get-UndoUserSid)`t$when`t$AppVersion`t$kind")
+        if (Add-UndoRecordLines -Lines $lines.ToArray() -HeaderLines $header) {
+            $Script:UndoRecordReady = $true
+            $did = if ($recordExists) { "Added this Windows account to the undo record" } else { "Started the undo record" }
+            $what = if ($usedBefore) { "ZeroHook was used $(if ($recordExists) { 'in this account' } else { 'on this PC' }) before: $marked blocked item(s) marked as blocked by an earlier version" }
+                    elseif ($recordExists) { "new to ZeroHook, nothing marked" }
+                    else { "new install, nothing marked" }
+            Write-DiagnosticLog -Level "INFO" -Source "UNDO" -Message "$did ($what)." -ForceTrim
+            Add-ChangeJournalLine -Text "UNDO | $did ($what)."
+        } else {
+            $Script:UndoRecordInitFailed = $true
+        }
+    } catch {
+        $Script:UndoRecordInitFailed = $true
+        [void](Write-DiagnosticError -Source "UNDO" -Context "Start the undo record" -Target $UndoRecordFile -ErrorRecord $_)
+    } finally {
+        $Script:UndoRecordInitRunning = $false
+    }
+}
+
+# False when the record couldn't be started or can't be read; blocked items are then restored the way they were
+# before the record existed
+function Test-UndoRecordAvailable {
+    Initialize-UndoRecord
+    return ([bool]$Script:UndoRecordReady -and -not $Script:UndoRecordReadFailed)
+}
+
+# The lines to add for an item that is about to be blocked: none when the record already has it (the first state
+# noted is the one from before ZeroHook). Game DVR gets one line per Windows account it is switched off for.
+function Get-TargetUndoPairs {
+    param($Target)
+    if ($Target.Kind -eq "SHORTCUT" -or -not (Test-UndoRecordAvailable)) { return @() }
+    $map = Get-UndoRecordMap
+    $pairs = @()
+    if ($Target.Kind -eq "GAMEBAR") {
+        foreach ($hive in @(Get-UserHiveRoots)) {
+            $key = Get-UndoKey -Target $Target -Hive $hive
+            if (-not $map.ContainsKey($key)) { $pairs += [PSCustomObject]@{ Key = $key; State = (Get-GameBarStateText -Hive $hive); Hive = [string]$hive } }
+        }
+        return $pairs
+    }
+    $key = Get-UndoKey -Target $Target
+    if ($map.ContainsKey($key)) { return @() }
+    $state = Get-TargetStateText -Target $Target
+    if ($state) { $pairs += [PSCustomObject]@{ Key = $key; State = $state; Hive = "" } }
+    return $pairs
+}
+
+# After a block that failed: notes the state read before it for every part of the item that changed all the same
+# (Game DVR is several values, so its block can stop halfway). Never throws.
+function Save-UndoEntriesIfChanged {
+    param($Target, [object[]]$Pairs)
+    try {
+        $changed = @()
+        foreach ($p in @($Pairs)) {
+            if (-not $p) { continue }
+            $now = if ($Target.Kind -eq "GAMEBAR") { Get-GameBarStateText -Hive $p.Hive } else { Get-TargetStateText -Target $Target }
+            if ($now -ne $p.State) { $changed += $p }
+        }
+        if ($changed.Count) { Save-UndoEntries -Pairs $changed }
+    } catch { }
+}
+
+# What the record has for an item, as text: "" when nothing is noted (and for startup shortcuts, which need no line)
+function Get-TargetUndoText {
+    param($Target)
+    if ($Target.Kind -eq "SHORTCUT" -or -not (Test-UndoRecordAvailable)) { return "" }
+    $map = Get-UndoRecordMap
+    if ($Script:UndoRecordReadFailed) { return "" }
+    $key = Get-UndoKey -Target $Target
+    if ($map.ContainsKey($key)) { return [string]$map[$key] }
+    return ""
+}
+
+# "Recorded": ZeroHook switched the item off and noted how it was. "Legacy": an earlier version switched it off,
+# before the record existed. "None": nothing is noted, so the item was already off when ZeroHook first saw it.
+function Get-TargetUndoClass {
+    param($Target)
+    if ($Target.Kind -eq "SHORTCUT") { return "Recorded" }
+    try {
+        $text = Get-TargetUndoText -Target $Target
+        # Without a record that can be read, every blocked item is treated the way it was before the record existed
+        # (asked after the look-up above, which is what finds out that the file can't be read)
+        if (-not (Test-UndoRecordAvailable)) { return "Legacy" }
+        if (-not $text) { return "None" }
+        if ($text -eq "legacy") { return "Legacy" }
+        return "Recorded"
+    } catch {
+        # Whatever goes wrong with the record, Restore still restores: the item is treated as before the record existed
+        Write-DiagnosticSkip -Source "UNDO" -Context "Look an item up in the undo record" -Target "$($Target.Id)" -ErrorRecord $_
+        return "Legacy"
+    }
+}
+
+# True for an item ZeroHook switched off itself, now or in an earlier version. Restore Everything, unticking an
+# option and the Exclusions List put back only these: an item that was already off stays the way it was.
+function Test-TargetChangedByZeroHook {
+    param($Target)
+    return ((Get-TargetUndoClass -Target $Target) -ne "None")
+}
+
+# Log badge for a restored item: a service goes back to the start type the record has for it
+function Get-RestoreBadge {
+    param($Target)
+    if ($Target.Kind -eq "SVC") {
+        $orig = $null
+        try { $orig = ConvertFrom-UndoState (Get-TargetUndoText -Target $Target) } catch { }
+        # A Manual service is only started again if it was running before ZeroHook (see Set-TargetRestoredCore)
+        if ($orig -and "$($orig.start)" -eq "Manual") {
+            if ("$($orig.running)" -eq "1") { return "MANUAL / STARTED" }
+            return "MANUAL"
+        }
+    }
+    return $RestoreBadges[$Target.Kind]
+}
+
+# For the log line of a kept service that is put back: how. Asked before the restore, which takes the item out of the record.
+function Get-KeptServiceRestoreText {
+    param($Target)
+    try { if ("$(Get-RestoreBadge -Target $Target)" -like "MANUAL*") { return "set back to Manual, as it was before ZeroHook" } } catch { }
+    return "set back to automatic"
+}
+
+# One line about the record for the log and bug reports. Doesn't start the record.
+function Get-UndoRecordSummary {
+    if (-not (Test-Path -LiteralPath $UndoRecordFile)) { return "not started" }
+    $map = Get-UndoRecordMap
+    $legacy = @($map.Values | Where-Object { $_ -eq "legacy" }).Count
+    return "$($map.Count - $legacy) noted, $legacy from before $UndoRecordSince"
+}
+
 function Set-TargetBlockedCore {
     param($Target)
     $ErrorActionPreference = "Stop"
@@ -6991,7 +8379,7 @@ function Set-TargetBlockedCore {
         }
         "SHORTCUT" {
             if (-not $o.IsDisabled) {
-                $sub = if ($o.OrigFolder -eq $StartupFolderPaths[0]) { "User" } else { "Common" }
+                $sub = if ($o.OrigFolder -eq $StartupFolderPaths[0]) { $StartupBackupUserSubs[0] } else { "Common" }
                 $dest = Join-Path $StartupBackupDir $sub
                 foreach ($dir in @($StartupBackupDir, $dest)) { Protect-AdminDirectory -Path $dir }
                 Move-Item -LiteralPath $o.FullPath -Destination (Join-Path $dest $o.Name) -Force
@@ -7006,9 +8394,10 @@ function Set-TargetBlockedCore {
     }
 }
 
-# Restores one target to its default state. Returns $true if something was written. Throws on failure.
+# Restores one target: to the state the undo record has for it ($Original, a table from ConvertFrom-UndoState), or
+# to its default state when nothing is noted. Returns $true if something was written. Throws on failure.
 function Set-TargetRestoredCore {
-    param($Target)
+    param($Target, $Original = $null)
     $ErrorActionPreference = "Stop"
     $o = $Target.RawObject
     switch ($Target.Kind) {
@@ -7022,14 +8411,21 @@ function Set-TargetRestoredCore {
             return $removed
         }
         "VULKAN" {
-            Set-ItemProperty -Path $o.Key -Name $o.Name -Value 0 -Type DWord
+            # 0 is on; any other number that was there before (anything but 1 counted as on for ZeroHook) is put back as it was
+            $was = 0
+            if ($Original -and "$($Original.value)" -match '^\d{1,9}$') { $was = [int]$Original.value }
+            Set-ItemProperty -Path $o.Key -Name $o.Name -Value $was -Type DWord
             return $true
         }
         "GAMEBAR" {
+            if ($Original -and ($Original.ContainsKey("capture") -or $Original.ContainsKey("dvr") -or $Original.ContainsKey("button"))) {
+                Restore-GameBarState -Original $Original
+                return $true
+            }
             $pairs = @(
-                @("HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled"),
-                @("HKCU:\System\GameConfigStore", "GameDVR_Enabled"),
-                @("HKCU:\Software\Microsoft\GameBar", "UseNexusForGameBarEnabled")
+                @("$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled"),
+                @("$UserRegRoot\System\GameConfigStore", "GameDVR_Enabled"),
+                @("$UserRegRoot\Software\Microsoft\GameBar", "UseNexusForGameBarEnabled")
             )
             foreach ($pair in $pairs) {
                 if (-not (Test-Path $pair[0])) { New-Item -Path $pair[0] -Force | Out-Null }
@@ -7038,8 +8434,19 @@ function Set-TargetRestoredCore {
             return $true
         }
         "SVC" {
-            if ((Get-ServiceStartTypeEffective $o) -ne "Automatic") { Set-ServiceStartMode -Name $o.Name -Mode Automatic }
-            Start-ServiceQuick -Name $o.Name
+            # The start type from before ZeroHook. An Automatic service is started, as Windows would at its next start;
+            # a Manual one only if it was running then. With nothing noted: Automatic and started.
+            $mode = "Automatic"
+            $startIt = $true
+            $delayed = $false
+            if ($Original -and "$($Original.start)" -in @("Automatic", "Manual")) {
+                $mode = "$($Original.start)"
+                $startIt = ($mode -eq "Automatic" -or "$($Original.running)" -eq "1")
+                $delayed = ($mode -eq "Automatic" -and "$($Original.delayed)" -eq "1")
+            }
+            if ((Get-ServiceStartTypeEffective $o) -ne $mode) { Set-ServiceStartMode -Name $o.Name -Mode $mode }
+            if ($delayed) { Set-ServiceDelayedStart -Name $o.Name }
+            if ($startIt) { Start-ServiceQuick -Name $o.Name }
             return $true
         }
         "RUN" {
@@ -7049,6 +8456,13 @@ function Set-TargetRestoredCore {
                 return $true
             }
             if (-not (Test-Path $o.ApprovedPath)) { return $false }
+            if ($Original -and "$($Original.approved)" -eq "absent") {
+                # Windows had no on/off value for this entry before ZeroHook, which means on: ZeroHook's value is taken out again
+                try {
+                    Remove-ItemProperty -Path $o.ApprovedPath -Name $o.Name -ErrorAction Stop
+                    return $true
+                } catch { }
+            }
             $enabledBytes = [byte[]](0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
             Set-ItemProperty -Path $o.ApprovedPath -Name $o.Name -Value $enabledBytes -Type Binary
             return $true
@@ -7065,38 +8479,78 @@ function Set-TargetRestoredCore {
             return $true
         }
         "REG" {
-            return (Restore-WindowsPolicy -Item $o)
+            $previous = $null
+            if ($Original -and "$($Original.value)" -match '^-?\d{1,10}$') {
+                try { $previous = [int]$Original.value } catch { $previous = $null }
+            }
+            return (Restore-WindowsPolicy -Item $o -PreviousValue $previous)
         }
     }
     return $false
 }
 
-# Every block and restore goes through these two, so the change journal records each real change. Re-applying
-# a block that was already in place is not a change, and neither are the scheduled tasks Windows turns back on
-# at every sign-in or settings a Windows build doesn't allow changing.
+# Every block and restore goes through these two, so the change journal records each real change and the undo
+# record notes how an item was before ZeroHook's first change to it. Re-applying a block that was already in place
+# is not a change, and neither are the scheduled tasks Windows turns back on at every sign-in or settings a Windows
+# build doesn't allow changing.
 function Set-TargetBlocked {
     param($Target)
+    # How the item is now, read when this block is ZeroHook's first change to it and noted once the block is done.
+    # A service that is already Manual counts as blocked, but a running one is stopped all the same: that is a
+    # change too, so it is noted and Restore starts the service again.
+    $undoPairs = @()
+    $changes = (-not $Target.IsBlocked)
+    if (-not $changes -and $Target.Kind -eq "SVC") {
+        try { $changes = ("$($Target.RawObject.Status)" -eq "Running" -and (Get-ServiceStartTypeEffective $Target.RawObject) -eq "Manual") } catch { }
+    }
+    if ($changes) {
+        try { $undoPairs = @(Get-TargetUndoPairs -Target $Target) }
+        catch { Write-DiagnosticSkip -Source "UNDO" -Context "Read an item before blocking it" -Target "$($Target.Id)" -ErrorRecord $_ }
+    }
     try {
         Set-TargetBlockedCore -Target $Target
     } catch {
-        if (-not (Test-ProtectedSettingError $_)) { Add-ChangeJournalLine -Text "FAILED TO BLOCK | $(Get-ChangeJournalItemText $Target) | $($_.Exception.Message)" }
+        $blockError = $_
+        if ($undoPairs.Count) { Save-UndoEntriesIfChanged -Target $Target -Pairs $undoPairs }
+        if (-not (Test-ProtectedSettingError $blockError)) { Add-ChangeJournalLine -Text "FAILED TO BLOCK | $(Get-ChangeJournalItemText $Target) | $($blockError.Exception.Message)" }
         throw
+    }
+    if ($undoPairs.Count) {
+        # The block worked: a problem with the record must not turn it into a failed one
+        try { Save-UndoEntries -Pairs $undoPairs }
+        catch { Write-DiagnosticSkip -Source "UNDO" -Context "Note how an item was" -Target "$($Target.Id)" -ErrorRecord $_ }
     }
     if (-not $Target.IsBlocked -and -not ($Target.Kind -eq "TASK" -and (Test-WindowsRecurringTask $Target.RawObject))) {
         Add-ChangeJournalLine -Text "BLOCKED | $(Get-ChangeJournalItemText $Target)"
     }
 }
 
-# Returns $true if something was written. Throws on failure.
+# Puts the item back the way the undo record has it; with nothing noted there (or only that an earlier version
+# blocked it), switches it on. Returns $true if something was written. Throws on failure.
 function Set-TargetRestored {
     param($Target)
+    $undoText = ""
+    $original = $null
     try {
-        $changed = [bool](Set-TargetRestoredCore -Target $Target)
+        $undoText = Get-TargetUndoText -Target $Target
+        $original = ConvertFrom-UndoState $undoText
+    } catch { Write-DiagnosticSkip -Source "UNDO" -Context "Read the undo record" -Target "$($Target.Id)" -ErrorRecord $_ }
+    try {
+        $changed = [bool](Set-TargetRestoredCore -Target $Target -Original $original)
     } catch {
         if (-not (Test-ProtectedSettingError $_)) { Add-ChangeJournalLine -Text "FAILED TO RESTORE | $(Get-ChangeJournalItemText $Target) | $($_.Exception.Message)" }
         throw
     }
-    if ($changed) { Add-ChangeJournalLine -Text "RESTORED | $(Get-ChangeJournalItemText $Target)" }
+    # Put back, so the record lets go of the item; the next block notes it again
+    if ($undoText) {
+        try { Remove-UndoEntry -Key (Get-UndoKey -Target $Target) }
+        catch { Write-DiagnosticSkip -Source "UNDO" -Context "Take an item out of the undo record" -Target "$($Target.Id)" -ErrorRecord $_ }
+    }
+    if ($changed) {
+        # "value=other": the setting held something that isn't a number, which the record can't keep; ZeroHook's value was removed
+        $how = if ($original -and $undoText -ne "value=other") { " | as it was before ZeroHook ($undoText)" } else { "" }
+        Add-ChangeJournalLine -Text "RESTORED | $(Get-ChangeJournalItemText $Target)$how"
+    }
     return $changed
 }
 
@@ -7105,11 +8559,13 @@ $null = Get-SavedExclusions
 
 # With the setting off, Steam Fossilize items blocked earlier (by an older ZeroHook, or before the
 # setting was turned off) are put back to default. -Quiet writes to the diagnostic log only.
+# These four put back only what ZeroHook blocked itself (see UNDO RECORD): a DLL or layer that was already
+# off before ZeroHook first saw it stays off.
 # With 'AMD overlay' unticked, AMD's overlay hook DLLs blocked earlier are put back
 function Restore-AmdOverlayTargets {
     param([switch]$Quiet)
     $restored = 0
-    $targets = @(Get-BlockTargets -Kinds @("DLL") -IncludeOptional | Where-Object { $_.IsBlocked -and (Test-IsAmdOverlayItem $_.Id) })
+    $targets = @(Get-BlockTargets -Kinds @("DLL") -IncludeOptional | Where-Object { $_.IsBlocked -and (Test-IsAmdOverlayItem $_.Id) -and (Test-TargetChangedByZeroHook -Target $_) })
     foreach ($t in $targets) {
         try {
             if (Set-TargetRestored -Target $t) { $restored++ }
@@ -7127,7 +8583,7 @@ function Restore-AmdOverlayTargets {
 function Restore-NvTelemetryTargets {
     param([switch]$Quiet)
     $restored = 0
-    $targets = @(Get-BlockTargets -Kinds @("DLL") -IncludeOptional | Where-Object { $_.IsBlocked -and (Test-IsNvTelemetryItem $_.Id) })
+    $targets = @(Get-BlockTargets -Kinds @("DLL") -IncludeOptional | Where-Object { $_.IsBlocked -and (Test-IsNvTelemetryItem $_.Id) -and (Test-TargetChangedByZeroHook -Target $_) })
     foreach ($t in $targets) {
         try {
             if (Set-TargetRestored -Target $t) { $restored++ }
@@ -7145,7 +8601,7 @@ function Restore-NvTelemetryTargets {
 function Restore-DeepDvcTargets {
     param([switch]$Quiet)
     $restored = 0
-    $targets = @(Get-BlockTargets -Kinds @("DLL") -IncludeOptional | Where-Object { $_.IsBlocked -and (Test-IsDeepDvcItem $_.Id) })
+    $targets = @(Get-BlockTargets -Kinds @("DLL") -IncludeOptional | Where-Object { $_.IsBlocked -and (Test-IsDeepDvcItem $_.Id) -and (Test-TargetChangedByZeroHook -Target $_) })
     foreach ($t in $targets) {
         try {
             if (Set-TargetRestored -Target $t) { $restored++ }
@@ -7162,7 +8618,7 @@ function Restore-DeepDvcTargets {
 function Restore-SteamFossilizeTargets {
     param([switch]$Quiet)
     $restored = 0
-    $targets = @(Get-BlockTargets -Kinds @("DLL", "VULKAN") -IncludeOptional | Where-Object { $_.IsBlocked -and (Test-IsSteamFossilizeItem $_.Id) })
+    $targets = @(Get-BlockTargets -Kinds @("DLL", "VULKAN") -IncludeOptional | Where-Object { $_.IsBlocked -and (Test-IsSteamFossilizeItem $_.Id) -and (Test-TargetChangedByZeroHook -Target $_) })
     foreach ($t in $targets) {
         try {
             if (Set-TargetRestored -Target $t) { $restored++ }
@@ -7171,6 +8627,40 @@ function Restore-SteamFossilizeTargets {
         } catch {
             $errCtx = Write-DiagnosticError -Source "FOSSILIZE" -Context "Restore $($t.Kind)" -Target $t.Id -ErrorRecord $_
             if (-not $Quiet) { Add-Log -Badge "[FAILED RESTORE][$($t.App)] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag }
+        }
+    }
+    return $restored
+}
+
+# ROG Ally: the items kept for Armoury Crate SE that are on this PC (see ROG ALLY), as targets for the undo record and
+# Restore-ArmouryCrateSeKept. None where Armoury Crate SE isn't installed.
+function Get-ArmouryCrateSeKeptTargets {
+    $targets = @()
+    if (-not (Test-ArmouryCrateSeInstalled)) { return $targets }
+    foreach ($svc in @(Get-Service -Name $ArmouryCrateSeKeptServices -ErrorAction SilentlyContinue | Sort-Object Name -Unique)) {
+        $targets += New-BlockTarget -Id "SVC|$($svc.Name)" -Kind "SVC" -App "ASUS" -DetailText "[Service] $(Get-ServiceLabel $svc)" `
+            -LogName (Get-ServiceLabel $svc) -IsBlocked (Test-ServiceBlocked $svc) -RawObject $svc -ExcludedIds @()
+    }
+    foreach ($item in @(Get-UtilityStartupItems -ArmouryCrateSeKept)) {
+        $targets += New-BlockTarget -Id "RUN|$($item.RunPath)|$($item.Name)" -Kind "RUN" -App "ASUS" -DetailText "[Startup Run] $($item.Name)" `
+            -LogName $item.Name -IsBlocked $item.IsDisabled -RawObject $item -ExcludedIds @()
+    }
+    return $targets
+}
+
+# ROG Ally: the items kept for Armoury Crate SE that an earlier version switched off are put back the way the undo
+# record has them. Only what ZeroHook switched off; an item that was already off stays off.
+function Restore-ArmouryCrateSeKept {
+    param([switch]$Quiet)
+    $restored = 0
+    foreach ($t in @(Get-ArmouryCrateSeKeptTargets | Where-Object { $_.IsBlocked -and (Test-TargetChangedByZeroHook -Target $_) })) {
+        try {
+            if (Set-TargetRestored -Target $t) { $restored++ }
+            Write-DiagnosticLog -Level "INFO" -Source "ASUS" -Message "Put back, Armoury Crate SE needs it (ROG Ally): $($t.Kind) | $($t.LogName)"
+            if (-not $Quiet) { Add-Log -Badge "[KEPT - ROG ALLY][ASUS] " -Message "$($t.LogName) - put back, Armoury Crate SE needs it" -BadgeColor "Yellow" -NoScroll -NoDiag }
+        } catch {
+            $errCtx = Write-DiagnosticError -Source "ASUS" -Context "Restore $($t.Kind)" -Target $t.Id -ErrorRecord $_
+            if (-not $Quiet) { Add-Log -Badge "[FAILED RESTORE][ASUS] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag }
         }
     }
     return $restored
@@ -7267,6 +8757,15 @@ function Test-DefenderExclusionPathAllowed {
     )) {
         $n = Normalize-DefenderPath $candidate
         if ($n) { [void]$blockedExact.Add($n) }
+    }
+    # Working for another account (see WHOSE ACCOUNT): its folders hold as much as the running account's
+    if ($Script:UserContext.Other) {
+        $otherProfile = [string]$Script:UserContext.ProfilePath
+        foreach ($candidate in @($otherProfile, $UserAppData, $UserLocalAppData, (Join-Path $otherProfile "Downloads"), (Join-Path $otherProfile "Desktop"),
+                                 (Join-Path $otherProfile "Documents"), $(if ($Script:SignedInAccount) { [string]$Script:SignedInAccount.Desktop } else { "" }))) {
+            $n = Normalize-DefenderPath $candidate
+            if ($n) { [void]$blockedExact.Add($n) }
+        }
     }
     foreach ($b in $blockedExact) {
         if ($norm.Equals($b, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -7637,7 +9136,10 @@ function Add-DefenderExclusion {
     param(
         [ValidateSet("Path", "Process")][string]$Kind,
         [string]$Value,
-        [switch]$IsFile
+        [switch]$IsFile,
+        # Defender's exclusions as Get-DefenderExclusionState read them, for adding many in a row: reading Defender is
+        # the slow part of each add. An exclusion added here is put into it too.
+        $KnownState = $null
     )
     $check = Test-DefenderExclusionPathAllowed -Path $Value -IsFile:$IsFile
     if (-not $check.Allowed) {
@@ -7646,7 +9148,7 @@ function Add-DefenderExclusion {
         return [PSCustomObject]@{ Success = $false; Status = "Rejected"; Message = $check.Reason; Normalized = $check.Normalized }
     }
     $norm = $check.Normalized
-    $state = Get-DefenderExclusionState
+    $state = if ($null -ne $KnownState) { $KnownState } else { Get-DefenderExclusionState }
     if (-not $state.Available) {
         return [PSCustomObject]@{ Success = $false; Status = "Failed"; Message = $state.ErrorMessage; Normalized = $norm }
     }
@@ -7671,6 +9173,9 @@ function Add-DefenderExclusion {
     }
     # Defender has the exclusion from here on, so it is logged as added whatever happens next
     Write-DiagnosticLog -Level "INFO" -Source "DEFENDER" -Message "Added Defender $Kind exclusion: $(Hide-Username $norm)"
+    if ($null -ne $KnownState) {
+        try { if ($Kind -eq "Path") { [void]$KnownState.PathLookup.Add($norm) } else { [void]$KnownState.ProcessLookup.Add($norm) } } catch { }
+    }
     try {
         Update-ManagedDefenderExclusion -Kind $Kind -Value $norm -Action Add
     } catch {
@@ -7730,6 +9235,120 @@ function Remove-DefenderExclusion {
     return [PSCustomObject]@{ Success = $true; Status = "Removed"; Message = "Removed from Windows Defender exclusions." }
 }
 
+# Removes many Windows Defender exclusions with few calls: Defender is read once, and the exclusions go in groups of up
+# to 20 per Remove-MpPreference call (it takes many values at once). A group that fails is tried again one by one, so
+# one exclusion Defender refuses doesn't keep the others. ZeroHook's own list of what it added is saved once at the
+# end. $Items: objects with Kind ("Path" or "Process") and Value. With -ProgressText the bar moves on, counting from
+# -ProgressDone; without it the window only gets to repaint. Returns Available, Message, Total, Removed (counting
+# exclusions Defender no longer had) and Errors.
+function Remove-DefenderExclusionList {
+    param([object[]]$Items, [string]$ProgressText = "", [int]$ProgressDone = 0)
+    $res = [PSCustomObject]@{ Available = $false; Message = ""; Total = 0; Removed = 0; Errors = [System.Collections.Generic.List[string]]::new() }
+    $state = Get-DefenderExclusionState
+    if (-not $state.Available) { $res.Message = [string]$state.ErrorMessage; return $res }
+    $res.Available = $true
+    # Remove-MpPreference needs each exclusion written the way Defender has it
+    $raw = @{ Path = @{}; Process = @{} }
+    foreach ($e in @($state.Paths)) { if ($e -and $e.Normalized) { $raw["Path"][[string]$e.Normalized] = [string]$e.Raw } }
+    foreach ($e in @($state.Processes)) { if ($e -and $e.Normalized) { $raw["Process"][[string]$e.Normalized] = [string]$e.Raw } }
+    $work = @{ Path = [System.Collections.Generic.List[object]]::new(); Process = [System.Collections.Generic.List[object]]::new() }
+    $removed = @{ Path = [System.Collections.Generic.List[string]]::new(); Process = [System.Collections.Generic.List[string]]::new() }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($it in @($Items)) {
+        if (-not $it) { continue }
+        $kind = if ("$($it.Kind)" -eq "Process") { "Process" } else { "Path" }
+        $norm = Normalize-DefenderPath ([string]$it.Value)
+        if ([string]::IsNullOrWhiteSpace($norm) -or -not $seen.Add("$kind|$norm")) { continue }
+        $res.Total++
+        if ($raw[$kind].ContainsKey($norm)) {
+            [void]$work[$kind].Add([PSCustomObject]@{ Norm = $norm; Raw = $raw[$kind][$norm] })
+        } else {
+            # Already gone from Windows Defender: only ZeroHook's own list needs updating
+            [void]$removed[$kind].Add($norm)
+            $res.Removed++
+        }
+    }
+    $done = $ProgressDone + $res.Removed
+    foreach ($kind in @("Path", "Process")) {
+        $list = $work[$kind]
+        for ($i = 0; $i -lt $list.Count; $i += 20) {
+            $group = @($list.GetRange($i, [Math]::Min(20, $list.Count - $i)))
+            if ($ProgressText) { Step-UiProgress -Text $ProgressText -Done $done } else { Invoke-UiProgressYield }
+            $groupError = $null
+            try {
+                $values = [string[]]@($group | ForEach-Object { $_.Raw })
+                if ($kind -eq "Path") { Remove-MpPreference -ExclusionPath $values -ErrorAction Stop }
+                else { Remove-MpPreference -ExclusionProcess $values -ErrorAction Stop }
+            } catch { $groupError = $_ }
+            foreach ($e in $group) {
+                $err = $null
+                if ($groupError) {
+                    if ($group.Count -eq 1) {
+                        $err = $groupError
+                    } else {
+                        try {
+                            if ($kind -eq "Path") { Remove-MpPreference -ExclusionPath $e.Raw -ErrorAction Stop }
+                            else { Remove-MpPreference -ExclusionProcess $e.Raw -ErrorAction Stop }
+                        } catch { $err = $_ }
+                        if ($ProgressText) { Step-UiProgress -Text $ProgressText -Done $done } else { Invoke-UiProgressYield }
+                    }
+                }
+                if ($err) {
+                    $errMsg = Format-DefenderOperationError $err
+                    [void](Write-DiagnosticError -Source "DEFENDER" -Context "Remove Defender $kind exclusion" -Target $e.Norm -ErrorRecord $err)
+                    Add-ChangeJournalLine -Text "DEFENDER | Failed to remove Defender $kind exclusion: $($e.Norm) | $errMsg"
+                    [void]$res.Errors.Add("$($e.Norm): $errMsg")
+                } else {
+                    # One line each, like a single remove: the change journal keeps every exclusion
+                    Write-DiagnosticLog -Level "INFO" -Source "DEFENDER" -Message "Removed Defender $kind exclusion: $(Hide-Username $e.Norm)"
+                    [void]$removed[$kind].Add($e.Norm)
+                    $res.Removed++
+                }
+                $done++
+            }
+        }
+    }
+    if (($removed["Path"].Count + $removed["Process"].Count) -gt 0) {
+        try {
+            $cur = Get-ManagedDefenderExclusions
+            $dropPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($n in $removed["Path"]) { [void]$dropPaths.Add($n) }
+            $dropProcs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($n in $removed["Process"]) { [void]$dropProcs.Add($n) }
+            $keepPaths = @($cur.Paths | Where-Object { -not $dropPaths.Contains([string]$_) })
+            $keepProcs = @($cur.Processes | Where-Object { -not $dropProcs.Contains([string]$_) })
+            if ($keepPaths.Count -ne @($cur.Paths).Count -or $keepProcs.Count -ne @($cur.Processes).Count) {
+                Save-ManagedDefenderExclusions -Paths $keepPaths -Processes $keepProcs
+            }
+        } catch { [void](Write-DiagnosticError -Source "DEFENDER" -Context "Update ZeroHook's list of Defender exclusions" -Target "$($res.Removed) removed" -ErrorRecord $_) }
+    }
+    return $res
+}
+
+# The .exe exclusions ZeroHook added for the detected games in these folders (process exclusions, and .exe files
+# excluded as files), so a folder can take them along, as 'Excluding a folder also excludes its game executables'
+# brought them in. The games are found as when the folder was added (Get-DefenderGamesInFolders: install folder is the
+# folder or inside it). Exclusions the user added himself, and an .exe outside a detected game's folder (a tool,
+# ZeroHook itself), stay.
+function Get-ManagedGameExeExclusionsInFolders {
+    param([string[]]$FolderPaths)
+    $gamePrefixes = @(@(Get-DefenderGamesInFolders -FolderPaths @($FolderPaths | Where-Object { $_ })) | ForEach-Object { ([string]$_.Path).TrimEnd('\') + '\' } | Where-Object { $_.Length -gt 3 })
+    if ($gamePrefixes.Count -eq 0) { return }
+    $state = Get-DefenderExclusionState
+    if (-not $state.Available) { return }
+    foreach ($e in @(@($state.Processes) + @($state.Paths))) {
+        if (-not $e -or -not $e.ManagedByZeroHook -or -not $e.Normalized) { continue }
+        $n = [string]$e.Normalized
+        if ($e.DefenderKind -ne "Process" -and -not $n.EndsWith(".exe", [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        foreach ($gp in $gamePrefixes) {
+            if ($n.StartsWith($gp, [System.StringComparison]::OrdinalIgnoreCase)) {
+                [PSCustomObject]@{ Kind = [string]$e.DefenderKind; Value = $n }
+                break
+            }
+        }
+    }
+}
+
 # Whether Restore Everything also removes the Defender exclusions added through ZeroHook. Off unless the user
 # ticks it on the Defender Exclusions tab: like options and the Exclusions List, they are the user's own choices.
 function Get-DefenderRemoveOnRestore {
@@ -7738,6 +9357,16 @@ function Get-DefenderRemoveOnRestore {
         if ($s -and $s.PSObject.Properties['DefenderRemoveOnRestore']) { return [bool]$s.DefenderRemoveOnRestore }
     } catch { Write-DiagnosticSkip -Source "DEFENDER" -Context "Read the Restore Everything choice" -Target $SettingsFile -ErrorRecord $_ }
     return $false
+}
+
+# Whether excluding a library or a game's folder also excludes every .exe of each detected game in it. On by default;
+# unticking it on the Defender Exclusions tab is saved, like the tick box above.
+function Get-DefenderFolderAlsoExes {
+    try {
+        $s = Read-ZeroHookSettings
+        if ($s -and $s.PSObject.Properties['DefenderFolderAlsoExes']) { return [bool]$s.DefenderFolderAlsoExes }
+    } catch { Write-DiagnosticSkip -Source "DEFENDER" -Context "Read the folder and executables choice" -Target $SettingsFile -ErrorRecord $_ }
+    return $true
 }
 
 # Removes every Windows Defender exclusion that was added through ZeroHook, without asking (Restore Everything asks
@@ -7749,18 +9378,15 @@ function Remove-ManagedDefenderExclusions {
         $result.Message = [string]$state.ErrorMessage
         return $result
     }
-    $result.Available = $true
     $managedItems = @(@($state.Paths) + @($state.Processes) | Where-Object { $_ -and $_.ManagedByZeroHook })
-    $result.Total = $managedItems.Count
-    $failed = [System.Collections.Generic.List[string]]::new()
-    foreach ($item in $managedItems) {
-        $r = Remove-DefenderExclusion -Kind $item.DefenderKind -Value $item.Normalized
-        if ($r.Success) { $result.Removed++ } else { [void]$failed.Add("$($item.Normalized): $($r.Message)") }
-        Invoke-UiProgressYield
-    }
-    $result.Errors = @($failed.ToArray())
+    $r = Remove-DefenderExclusionList -Items @($managedItems | ForEach-Object { [PSCustomObject]@{ Kind = $_.DefenderKind; Value = $_.Normalized } })
+    $result.Available = $r.Available
+    $result.Message = $r.Message
+    $result.Total = $r.Total
+    $result.Removed = $r.Removed
+    $result.Errors = @($r.Errors.ToArray())
     # What is left on ZeroHook's own list was already removed in Windows itself
-    if ($failed.Count -eq 0) { Save-ManagedDefenderExclusions -Paths @() -Processes @() }
+    if ($r.Available -and $r.Errors.Count -eq 0) { Save-ManagedDefenderExclusions -Paths @() -Processes @() }
     return $result
 }
 
@@ -8108,6 +9734,19 @@ function Select-DefenderExecutablePaths {
     return @()
 }
 
+# Asks where to save a file. "" when the user cancels.
+function Select-SaveFilePath {
+    param([string]$Title, [string]$FileName, [string]$Filter, [string]$InitialFolder = "")
+    $dlg = New-Object Microsoft.Win32.SaveFileDialog
+    $dlg.Title = $Title
+    $dlg.FileName = $FileName
+    $dlg.Filter = $Filter
+    $dlg.OverwritePrompt = $true
+    try { if ($InitialFolder -and (Test-Path -LiteralPath $InitialFolder -PathType Container)) { $dlg.InitialDirectory = $InitialFolder } } catch { }
+    if ($dlg.ShowDialog($Window)) { return [string]$dlg.FileName }
+    return ""
+}
+
 # --- UPDATER (shared by the app and Auto-Run) ---
 # Parses "1.1.1", "v1.1.1", "v.1.0.6", "1.1.1 beta1" or "v1.1.2-rc.2" into numbers plus an optional pre-release tag.
 function ConvertTo-ZeroHookVersion {
@@ -8210,6 +9849,28 @@ function Invoke-AutoRunUpdate {
         Write-DiagnosticLog -Level "DEBUG" -Source "UPDATE" -Message "Auto-Run update check skipped: Auto-Run is not running its own copy ($(Hide-Username "$target"))."
         return $null
     }
+    # Another account's Auto-Run may have installed an update while this run waited for its turn (see ONE AUTO-RUN AT
+    # A TIME). This run was started from the copy that update replaced, so nothing is downloaded again: the new copy
+    # is started for this run's account straight away, as after an update of this run's own.
+    try {
+        $onDisk = $null
+        if ($isExe) {
+            $onDisk = ConvertTo-ZeroHookVersion ([string](Get-Item -LiteralPath $target -ErrorAction Stop).VersionInfo.FileVersion)
+        } else {
+            $copyText = [System.IO.File]::ReadAllText($target)
+            if ($copyText -match '(?m)^\$AppVersion\s*=\s*"([^"]+)"') {
+                $copyLabel = $Matches[1]
+                if ($copyText -match '(?m)^\$AppPreRelease\s*=\s*"([^"]*)"' -and $Matches[1]) { $copyLabel = "$copyLabel $($Matches[1])" }
+                $onDisk = ConvertTo-ZeroHookVersion $copyLabel
+            }
+        }
+        # An exe's file version has no pre-release part, so only its numbers are compared
+        $running = ConvertTo-ZeroHookVersion $(if ($isExe) { $AppVersion } else { $AppDisplayVersion })
+        if ($onDisk -and $running -and (Compare-ZeroHookVersion $onDisk $running) -gt 0) {
+            Write-DiagnosticLog -Level "INFO" -Source "UPDATE" -Message "Auto-Run's copy of ZeroHook was updated while this run (v$AppDisplayVersion) was working, by another Windows account's Auto-Run. Applying the new version's blocks now." -ForceTrim
+            return $target
+        }
+    } catch { Write-DiagnosticSkip -Source "UPDATE" -Context "Compare Auto-Run's copy with this run" -Target "$target" -ErrorRecord $_ }
     $s = Read-ZeroHookSettings
     if ($s -and $s.PSObject.Properties['LastAutoRunUpdateCheckUtc']) {
         $last = [DateTime]::MinValue
@@ -8318,16 +9979,65 @@ function Get-OptionsSnapshotText {
         $rgbKeys = @(Get-RgbProtectorSelectedKeys)
         $parts.Add("RGB protector=$(if (Get-RgbProtectorEnabled) { 'on' + $(if ($rgbKeys.Count) { ' (' + ($rgbKeys -join '+') + ')' }) } else { 'off' })")
     } catch { $parts.Add("RGB protector=?") }
-    try {
-        $s = Read-ZeroHookSettings
-        $parts.Add("Auto-Run turned off by user=$(if ($s -and $s.PSObject.Properties['AutoRunOffByUser'] -and $s.AutoRunOffByUser) { 'yes' } else { 'no' })")
-    } catch {}
+    try { $parts.Add("Auto-Run turned off by user=$(if (Get-AutoRunOffByUser) { 'yes' } else { 'no' })") } catch {}
     try { $parts.Add("Exclusions=$(@(Get-SavedExclusions).Count)") } catch {}
+    try { $parts.Add("Undo record=$(Get-UndoRecordSummary)") } catch {}
     try {
         $dm = Get-ManagedDefenderExclusions
-        $parts.Add("Defender exclusions by ZeroHook=$(@($dm.Paths).Count + @($dm.Processes).Count)$(if (Get-DefenderRemoveOnRestore) { ' (Restore Everything removes them)' })")
+        $parts.Add("Defender exclusions by ZeroHook=$(@($dm.Paths).Count + @($dm.Processes).Count)$(if (Get-DefenderRemoveOnRestore) { ' (Restore Everything removes them)' })$(if (Get-DefenderFolderAlsoExes) { ' (folders also exclude game executables)' })")
     } catch {}
     return ($parts -join " | ")
+}
+
+# --- ONE AUTO-RUN AT A TIME ---
+# Every Windows account that uses ZeroHook has its own Auto-Run task (see AUTO-RUN TASKS), and two of them can
+# start close together: two accounts signing in one after the other, or one switching to the other. Their runs would
+# change the same services and files and write the same undo record at once, start the same RGB apps, and replace
+# the same copy of ZeroHook when there is an update. So a scheduled run opens the file below for itself alone while
+# it works, and a run that finds it taken waits for its turn. Windows closes the file when the run ends, however it
+# ends, so a run that crashed never keeps the next one waiting. A run that has waited the number of seconds below
+# goes ahead anyway.
+$AutoRunLockFile = Join-Path $LocalInstallDir "autorun.lock"
+$AutoRunLockWaitSeconds = 600
+$Script:AutoRunLockStream = $null
+
+function Enter-AutoRunLock {
+    if ($Script:AutoRunLockStream) { return }
+    if (-not (Test-Path -LiteralPath $LocalInstallDir -PathType Container)) {
+        Write-DiagnosticLog -Level "DEBUG" -Source "AUTOBLOCK" -Message "Scheduled runs don't take turns: $LocalInstallDir doesn't exist."
+        return
+    }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $tries = 0
+    while ($true) {
+        try {
+            $Script:AutoRunLockStream = [System.IO.File]::Open($AutoRunLockFile, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            if ($tries -ge 2) { Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Waited $([int]$sw.Elapsed.TotalSeconds) s for the other Auto-Run to finish." -ForceTrim }
+            return
+        } catch {
+            $base = $_.Exception.GetBaseException()
+            # Windows error 32 or 33: another program has the file open, which is another scheduled run at work
+            $taken = ($base -is [System.IO.IOException]) -and ((([int]$base.HResult) -band 0xFFFF) -in @(32, 33))
+            if (-not $taken) {
+                Write-DiagnosticLog -Level "DEBUG" -Source "AUTOBLOCK" -Message "Scheduled runs don't take turns this time: $($base.Message)"
+                return
+            }
+            $tries++
+            # Not said for a wait of under a second: a virus scanner may have the file open for a moment. Neither line
+            # trims the log file (-ForceTrim): the other run may be writing the same file right now.
+            if ($tries -eq 2) { Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Another Auto-Run is working right now, usually another Windows account's. Waiting for it to finish, so the two don't change the same things at once." }
+            if ($sw.Elapsed.TotalSeconds -ge $AutoRunLockWaitSeconds) {
+                Write-DiagnosticLog -Level "WARN" -Source "AUTOBLOCK" -Message "Another Auto-Run was still working after $AutoRunLockWaitSeconds seconds. This run goes ahead without waiting any longer."
+                return
+            }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+}
+
+function Exit-AutoRunLock {
+    try { if ($Script:AutoRunLockStream) { $Script:AutoRunLockStream.Dispose() } } catch { }
+    $Script:AutoRunLockStream = $null
 }
 
 if ($RgbTest) {
@@ -8340,7 +10050,15 @@ if ($RgbTest) {
 }
 
 if ($AutoBlock) {
-    # Exit codes shown as the task's Last Result: 0 = all applied, 2 = some items failed, 1 = the run itself failed
+    # Exit codes shown as the task's Last Result: 0 = all applied, 2 = some items failed, 1 = the run itself failed,
+    # 3 = set up for another account (-ForUser, see WHOSE ACCOUNT) that ZeroHook can't work on right now. Nothing is
+    # changed then: without that account's registry and folders the run would work on the wrong account.
+    if ($Script:UserContext.Problem) {
+        Write-DiagnosticLog -Level "WARN" -Source "AUTOBLOCK" -Message "Scheduled run stopped before changing anything: it is set up for %SIGNEDINUSER%, and $(Hide-Username "$($Script:UserContext.Problem)")." -ForceTrim
+        exit 3
+    }
+    # Two accounts' scheduled runs take turns (see ONE AUTO-RUN AT A TIME). The wait isn't counted as the run's time.
+    Enter-AutoRunLock
     $abSw = [System.Diagnostics.Stopwatch]::StartNew()
     Write-DiagnosticLog -Level "INFO" -Source "SESSION" -Message "Options: $(Get-OptionsSnapshotText)"
     $abExitCode = 0
@@ -8350,12 +10068,15 @@ if ($AutoBlock) {
     $reapplied = 0
     $abStage = "start"
     $abWhat = if ($AfterUpdate) { "after Auto-Run updated to v$AppDisplayVersion, " } else { "" }
-    Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Starting scheduled AutoBlock run ($($abWhat)respecting exclusions). User context: $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)" -ForceTrim
+    Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Starting scheduled AutoBlock run ($($abWhat)respecting exclusions). User context: $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)$(if ($Script:UserContext.Other) { ", working for $(if ($Script:UserContext.Account) { $Script:UserContext.Account } else { $Script:UserContext.Sid })" })" -ForceTrim
     try {
         $abStage = "check NVIDIA telemetry block"
         [void](Repair-NvTelemetryBlocks)
         $abStage = "load exclusions"
         $ExcludedIds = @(Get-SavedExclusions)
+        # First run of a version with the undo record: what earlier versions blocked is marked before anything is changed
+        $abStage = "undo record"
+        Initialize-UndoRecord
         $abStage = "find targets"
         $abTargets = @(Get-BlockTargets -ExcludedIds $ExcludedIds)
         Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Found $($abTargets.Count) target(s); $(@($abTargets | Where-Object { $_.IsBlocked }).Count) already blocked, $(@($abTargets | Where-Object { $_.IsExcluded }).Count) excluded."
@@ -8385,13 +10106,21 @@ if ($AutoBlock) {
             if ($amdRestored) { Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "AMD overlay blocking is off; restored $amdRestored DLL(s) blocked earlier." }
             $abStage = "apply blocks"
         }
+        if (Test-ArmouryCrateSeInstalled) {
+            $abStage = "keep Armoury Crate SE"
+            $acseRestored = Restore-ArmouryCrateSeKept -Quiet
+            Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "ROG Ally: Armoury Crate SE's services and ROG Screen Manager are kept$(if ($acseRestored) { "; put back $acseRestored item(s) an earlier block switched off" })."
+            $abStage = "apply blocks"
+        }
         foreach ($t in $abTargets) {
             if ($t.Kind -eq "SHORTCUT" -and $t.IsBlocked) { continue }
-            if ($t.KeptWith -and $t.IsBlocked) {
+            # A kept service is only put back when ZeroHook switched it off; one that was already Manual stays as its app set it
+            if ($t.KeptWith -and $t.IsBlocked -and (Test-TargetChangedByZeroHook -Target $t)) {
                 $skippedCount++
                 try {
+                    $keptHow = Get-KeptServiceRestoreText -Target $t
                     [void](Set-TargetRestored -Target $t)
-                    Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "[KEPT - APP STARTS WITH WINDOWS] $($t.Kind) | $($t.App) | $($t.LogName) - set back to automatic"
+                    Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "[KEPT - APP STARTS WITH WINDOWS] $($t.Kind) | $($t.App) | $($t.LogName) - $keptHow"
                 } catch {
                     $errCount++
                     [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "Restore kept service" -Target $t.Id -ErrorRecord $_)
@@ -8463,17 +10192,24 @@ if ($AutoBlock) {
         try {
             $abUpdated = Invoke-AutoRunUpdate
             if ($abUpdated) {
+                # The new copy works for the same account and with the same files as this run (see WHOSE ACCOUNT)
+                $abMore = ""
+                if ($Script:UserContext.Other) {
+                    $abMore = " -ForUser $($Script:UserContext.Sid)"
+                    if ($DataDir -and -not $Script:DataDirProblem) { $abMore += " -DataDir `"$($Script:OwnDataDir)`"" }
+                }
                 if ($abUpdated -like '*.exe') {
-                    Start-Process -FilePath $abUpdated -ArgumentList @("-AutoBlock", "-AfterUpdate") -WorkingDirectory $LocalInstallDir -WindowStyle Hidden -ErrorAction Stop
+                    Start-Process -FilePath $abUpdated -ArgumentList "-AutoBlock -AfterUpdate$abMore" -WorkingDirectory $LocalInstallDir -WindowStyle Hidden -ErrorAction Stop
                 } else {
                     $abPsExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-                    Start-Process -FilePath $abPsExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$abUpdated`" -AutoBlock -AfterUpdate" -WorkingDirectory $LocalInstallDir -WindowStyle Hidden -ErrorAction Stop
+                    Start-Process -FilePath $abPsExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$abUpdated`" -AutoBlock -AfterUpdate$abMore" -WorkingDirectory $LocalInstallDir -WindowStyle Hidden -ErrorAction Stop
                 }
             }
         } catch {
             [void](Write-DiagnosticError -Source "UPDATE" -Context "Auto-Run update" -Target $UpdateRepo -ErrorRecord $_ -ForceTrim)
         }
     }
+    Exit-AutoRunLock
     exit $abExitCode
 }
 
@@ -9189,9 +10925,9 @@ $ThemeResources
                             <CheckBox x:Name="ChkBlockTelemetry" Content="Telemetry" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block telemetry: turns off things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry tasks, HP Insights Analytics, the AMD User Experience Program, AppsFlyer tracking IDs left in the startup list, and Windows' own feedback and Customer Experience Improvement Program tasks and tips and promotions tasks. For your account it also turns off suggested apps Windows installs by itself and the 'finish setting up your device' and welcome screens after updates. Nothing else changes. On by default."/>
                             <CheckBox x:Name="ChkBlockWindows" Content="Windows extras" VerticalAlignment="Center" Margin="16,0,0,0"
-                                      ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, sets Downloaded Maps Manager to Manual, the Widgets board and news feed, Phone Link running in the background, Microsoft Teams starting with Windows, and the Microsoft Edge WebView2 processes Windows Search keeps running (Windows 11). Widgets and Phone Link changes take effect after you sign out, the Search change after a restart. Off by default."/>
+                                      ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, sets Downloaded Maps Manager to Manual, the Widgets board and news feed, Phone Link running in the background, Microsoft Teams and the Microsoft Start feed app starting with Windows, and the Microsoft Edge WebView2 processes Windows Search keeps running (Windows 11). Widgets and Phone Link changes take effect after you sign out, the Search change after a restart. On by default; updating from an earlier version keeps your setting."/>
                             <CheckBox x:Name="ChkBlockUpdaters" Content="Updaters" VerticalAlignment="Center" Margin="16,0,0,0"
-                                      ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet, Visual Studio, Java and HidHide updaters, GIGABYTE's OnFly X3D installer, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's updater service and Autodesk Access. Office still updates from File > Account. Firefox and Opera still update when opened; Chrome and Edge stop checking in the background (open their About page to update). Also stops the motherboard's BIOS installing apps such as GIGABYTE Update Service or Armoury Crate at every start (WPBT, from the next restart; leave this off on a laptop with anti-theft software), and stops Windows installing companion apps by itself when you plug in a device, such as LG's monitor app with its McAfee ads (drivers still install). Off by default."/>
+                                      ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's and Zen Browser's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet, Vivaldi, Visual Studio, Java and HidHide updaters, GIGABYTE's OnFly X3D installer, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's updater service and Autodesk Access. Office still updates from File > Account. Firefox and Opera still update when opened; Chrome and Edge stop checking in the background (open their About page to update). Also stops the motherboard's BIOS installing apps such as GIGABYTE Update Service or Armoury Crate at every start (WPBT, from the next restart; leave this off on a laptop with anti-theft software), and stops Windows installing companion apps by itself when you plug in a device, such as LG's monitor app with its McAfee ads (drivers still install). Off by default."/>
                             <CheckBox x:Name="ChkBlockBrowserAi" Content="Browser AI models" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block browser AI model downloads: stops Chrome downloading Google's on-device AI model (Gemini Nano, about 4 GB, downloaded again if you delete it) and Microsoft Edge its own, and removes a model already downloaded. Chrome's writing help and on-device scam detection stop working, and Chrome and Edge show they are managed by your organization while this is on (ZeroHook keeps their Secure DNS on automatic, the browsers' default). Off by default."/>
                             <CheckBox x:Name="ChkBlockPrivacy" Content="Privacy" VerticalAlignment="Center" Margin="16,0,0,0"
@@ -9213,9 +10949,9 @@ $ThemeResources
                         <Button x:Name="BtnCustomBlock" Content="Exclusions List..." Foreground="#FBBF24" Height="36" Margin="8,0,0,0"
                                 ToolTip="Choose items that must never be blocked"/>
                         <Button x:Name="BtnRestoreAll" DockPanel.Dock="Right" Content="Restore Everything" Foreground="#F87171" BorderBrush="#7F1D1D" Height="36" Margin="8,0,0,0"
-                                ToolTip="Restore everything to default auto-start and turn Auto-Run off"/>
+                                ToolTip="Put everything ZeroHook blocked back the way it was before, and turn Auto-Run off. What was already off before ZeroHook stays off, unless you tick the box in the window that follows."/>
                         <Button x:Name="BtnRestoreSelected" DockPanel.Dock="Right" Content="Restore Selected..." Height="36"
-                                ToolTip="Choose specific blocked DLLs, Vulkan layers, services, startup items, or tasks to restore to default"/>
+                                ToolTip="Choose specific blocked DLLs, Vulkan layers, services, startup items, tasks or settings to put back the way they were"/>
                     </DockPanel>
 
                     <Border Grid.Row="2" Background="#1C1C21" BorderBrush="#2C2C33" BorderThickness="1" CornerRadius="10" Padding="12">
@@ -9418,13 +11154,21 @@ $ThemeResources
                         <CheckBox x:Name="ChkDefRemoveOnRestore" DockPanel.Dock="Right" Content="Restore Everything also removes the exclusions ZeroHook added" VerticalAlignment="Center"
                                   ToolTip="When ticked, Restore Everything on the first tab also removes the Windows Defender exclusions that were added through ZeroHook. Exclusions you added yourself are never removed."/>
                     </DockPanel>
+                    <!-- On its own row: three tick boxes side by side don't fit the window at its smallest width -->
+                    <CheckBox x:Name="ChkDefFolderAlsoExes" Content="Excluding a folder also excludes its game executables" HorizontalAlignment="Left" Margin="2,2,0,0"
+                              ToolTip="On by default. While ticked, + Exclude Folder on a library, Exclude All Libraries and + Folder on a game also exclude every .exe of each detected game in that folder, the files the game's Executables window lists, so separate DirectX 11, DirectX 12 or Vulkan versions and launchers are covered too. Defender then also doesn't scan what those games open while they run. Removing such a folder's exclusion also removes the .exe exclusions ZeroHook added for the games in it. + Add Folder... still adds only the folder."/>
                     </StackPanel>
 
                     <!-- Inline feedback banner -->
                     <Border x:Name="DefBanner" Grid.Row="2" Background="#1C1C21" BorderBrush="#38BDF8" BorderThickness="1" CornerRadius="8" Padding="12,7" Margin="0,10,0,0" Visibility="Collapsed">
                         <DockPanel>
                             <Button x:Name="BtnDefDismissBanner" DockPanel.Dock="Right" Content="Dismiss" Height="22" FontSize="11" Padding="8,0" Margin="10,0,0,0"/>
-                            <TextBlock x:Name="TxtDefBanner" Text="" FontSize="12" Foreground="#E4E4E7" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="TxtDefBanner" Text="" FontSize="12" Foreground="#E4E4E7" TextWrapping="Wrap"/>
+                                <!-- While a long action started on this tab runs: the bar above the activity log is on the first tab -->
+                                <ProgressBar x:Name="PrgDefAction" Height="5" Margin="0,7,0,2" Minimum="0" Maximum="1"
+                                             Background="#26262C" Foreground="#38BDF8" BorderThickness="0" Visibility="Collapsed"/>
+                            </StackPanel>
                         </DockPanel>
                     </Border>
 
@@ -9619,12 +11363,14 @@ $BtnDefAddExe          = $Window.FindName("BtnDefAddExe")
 $BtnDefPickRunning     = $Window.FindName("BtnDefPickRunning")
 $ChkDefAlsoExcludeFile = $Window.FindName("ChkDefAlsoExcludeFile")
 $ChkDefRemoveOnRestore = $Window.FindName("ChkDefRemoveOnRestore")
+$ChkDefFolderAlsoExes = $Window.FindName("ChkDefFolderAlsoExes")
 $BtnDefRemoveManaged   = $Window.FindName("BtnDefRemoveManaged")
 $BtnDefRemoveSelected  = $Window.FindName("BtnDefRemoveSelected")
 $BtnDefRefresh         = $Window.FindName("BtnDefRefresh")
 $DefBanner             = $Window.FindName("DefBanner")
 $TxtDefBanner          = $Window.FindName("TxtDefBanner")
 $BtnDefDismissBanner   = $Window.FindName("BtnDefDismissBanner")
+$PrgDefAction          = $Window.FindName("PrgDefAction")
 $TxtDefGamesHeader     = $Window.FindName("TxtDefGamesHeader")
 $BtnDefRescanGames     = $Window.FindName("BtnDefRescanGames")
 $TxtDefGameSearch      = $Window.FindName("TxtDefGameSearch")
@@ -9863,12 +11609,13 @@ function Update-AutoRunToggleButton {
     # so the task list isn't read again (about 0.4 s)
     param($ExistingTask = $null, [switch]$Known)
     if (-not $BtnToggleTask) { return }
-    $task = if ($Known -or $null -ne $ExistingTask) { $ExistingTask } else { Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue }
+    # The task of the account ZeroHook works for (see AUTO-RUN TASKS)
+    $task = if ($Known -or $null -ne $ExistingTask) { $ExistingTask } else { Get-AccountAutoRunTask }
     if ($task) {
         $BtnToggleTask.Content = "Auto-Run: ON"
         $BtnToggleTask.Foreground = $BrushGreen
         $BtnToggleTask.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#15803D")
-        $BtnToggleTask.ToolTip = "Your blocks are re-applied 60 s after each sign-in (ZeroHook_AutoBlock scheduled task). Click to turn it off."
+        $BtnToggleTask.ToolTip = "Your blocks are re-applied 60 s after each sign-in (this Windows account's ZeroHook_AutoBlock scheduled task). Click to turn it off."
     } else {
         # Yellow while off: without it, Steam and app updates turn some blocks back on
         $BtnToggleTask.Content = "Auto-Run: OFF"
@@ -9989,10 +11736,12 @@ function Update-AutoRunScriptCopy {
         $hostInfo = Get-HostRuntimeInfo
         if ($hostInfo.IsPortableExe -or -not $hostInfo.SourceScriptPath) { return }
         if ($hostInfo.SourceScriptPath -eq $LocalScriptPath) { return }
-        $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-        if (-not $task) { return }
-        $taskArgs = [string]($task.Actions | Select-Object -First 1).Arguments
-        if (-not $taskArgs.Contains($LocalScriptPath)) { return }
+        # Any account's Auto-Run task may start the copy (see AUTO-RUN TASKS)
+        $usesCopy = $false
+        foreach ($task in @(Get-AutoRunTasks)) {
+            if (([string](@($task.Actions)[0]).Arguments).Contains($LocalScriptPath)) { $usesCopy = $true; break }
+        }
+        if (-not $usesCopy) { return }
         if ($hostInfo.SourceScriptPath -eq $LocalScriptPath) { return }
         $utf8 = New-Object System.Text.UTF8Encoding($false)
         if ((Test-Path -LiteralPath $LocalScriptPath) -and
@@ -11152,7 +12901,7 @@ $OverlayApps = @(
     @{ Name = "Steam"; Group = "STEAM"; Files = @("GameOverlayRenderer.dll", "GameOverlayRenderer64.dll", "SteamOverlayVulkanLayer.dll", "SteamOverlayVulkanLayer64.dll", "SteamFossilizeVulkanLayer.dll", "SteamFossilizeVulkanLayer64.dll")
        Folders = @("${env:ProgramFiles(x86)}\Steam", "$env:ProgramFiles\Steam") },
     @{ Name = "Discord"; Group = "DISCORD"; Files = @("DiscordHook.dll", "DiscordHook32.dll", "DiscordHook64.dll", "DiscordOverlay.dll")
-       Folders = @("$env:LOCALAPPDATA\Discord", "$env:LOCALAPPDATA\DiscordCanary", "$env:LOCALAPPDATA\DiscordPTB") },
+       Folders = @("$UserLocalAppData\Discord", "$UserLocalAppData\DiscordCanary", "$UserLocalAppData\DiscordPTB") },
     @{ Name = "Epic / EOS"; Group = "EPIC / EOS"; Files = @("EOSOVH-Win32-Shipping.dll", "EOSOVH-Win64-Shipping.dll")
        Folders = @("${env:ProgramFiles(x86)}\Epic Games\Launcher", "${env:ProgramFiles(x86)}\Epic Games\Epic Online Services", "$env:ProgramFiles\Epic Games\Launcher", "$env:ProgramFiles\Epic Games\Epic Online Services") },
     @{ Name = "EA / Origin"; Group = "EA / ORIGIN"; Files = @("IGO32.dll", "IGO64.dll")
@@ -11166,7 +12915,7 @@ $OverlayApps = @(
        Generic = @("overlay.dll", "overlay32.dll", "overlay64.dll"); PathMatch = '\\GOG Galaxy|\\GOG\.com\\Galaxy'
        Folders = @("${env:ProgramFiles(x86)}\GOG Galaxy", "$env:ProgramFiles\GOG Galaxy", "$env:ProgramData\GOG.com\Galaxy\redists") },
     @{ Name = "Overwolf"; Group = "OVERWOLF"; Files = @("OWClient.dll", "OWExplorer.dll", "OWUtils.dll", "ow-graphics-hook.dll", "ow-graphics-hook32.dll", "ow-graphics-hook64.dll", "ow-graphics-vulkan.dll", "ow-vulkan-overlay32.dll", "ow-vulkan-overlay64.dll", "ow-obs-vulkan32.dll", "ow-obs-vulkan64.dll")
-       Folders = @("${env:ProgramFiles(x86)}\Overwolf", "$env:ProgramFiles\Overwolf", "$env:LOCALAPPDATA\Overwolf") },
+       Folders = @("${env:ProgramFiles(x86)}\Overwolf", "$env:ProgramFiles\Overwolf", "$UserLocalAppData\Overwolf") },
     @{ Name = "OBS / Streamlabs"; Group = "OBS / STREAMLABS"; Files = @("graphics-hook32.dll", "graphics-hook64.dll", "obs-vulkan32.dll", "obs-vulkan64.dll")
        Folders = @("$env:ProgramFiles\obs-studio", "$env:ProgramFiles\Streamlabs OBS", "$env:ProgramData\obs-studio-hook") },
     @{ Name = "RTSS / RivaTuner"; Group = "RTSS / RIVATUNER"; Files = @("RTSSHooks.dll", "RTSSHooks64.dll", "RTSSVkLayer32.dll", "RTSSVkLayer64.dll")
@@ -11380,12 +13129,12 @@ $ThemeResources
         "Status cards:", "Auto-Run, overlay hooks, Vulkan layers, services, startup apps and tasks, and what's running in the background. Click the Auto-Run card for the task's details. Reapply on the Vulkan card turns Steam's layers off again right away.",
         "Block Everything:", "blocks every listed item that isn't on your Exclusions List, plus what the ticked options cover.",
         "Exclusions List...:", "items ZeroHook never blocks. Keeping an app's startup entry also keeps its services, so the app doesn't ask for admin rights at every start. Quick selects tick whole groups, such as RGB & peripherals, controllers or recording & streaming, and show how many items each covers.",
-        "Restore Selected...:", "puts back only the items you tick, with the same quick selects. Auto-Run blocks them again unless they're on the Exclusions List.",
-        "Restore Everything:", "puts everything back on and turns Auto-Run off.",
+        "Restore Selected...:", "puts back only the items you tick, the way they were before ZeroHook, with the same quick selects. Auto-Run blocks them again unless they're on the Exclusions List.",
+        "Restore Everything:", "puts everything ZeroHook blocked back the way it was before and turns Auto-Run off. What was already off before ZeroHook stays off, unless you tick the box in its window.",
         "Block row:", "the options. Each one applies as soon as you tick or untick it; the Options tab explains them. Game launchers and RGB protector, at the right, open their own windows.",
         "Activity log:", "what ZeroHook found and its state, grouped by app. Click [+] to open a group. App filter shows one app, Reset View shows everything again, and Full Rescan scans everything, your games included.",
         "Overlay status:", "per app, which overlay DLLs were found, blocked or not found.",
-        "Auto-Run:", "turns the sign-in task on or off. It runs once, about a minute after you sign in, and then exits."
+        "Auto-Run:", "turns the sign-in task on or off. It runs once, about a minute after you sign in, and then exits. Each Windows account that uses ZeroHook has its own."
     )
     Add-GuideTerms $how "What blocking changes" @(
         "Overlay DLLs:", "a Deny (Read and Execute) permission for Everyone, so no program can load the file. The file itself isn't changed.",
@@ -11397,8 +13146,10 @@ $ThemeResources
         "Windows and browser settings:", "set as policies. Unticking an option removes only what ZeroHook set. If your Windows build locks a setting, the log shows NOT AVAILABLE and ZeroHook tries again after the next Windows update."
     )
     Add-GuideCard $how "Undoing changes" @(
-        "Restore Selected... puts back single items. Restore Everything puts back everything and turns Auto-Run off.",
-        "Restoring switches items on: services go back to Automatic start, and startup entries and tasks are switched on, even ones that were already off before you used ZeroHook.",
+        "Restore Selected... puts back single items. Restore Everything puts back everything ZeroHook blocked and turns Auto-Run off.",
+        "ZeroHook notes how each item was right before it first blocks it: a service's start type and whether it was running, the Game DVR and Game Bar values, and a Windows or browser setting's earlier value. Restoring puts the item back like that, so a service that was Manual goes back to Manual, not to Automatic.",
+        "What was already off before ZeroHook is left alone, because ZeroHook never changed it. Restore Everything has a tick box to switch those items on as well, and Restore Selected... lists them as 'Was off' for you to tick.",
+        "Items that a version before $UndoRecordSince blocked were never noted. They are switched on, as before: services go back to Automatic start, and startup entries and tasks are enabled. Restore Everything says how many there are.",
         "Unticking an option puts back what that option changed.",
         "Windows Defender exclusions are separate: see Defender Exclusions in the Tabs & tools tab."
     )
@@ -11421,13 +13172,13 @@ $ThemeResources
         "For your account:", "suggested Store apps that Windows installs by itself, and the 'Let's finish setting up your device' and welcome screens after updates.",
         "Good to know:", "Windows turns its tips task (SoftLandingCreativeManagementTask) back on at every sign-in. ZeroHook and Auto-Run turn it off again, and the log shows it in grey as WINDOWS TURNS THIS BACK ON. Nothing else changes."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "TELEMETRY"))
-    Add-GuideTerms $opt "Windows extras (off by default)" @(
-        "Turns off:", "the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, the Widgets board and news feed, Phone Link in the background, Microsoft Teams starting with Windows, and the Microsoft Edge WebView2 processes Windows Search keeps in memory (Windows 11, often 100 MB or more). Downloaded Maps Manager is set to Manual.",
+    Add-GuideTerms $opt "Windows extras (on by default)" @(
+        "Turns off:", "the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, the Widgets board and news feed, Phone Link in the background, Microsoft Teams and the Microsoft Start feed app starting with Windows, and the Microsoft Edge WebView2 processes Windows Search keeps in memory (Windows 11, often 100 MB or more). Downloaded Maps Manager is set to Manual.",
         "Takes effect:", "Widgets and Phone Link after you sign out, the Search change after a restart. Searching from Start keeps working.",
         "Keep in mind:", "these change how Windows itself works, so they're off by default. If your Windows build won't let ZeroHook change Widgets, the log shows NOT AVAILABLE: turn Widgets off in Settings > Personalisation > Taskbar, and it then shows OFF IN WINDOWS SETTINGS."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "WINDOWS"))
     Add-GuideTerms $opt "Updaters (off by default)" @(
-        "Turns off:", "updaters that run on a schedule or at sign-in: Edge, Google, Brave, Opera, Firefox, Ubisoft Connect, NVIDIA App, AMD, Ryzen Master, Microsoft Office, OneDrive, Zoom, Plex, MEGA, Autodesk Access, Java, HidHide, GIGABYTE's OnFly X3D installer and more.",
+        "Turns off:", "updaters that run on a schedule or at sign-in: Edge, Google, Brave, Opera, Vivaldi, Firefox, Zen Browser, Ubisoft Connect, NVIDIA App, AMD, Ryzen Master, Microsoft Office, OneDrive, Zoom, Plex, MEGA, Autodesk Access, Java, HidHide, GIGABYTE's OnFly X3D installer and more.",
         "Also:", "the motherboard's BIOS installing apps at every start (WPBT, which puts back GIGABYTE Update Service or Armoury Crate), and Windows installing a device's companion app by itself when you plug the device in (such as LG's monitor app, which shows McAfee ads). Drivers still install.",
         "Keep in mind:", "Firefox and Opera still update when you open them. Chrome and Edge stop checking in the background: open their About page to update them. Office updates from File > Account > Update Options. Leave this off on a laptop with anti-theft software."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "UPDATERS"))
@@ -11499,6 +13250,7 @@ $ThemeResources
     Add-GuideCard $tools "Defender Exclusions" @(
         "Adds your games to Windows Defender's exclusions, so Defender doesn't scan game files and shader caches while you play, which can cause stutter.",
         "Exclude a whole game library, one game's folder, or a game's executables (.exe). Exclude Game Executables... lists every game with its most likely .exe for you to tick. + Pick Running Game... lists the detected games that are running; + Add Folder... and + Add Executable (.exe)... cover any other game.",
+        "'Excluding a folder also excludes its game executables' does both at once and is on by default: + Exclude Folder on a library, Exclude All Libraries and + Folder on a game also exclude every .exe of each detected game in that folder, the files the game's Executables window lists, and removing such a folder's exclusion also removes the .exe exclusions ZeroHook added for the games in it. Untick it to exclude only folders.",
         "A folder exclusion skips every file in that folder. An executable (process) exclusion skips the files that game opens while it runs, wherever they are. Excluding both covers the most: the executable adds what the game opens outside its folder, such as shader caches and DLSS files the NVIDIA driver keeps elsewhere.",
         "Every exclusion Windows Defender has is listed with a Remove button, and Remove Selected... removes the ones you tick. The ones added through ZeroHook have a ZeroHook badge, the tab's title shows how many there are, and Remove ZeroHook Exclusions removes only those.",
         "Nothing is excluded by itself, and whole drives, Windows folders and broad folders such as Program Files, Downloads or your user folder can't be excluded.",
@@ -11554,10 +13306,10 @@ $ThemeResources
         "Steam Fossilize, Steam's shader-recording layer, follows the Steam Fossilize option (on by default). It normally runs only while a game creates shaders; when Steam turns on pipeline-use recording it runs on every pipeline bind. Right now it is $(if (Get-BlockSteamFossilize) { 'blocked' } else { 'not blocked' })."
     ) -Detail ($VulkanKeys -join "`n")
     Add-GuideCard $block "Services ($($TargetServicePatterns.Count) names and patterns)" @(
-        "Set to Manual and stopped. MSI OLED Care, MSI Center's burn-in protection for OLED screens, is never blocked. The options add more services; their lists are further down."
+        "Set to Manual and stopped. MSI OLED Care, MSI Center's burn-in protection for OLED screens, is never blocked. On a ROG Ally (where Armoury Crate SE is installed), Armoury Crate SE's services and ROG Screen Manager are kept: the Command Center and Armoury Crate buttons need them. The options add more services; their lists are further down."
     ) -Detail ($TargetServicePatterns -join ", ")
     Add-GuideCard $block "Startup entries, shortcuts and scheduled tasks" @(
-        "Startup entries, Startup-folder shortcuts and non-Microsoft scheduled tasks whose name or program contains one of these words. Short words ($($WholeWordStartupKeywords -join ', ')) only match as whole words, and $($WordStartStartupKeywords -join ', ') only at the start of a word."
+        "Startup entries, Startup-folder shortcuts and non-Microsoft scheduled tasks whose name or program contains one of these words, and MSI Center's Microsoft Store startup task. Short words ($($WholeWordStartupKeywords -join ', ')) only match as whole words, and $($WordStartStartupKeywords -join ', ') only at the start of a word. A OneDrive or Dropbox folder in a program's path doesn't count: a program kept in your OneDrive Documents isn't OneDrive."
     ) -Detail ($StartupUtilityKeywords -join ", ")
     Add-GuideCard $block "Running in the background (listed, never closed)" @(
         "When one of these programs is running, the activity log lists it with a tip, such as how to turn off NVIDIA Overlay in the NVIDIA app, or that an app whose startup is blocked can simply be closed and won't be back after a restart."
@@ -11610,7 +13362,21 @@ $ThemeResources
         "Usually, yes. ZeroHook doesn't inject anything into games, and it doesn't edit or delete any file; it stops other programs' DLLs from loading. In rare cases a launcher's integrity check or an anti-cheat reacts to a blocked overlay DLL: restore that app's DLLs with Restore Selected... and add them to the Exclusions List."
     )
     Add-GuideCard $faq "Why does my user name show as %USERNAME%?" @(
-        "So that screenshots, logs and reports don't give it away. Click %USERNAME% in a log or on the Defender Exclusions tab to show it, and click again to hide it. It's hidden again every time ZeroHook starts."
+        "So that screenshots, logs and reports don't give it away. Click %USERNAME% in a log or on the Defender Exclusions tab to show it, and click again to hide it. It's hidden again every time ZeroHook starts.",
+        "When ZeroHook runs as another account than yours (see the next question), your name shows as %SIGNEDINUSER%."
+    )
+    Add-GuideCard $faq "My account isn't an administrator" @(
+        "Then Windows asks for an administrator's password when ZeroHook starts, and runs ZeroHook as that admin account. ZeroHook notices, says so in the activity log at launch, and works for your account, the one that is signed in.",
+        "Your own startup apps and Startup folder, Store apps' startup tasks, Game DVR, the settings Windows keeps per account and the overlays in your own folders (Discord's, for example) are the ones blocked and restored. Nothing is changed that belongs to the admin account alone. Services, scheduled tasks, overlays in Program Files and Windows' policies are the same for every account.",
+        "Auto-Run starts when you sign in. Your account can't own a task with admin rights, so the task runs as SYSTEM for your account. RGB protector starts your RGB apps as your account, without admin rights. An app whose program needs admin rights, such as MSI Mystic Light, can't be started that way: RGB protector skips it, and its lighting isn't set.",
+        "ZeroHook's options, Exclusions List and logs are kept in the admin account's folder, which your account can't open, so Share System Scan and Save Report put their files on your Desktop. In logs and reports %USERNAME% is the admin account and %SIGNEDINUSER% is you.",
+        "Versions before 1.2.1 changed the admin account's own startup apps and Game DVR instead. To undo that, sign in as that account, open ZeroHook and use Restore."
+    )
+    Add-GuideCard $faq "This PC has more than one Windows account" @(
+        "Services, scheduled tasks, overlays in Program Files, Vulkan layers and startup entries for all users, and Windows' policies are the same for every account: blocked once, they are blocked for everyone. Startup apps, the Startup folder, Store apps' startup tasks, Game DVR, the settings Windows keeps per account and the overlays in an account's own folders (Discord's, for example) belong to one account, and ZeroHook blocks them in the account you use it in.",
+        "Auto-Run is per account as well. Each account that uses ZeroHook has its own, which starts when that account signs in. Turning it on or off in one account leaves the others' as they are, and the activity log says at launch when another account has Auto-Run on and yours hasn't. When two accounts sign in close together, their Auto-Runs take turns.",
+        "Each administrator account keeps its own options and Exclusions List, and its Auto-Run follows them. For what every account shares, set them the same way in each account: a service that one account keeps and another doesn't is set to Manual again when the other account signs in.",
+        "Restore Everything turns Auto-Run off for every account, because another account's Auto-Run would block everything again. What belongs to another account alone stays as it is until ZeroHook is opened in that account."
     )
     Add-GuideCard $faq "What does NOT AVAILABLE mean?" @(
         "Windows doesn't allow that setting to be changed on your build, even for administrators. ZeroHook leaves it alone and tries again after the next Windows update. You can usually change it yourself in Windows Settings; for Widgets, ZeroHook then shows OFF IN WINDOWS SETTINGS and counts it as done."
@@ -11623,7 +13389,8 @@ $ThemeResources
         "Only to check GitHub for updates (when it opens, if that option is on, or when you click Check for updates) and to download an update you install. Share System Scan and bug reports are saved on your PC and never uploaded."
     )
     Add-GuideCard $faq "How do I undo everything?" @(
-        "Restore Everything puts all matched items back on and turns Auto-Run off. Services return to Automatic start, and startup entries and tasks are switched on, even ones that were off before you used ZeroHook."
+        "Restore Everything puts everything ZeroHook blocked back the way it was before and turns Auto-Run off. What was already off before you used ZeroHook stays off, unless you tick the box in the Restore Everything window.",
+        "Items blocked by a version before $UndoRecordSince are switched on, as before: ZeroHook didn't note how they were back then. Services return to Automatic start, and startup entries and tasks are enabled."
     )
 
     # --- Tips & files ---
@@ -11631,6 +13398,10 @@ $ThemeResources
     Add-GuideCard $tips "Steam client settings worth turning off" @(
         "In Steam, Settings > Interface > Advanced (needs a Steam restart): Enable smooth scrolling in web views, Enable GPU accelerated rendering in web views, and Enable hardware video decoding, if supported.",
         "Steam turns its Vulkan layers back on every time it starts. Keep Steam starting with Windows and ZeroHook's Auto-Run on, so they're turned off again after every sign-in."
+    )
+    Add-GuideCard $tips "Controllers in Steam games" @(
+        "Steam Input, Steam's controller support, works through the Steam overlay. While ZeroHook blocks the overlay, Xbox controllers keep working, but a PlayStation, Switch or other controller can stop working in games that only support Xbox controllers. If that happens, put the Steam overlay on your Exclusions List.",
+        "To turn Steam Input off for one game yourself: in your Steam Library, right-click the game > Properties > Controller, and set the override to Disable Steam Input. The game then sees your controller directly."
     )
     # Measured with Test-GameInputFrameTimes.ps1 on Windows 11 with an Xbox 360 controller: XInputGetState on an
     # empty slot took about 70 us with a controller plugged in and 11 us without one. GameInput's services made no difference.
@@ -11640,9 +13411,9 @@ $ThemeResources
         "Turning off GameInput or Xbox services doesn't help: the time is spent in the game's own controller checks, and the test showed the same cost with them off."
     )
     Add-GuideCard $tips "Files ZeroHook keeps" @(
-        "Logs, a list of every change ZeroHook made (kept for 90 days), bug reports, your settings and your Exclusions List. Nothing here is sent anywhere unless you send it.",
+        "Logs, a list of every change ZeroHook made (kept for 90 days), bug reports, your settings, your Exclusions List and the undo record, which says how each item was before ZeroHook first blocked it, so Restore can put it back. Nothing here is sent anywhere unless you send it.",
         "store-games.json remembers your installed games so ZeroHook opens faster; Full Rescan updates it."
-    ) -Detail "%LOCALAPPDATA%\ZeroHook\Logs\zerohook-current.log`n%LOCALAPPDATA%\ZeroHook\Logs\zerohook-autoblock.log`n%LOCALAPPDATA%\ZeroHook\Logs\zerohook-changes.log`n%LOCALAPPDATA%\ZeroHook\Logs\zerohook-report-*.txt`n%LOCALAPPDATA%\ZeroHook\exclusions.json`n%LOCALAPPDATA%\ZeroHook\settings.json`n%LOCALAPPDATA%\ZeroHook\store-games.json`n%ProgramData%\ZeroHook\  (the copy Auto-Run starts)`n%ProgramData%\ZeroHook_StartupBackup\  (startup shortcuts ZeroHook moved)"
+    ) -Detail "%LOCALAPPDATA%\ZeroHook\Logs\zerohook-current.log`n%LOCALAPPDATA%\ZeroHook\Logs\zerohook-autoblock.log`n%LOCALAPPDATA%\ZeroHook\Logs\zerohook-changes.log`n%LOCALAPPDATA%\ZeroHook\Logs\zerohook-report-*.txt`n%LOCALAPPDATA%\ZeroHook\exclusions.json`n%LOCALAPPDATA%\ZeroHook\settings.json`n%LOCALAPPDATA%\ZeroHook\store-games.json`n%ProgramData%\ZeroHook\  (the copy Auto-Run starts)`n%ProgramData%\ZeroHook\undo-record.txt  (how items were before ZeroHook, for Restore)`n%ProgramData%\ZeroHook_StartupBackup\  (startup shortcuts ZeroHook moved)"
     Update-SearchPaths
     Add-GuideCard $tips "Folders searched for DLLs" @("Steam libraries are found automatically, and apps in custom folders from their uninstall entries, running launchers and Vulkan manifests. An app installed somewhere else may still be missed.") `
         -Detail (($Script:SearchPaths | ForEach-Object { Hide-Username $_ }) -join "`n")
@@ -11798,7 +13569,9 @@ $StopCodeNames = @{
     "0x000000d1" = @("DRIVER_IRQL_NOT_LESS_OR_EQUAL", "A faulty driver (often network, audio or graphics).")
     "0x000000ef" = @("CRITICAL_PROCESS_DIED", "A core Windows process stopped.")
     "0x00000101" = @("CLOCK_WATCHDOG_TIMEOUT", "A CPU core stopped responding, often an unstable CPU overclock or undervolt.")
+    "0x0000010e" = @("VIDEO_MEMORY_MANAGEMENT_INTERNAL", "The graphics driver's memory management failed, usually the driver itself or an unstable graphics card overclock or undervolt.")
     "0x00000116" = @("VIDEO_TDR_FAILURE", "The graphics driver stopped responding and couldn't recover.")
+    "0x00000119" = @("VIDEO_SCHEDULER_INTERNAL_ERROR", "The graphics driver's scheduler failed, usually the driver itself or an unstable graphics card overclock or undervolt.")
     "0x00000124" = @("WHEA_UNCORRECTABLE_ERROR", "A hardware error, often an unstable CPU or RAM overclock, or failing hardware.")
     "0x00000133" = @("DPC_WATCHDOG_VIOLATION", "A driver took too long, often storage or graphics drivers.")
     "0x00000139" = @("KERNEL_SECURITY_CHECK_FAILURE", "A driver or memory problem.")
@@ -11869,7 +13642,7 @@ function Format-RunDuration {
 # A plain-language line about the DLL a crash happened in, or $null
 # Microsoft GameInput (controllers, and keyboard and mouse in some games) is never blocked: games such as
 # Minecraft Bedrock lose input without it. Since 2026 Gaming Services installs and updates it by itself, together
-# with Xbox Service (XboxService.exe, shown as XBOX Input Service), and puts both back after an uninstall. So the
+# with Xbox Service (XboxService.exe; XBOX Input Service in older versions), and puts both back after an uninstall. So the
 # way out of a bad version is a newer one, not removing it. ZeroHook's own test (Test-GameInputFrameTimes.ps1,
 # Windows 11) measured no difference in frame times with its services stopped. ZeroHook only points the way: when
 # two installs are found, and on Windows Errors cards that involve GameInput or Xbox Service.
@@ -12207,8 +13980,9 @@ function ConvertTo-ProblemEvent {
             }
             if ($svcName -match '(?i)^NVIDIA (LocalSystem|Display) Container|^NvContainer') {
                 $p.Hint = [PSCustomObject]@{ Text = "In ZeroHook 1.1.6, Block: NVIDIA telemetry made this service crash every few seconds; 1.1.7 fixed that. If it still repeats many times in a row, untick Block: NVIDIA telemetry, restart, and send GS a bug report."; Color = "#FB923C" }
-            } elseif ($svcName -match '(?i)GameInput|^XBOX Input Service$|^XboxService$') {
-                # GameInput Redist Service, XBOX Input Service (Xbox Service) and Windows' built-in GameInput Service
+            } elseif ($svcName -match '(?i)GameInput|^XBOX Input Service$|^Xbox ?Service$') {
+                # GameInput Redist Service, Xbox Service (XboxService.exe; XBOX Input Service in older versions)
+                # and Windows' built-in GameInput Service
                 $p.Hint = [PSCustomObject]@{ Text = "This is one of Microsoft GameInput's services.$(Get-GameInputInstalledNote) $GameInputTipText"; Color = "#FB923C" }
             } elseif ($svcName -match '(?i)^Downloaded Maps Manager$' -and $EventRecord.Id -eq 7023) {
                 $p.Hint = [PSCustomObject]@{ Text = "A common Windows message at startup on many PCs. It is harmless; you can hide it, or tick Block Windows extras, which sets this service to Manual so it no longer starts by itself."; Color = "#9CA3AF" }
@@ -12726,6 +14500,15 @@ function Get-ScanFileInfo {
     return $info
 }
 
+# A Run key as the scan names it. The key of the account ZeroHook works for is HKCU, also when it was read from that
+# account's registry under HKU (see WHOSE ACCOUNT); any other account's (runs under SYSTEM) is <user>.
+function Get-ScanRunKeyName {
+    param([string]$RunPath)
+    $name = "$RunPath"
+    if ($Script:UserContext.Other -and $name.StartsWith("$UserRegRoot\", [System.StringComparison]::OrdinalIgnoreCase)) { $name = "HKCU:" + $name.Substring($UserRegRoot.Length) }
+    return ($name -replace 'S-1-(5-21|12-1)-[\d-]+', '<user>')
+}
+
 # The program a scheduled task action runs. A COM handler action names a class ID instead of a program: the DLL
 # (or program) registered for that class is what runs, so that is listed, as "COM: <file>".
 function Get-ScanTaskActionProgram {
@@ -12735,7 +14518,9 @@ function Get-ScanTaskActionProgram {
     $clsid = "$($Action.ClassId)".Trim()
     if (-not $clsid) { return "" }
     if (-not $clsid.StartsWith("{")) { $clsid = "{" + $clsid + "}" }
-    foreach ($root in @("Registry::HKEY_CURRENT_USER\Software\Classes\CLSID", "Registry::HKEY_CLASSES_ROOT\CLSID", "Registry::HKEY_CLASSES_ROOT\WOW6432Node\CLSID")) {
+    # The account's own classes first: those of the account ZeroHook works for (see WHOSE ACCOUNT)
+    $userClsid = if ($Script:UserContext.Other) { "Registry::HKEY_USERS\$($Script:UserContext.Sid)_Classes\CLSID" } else { "Registry::HKEY_CURRENT_USER\Software\Classes\CLSID" }
+    foreach ($root in @($userClsid, "Registry::HKEY_CLASSES_ROOT\CLSID", "Registry::HKEY_CLASSES_ROOT\WOW6432Node\CLSID")) {
         foreach ($server in @("InprocServer32", "LocalServer32")) {
             try {
                 $regKey = Get-Item -LiteralPath "$root\$clsid\$server" -ErrorAction Stop
@@ -12880,9 +14665,14 @@ function Export-SystemScanForGS {
 
         # Scheduled tasks outside Windows' own folders, with the program (or COM handler DLL) each one runs
         Step-UiProgress -Text "Reading scheduled tasks" -Done 3
+        # Auto-Run of the account ZeroHook works for; other accounts' tasks are only counted (see AUTO-RUN TASKS)
         $autoRun = "off"
+        $autoRunOthers = 0
         $tasks = foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue)) {
-            if ($t.TaskName -eq $TaskName) { $autoRun = if ("$($t.State)" -eq "Disabled") { "off (task disabled)" } else { "on" } }
+            if ("$($t.TaskPath)" -eq "\" -and (Test-IsAutoRunTaskName "$($t.TaskName)")) {
+                if (Test-AutoRunTaskFor -Task $t -Sid ([string]$Script:UserContext.Sid)) { $autoRun = if ("$($t.State)" -eq "Disabled") { "off (task disabled)" } else { "on" } }
+                else { $autoRunOthers++ }
+            }
             # ZeroHook's own tasks (Auto-Run, or a user's "run without UAC prompt" task) are left out
             if ($t.TaskPath -like "\Microsoft\Windows\*" -or $t.TaskName -like "ZeroHook*") { continue }
             Step-UiProgress -Text "Reading scheduled tasks" -Done 3
@@ -12914,7 +14704,7 @@ function Export-SystemScanForGS {
                 $exe = Get-CommandExePath $cmd
                 $fi = Get-ScanFileInfo $exe
                 [void]$startup.Add([PSCustomObject]@{
-                    Source = ($loc.Run -replace 'S-1-5-21-[\d-]+', '<user>'); Name = Hide-Username $pr.Name; Program = Hide-Username $exe
+                    Source = (Get-ScanRunKeyName $loc.Run); Name = Hide-Username $pr.Name; Program = Hide-Username $exe
                     Company = $fi.Company; Version = $fi.Version
                     ZeroHookCovers = ($pr.Name -match $StartupKeywordRegex -or $cmd -match $StartupKeywordRegex) -or
                         [bool](Get-OptionalCategoryKey -Kind "RUN" -Item ([PSCustomObject]@{ Name = $pr.Name; Command = $cmd }))
@@ -12924,7 +14714,9 @@ function Export-SystemScanForGS {
         }
         $wsh = $null
         try { $wsh = New-Object -ComObject WScript.Shell } catch { }
-        foreach ($folder in @([Environment]::GetFolderPath("Startup"), [Environment]::GetFolderPath("CommonStartup"))) {
+        # The Startup folder of the account ZeroHook works for (see WHOSE ACCOUNT), and the one for all users
+        $userStartup = if ($Script:UserContext.Other) { $UserStartupFolder } else { [Environment]::GetFolderPath("Startup") }
+        foreach ($folder in @($userStartup, [Environment]::GetFolderPath("CommonStartup"))) {
             if (-not $folder -or -not (Test-Path -LiteralPath $folder)) { continue }
             foreach ($f in @(Get-ChildItem -LiteralPath $folder -File -ErrorAction SilentlyContinue)) {
                 if ($f.Name -ieq "desktop.ini") { continue }
@@ -12950,7 +14742,7 @@ function Export-SystemScanForGS {
         $uninstallKeys = @(
             @{ Path = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"; Source = "Desktop app (64-bit)" },
             @{ Path = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"; Source = "Desktop app (32-bit)" },
-            @{ Path = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall"; Source = "Desktop app (this user)" }
+            @{ Path = "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Uninstall"; Source = "Desktop app (this user)" }
         )
         try {
             foreach ($u in $uninstallKeys) {
@@ -12974,7 +14766,10 @@ function Export-SystemScanForGS {
             Write-DiagnosticSkip -Source "SYSTEMSCAN" -Context "Read installed desktop apps" -ErrorRecord $_
         }
         try {
-            foreach ($pkg in @(Get-AppxPackage -PackageTypeFilter Main -ErrorAction Stop)) {
+            # App packages are installed per account: those of the account ZeroHook works for (see WHOSE ACCOUNT)
+            $appxArgs = @{ PackageTypeFilter = "Main"; ErrorAction = "Stop" }
+            if ($Script:UserContext.Other) { $appxArgs["User"] = [string]$Script:UserContext.Sid }
+            foreach ($pkg in @(Get-AppxPackage @appxArgs)) {
                 Step-UiProgress -Text "Reading installed apps" -Done 5
                 $appxByFamily["$($pkg.PackageFamilyName)".ToLowerInvariant()] = $pkg
                 $publisher = "$($pkg.Publisher)"
@@ -13110,9 +14905,12 @@ function Export-SystemScanForGS {
         $summary.Add("ZeroHook: $AppDisplayVersion")
         $summary.Add("PC ID: $pcId")
         $summary.Add("Windows: $winText")
+        # ZeroHook ran as another account than the signed-in one: the per-account lists are that account's
+        $accountLine = Get-SignedInAccountReportLine
+        if ($accountLine) { $summary.Add($accountLine) }
         try { foreach ($line in @(Get-SystemDetailLines)) { $summary.Add($line) } }
         catch { $notRead.Add("PC details: $(Hide-Username $_.Exception.Message)") }
-        $summary.Add("Auto-Run: $autoRun")
+        $summary.Add("Auto-Run: $autoRun$(if ($autoRunOthers -gt 0) { " (on for $autoRunOthers other Windows account$(if ($autoRunOthers -ne 1) { 's' }))" })")
         try { $summary.Add("Options: $(Get-OptionsSnapshotText)") }
         catch { $notRead.Add("options: $(Hide-Username $_.Exception.Message)") }
         # Whether Windows Defender is on and how many exclusions it has: numbers only, no folder names
@@ -13149,15 +14947,37 @@ function Export-SystemScanForGS {
             "ZeroHookCovers = True means ZeroHook already handles the item. ZeroHookOption names the checkbox that controls it, if any.",
             "PC ID is a random code ZeroHook made at your first scan, so GS can tell which scans came from the same PC. It is not based on your hardware or your account.",
             "Your Windows username and PC name are replaced with %USERNAME% and %COMPUTERNAME%.",
+            "If ZeroHook ran as another account than the one signed in (an admin's password typed when it started), the signed-in account's name is replaced with %SIGNEDINUSER%.",
             "No command lines, documents, browser data, passwords or files from your folders are included.",
             "Nothing was uploaded; this zip only goes where you send it."
         ) | Out-File (Join-Path $work "README.txt") -Encoding UTF8
 
-        $desktop = [Environment]::GetFolderPath("Desktop")
-        if (-not $desktop -or -not (Test-Path -LiteralPath $desktop)) { $desktop = $env:USERPROFILE }
-        $zip = Join-Path $desktop "ZeroHook-SystemScan-$stamp.zip"
-        if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-        Compress-Archive -Path (Join-Path $work "*") -DestinationPath $zip -Force
+        # On the Desktop of the account that is signed in, which isn't ZeroHook's own when an admin's password was typed
+        # at the UAC prompt (Get-UserFilesFolder). Where that can't be used, the user picks the place.
+        $zipName = "ZeroHook-SystemScan-$stamp.zip"
+        $zip = ""
+        $desktop = Get-UserFilesFolder
+        if ($desktop) {
+            $zip = Join-Path $desktop $zipName
+            try {
+                if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction Stop }
+                Compress-Archive -Path (Join-Path $work "*") -DestinationPath $zip -Force -ErrorAction Stop
+            } catch {
+                Write-DiagnosticSkip -Source "SYSTEMSCAN" -Context "Save the zip on the Desktop" -Target $zip -ErrorRecord $_
+                $zip = ""
+            }
+        }
+        if (-not $zip) {
+            $acc = $Script:SignedInAccount
+            $startIn = if ($acc -and $acc.Differs) { $acc.ProfilePath } else { $env:USERPROFILE }
+            $zip = Select-SaveFilePath -Title "Save the system scan for GS" -FileName $zipName -Filter "Zip file (*.zip)|*.zip" -InitialFolder $startIn
+            if (-not $zip) {
+                Write-DiagnosticLog -Level "INFO" -Source "SYSTEMSCAN" -Message "System scan not saved: no place was chosen."
+                return [PSCustomObject]@{ Zip = "" }
+            }
+            if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+            Compress-Archive -Path (Join-Path $work "*") -DestinationPath $zip -Force
+        }
         $seconds = [Math]::Round($scanSw.Elapsed.TotalSeconds, 1)
         $notReadText = if ($notRead.Count -gt 0) { " | Not read: " + ($notRead -join "; ") } else { "" }
         Write-DiagnosticLog -Level "INFO" -Source "SYSTEMSCAN" -Message ("System scan saved: $(Hide-Username $zip) | PcId=$pcId | Services=$(@($services).Count) Programs=$($procRows.Count) Tasks=$(@($tasks).Count) Startup=$($startup.Count)" +
@@ -13183,10 +15003,14 @@ function Invoke-SystemScanForGS {
     Add-Log -Badge "[SYSTEM SCAN] " -Message "Collecting the scan. The bar above shows what is being read; it takes 5 to 30 seconds." -BadgeColor "Cyan"
     Start-UiProgress -Text "Share System Scan" -Total $SystemScanStepCount
     try { $r = Export-SystemScanForGS } finally { Stop-UiProgress }
+    if (-not $r -or -not $r.Zip) {
+        Add-Log -Badge "[NOT SAVED] " -Message "The scan wasn't saved: no place was chosen." -BadgeColor "Yellow" -NoScroll
+        return
+    }
     Add-Log -Badge "[SAVED] " -Message "$(Hide-Username $r.Zip)" -BadgeColor "Green" -NoScroll
     Add-Log -Message "$($r.Services) services, $($r.Programs) programs, $($r.Tasks) scheduled tasks, $($r.Startup) startup entries, $($r.StoreStartup) Store app startup tasks, $($r.Vulkan) Vulkan layers, $($r.Apps) installed apps, $($r.Drivers) drivers and $($r.Problems) Windows errors from the last 30 days, in $($r.Seconds) seconds. Send this zip to GS. Thank you!" -MsgColor "Muted"
     if ($r.NotRead) { Add-Log -Badge "[NOTE] " -Message "Some parts couldn't be read, so they are missing from the zip (summary.txt names them): $($r.NotRead)" -BadgeColor "Yellow" -NoScroll }
-    Start-Process explorer.exe -ArgumentList "/select,`"$($r.Zip)`""
+    [void](Open-InExplorer -Path $r.Zip -Select)
 }
 
 # --- UPDATER ---
@@ -13297,14 +15121,13 @@ function Invoke-InstallUpdate {
     $notes = "$($rel.body)" -replace '\r', ''
     $notes = $notes -replace '(?m)^[ \t]{0,3}#{1,6}[ \t]*', '' -replace '\*\*|__|`', '' -replace '(?m)^[ \t]*[-*+][ \t]+', ("  " + [char]0x2022 + " ") -replace '\[([^\]]+)\]\([^)]+\)', '$1' -replace '\n{3,}', "`n`n"
     $notes = $notes.Trim()
-    if ($notes.Length -gt 700) { $notes = $notes.Substring(0, 700).TrimEnd() + " ..." }
     if (-not $notes) { $notes = "(no release notes)" }
     $kind = if ($rel.prerelease) { "beta" } else { "release" }
     if ($Auto) {
         Add-Log -Badge "[UPDATE] " -Message "Installing ZeroHook v$label automatically. ZeroHook will restart in a moment..." -BadgeColor "Green"
     } else {
         $answer = Show-ZeroHookMessage -Title "ZeroHook update" -Kind Question -Heading "ZeroHook v$label ($kind) is available" `
-            -Text "You have v$AppDisplayVersion.`n`nWhat's new:`n$notes`n`nZeroHook restarts after installing. Your blocks, exclusions and settings are kept." `
+            -Text "You have v$AppDisplayVersion. ZeroHook restarts after installing; your blocks, exclusions and settings are kept.`n`nWhat's new:`n$notes" `
             -OkText "Install update" -CancelText "Not now"
         if (-not $answer) { return }
     }
@@ -13754,7 +15577,7 @@ $ThemeResources
                     $btnOpen.Add_Click({
                         param($sender, $eventArgs)
                         Invoke-UiAction "Windows errors: show mod log" {
-                            Start-Process -FilePath "explorer.exe" -ArgumentList "/select,`"$([string]$sender.Tag)`"" | Out-Null
+                            [void](Open-InExplorer -Path ([string]$sender.Tag) -Select)
                         }
                     })
                     [System.Windows.Controls.DockPanel]::SetDock($btnOpen, [System.Windows.Controls.Dock]::Right)
@@ -13784,7 +15607,7 @@ $ThemeResources
                         $btnDump.Add_Click({
                             param($sender, $eventArgs)
                             Invoke-UiAction "Windows errors: show crash dump" {
-                                Start-Process -FilePath "explorer.exe" -ArgumentList "/select,`"$([string]$sender.Tag)`"" | Out-Null
+                                [void](Open-InExplorer -Path ([string]$sender.Tag) -Select)
                             }
                         })
                         [System.Windows.Controls.DockPanel]::SetDock($btnDump, [System.Windows.Controls.Dock]::Right)
@@ -13947,8 +15770,11 @@ function Invoke-RestoreTargets {
         Step-UiProgress -Text (Get-ProgressLabel $t.Kind -Restore) -Done $done
         $done++
         try {
+            # Read before the restore: it takes the item out of the undo record
+            $badge = $RestoreBadges[$t.Kind]
+            try { $badge = Get-RestoreBadge -Target $t } catch { }
             if (Set-TargetRestored -Target $t) {
-                Add-Log -Badge "[$($RestoreBadges[$t.Kind])][$($t.App)] " -Message $t.LogName -BadgeColor "Green" -NoScroll
+                Add-Log -Badge "[$badge][$($t.App)] " -Message $t.LogName -BadgeColor "Green" -NoScroll
             } else {
                 Add-Log -Badge "[ALREADY DEFAULT][$($t.App)] " -Message $t.LogName -BadgeColor "Cyan" -NoScroll
             }
@@ -14125,7 +15951,12 @@ $ThemeResources
             $stateText = New-Object System.Windows.Controls.TextBlock
             $stateText.FontSize = 10.5
             $stateText.TextAlignment = [System.Windows.TextAlignment]::Center
-            if ($c.IsBlocked) {
+            # Restore Selected marks a blocked item that was already off before ZeroHook (see Show-SelectiveRestoreDialog)
+            $wasOff = [bool]($c.IsBlocked -and $c.PSObject.Properties['WasOff'] -and $c.WasOff)
+            if ($wasOff) {
+                $stateText.Text = "Was off"
+                $stateText.Foreground = $BrushMuted
+            } elseif ($c.IsBlocked) {
                 $stateText.Text = "Blocked"
                 $stateText.Foreground = $BrushGreen
             } else {
@@ -14157,12 +15988,12 @@ $ThemeResources
 
             $box = New-Object System.Windows.Controls.CheckBox
             $box.Content = $row
-            $box.ToolTip = $txt.Tip
+            $box.ToolTip = if ($wasOff) { "Already off before ZeroHook first saw it, so ZeroHook didn't change it. Ticking it here switches it on.`n$($txt.Tip)" } else { $txt.Tip }
             $box.Margin = New-Object System.Windows.Thickness(22, 2, 0, 2)
             $box.IsChecked = [bool]($PrecheckExcluded -and $c.IsExcluded)
             [void]$itemsPanel.Children.Add($box)
 
-            $stateWord = if ($c.IsBlocked) { "blocked" } else { "active" }
+            $stateWord = if ($wasOff) { "was off" } elseif ($c.IsBlocked) { "blocked" } else { "active" }
             $entry = [PSCustomObject]@{ CheckBox = $box; Candidate = $c; SearchText = "$($group.Name) $($txt.Name) $($txt.Sub) $($c.DetailText) $stateWord".ToLowerInvariant() }
             [void]$entries.Add($entry)
             [void]$groupEntries.Add($entry)
@@ -14238,48 +16069,64 @@ $ThemeResources
 # Quick selects by app type, shared by the Exclusions List ("Keep these if ...") and Restore Selected
 # ("Restore these if ..."). Each covers what it says on the button; the tooltip explains why you might want it.
 $Script:QuickSelectBlockedOnly = $false
-$RgbPeripheralApps = @("MSI", "ASUS", "CORSAIR", "GIGABYTE", "ASROCK", "NZXT", "LOGITECH", "KINGSTON", "G.SKILL", "STEELSERIES", "OPENRGB / SIGNALRGB", "RAZER", "ATK / VGN")
+# Restore Selected's quick selects pick what ZeroHook blocked, not the blocked items that were already off before it
+# (WasOff, set by Show-SelectiveRestoreDialog). The Exclusions List's quick selects pick everything they name.
+function Test-QuickSelectItem {
+    param($Candidate)
+    if (-not $Script:QuickSelectBlockedOnly) { return $true }
+    return ([bool]$Candidate.IsBlocked -and -not ($Candidate.PSObject.Properties['WasOff'] -and $Candidate.WasOff))
+}
+$RgbPeripheralApps = @("MSI", "ASUS", "CORSAIR", "GIGABYTE", "ASROCK", "NZXT", "LOGITECH", "KINGSTON", "G.SKILL", "STEELSERIES", "OPENRGB / SIGNALRGB", "RAZER", "ATK / VGN", "HYPERX")
 function Get-AppQuickSelectPresets {
     param([string]$Verb = "Keep")
     return @(
-        @{ Label = "RGB & peripherals"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in $RgbPeripheralApps) }
+        @{ Label = "RGB & peripherals"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in $RgbPeripheralApps) }
            Tip = "RGB, mouse and keyboard software (MSI, ASUS, Corsair, Razer, Logitech, SteelSeries, SignalRGB ...). $Verb these if you need their lighting, macros or DPI settings." },
-        @{ Label = "Controller / gamepad"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "SONY / DUALSENSE") }
+        @{ Label = "Controller / gamepad"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "SONY / DUALSENSE") }
            Tip = "DualSense and other controller software. $Verb it if you use adaptive triggers, haptics or remapping." },
-        @{ Label = "Steam overlay"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "STEAM" -and $c.Kind -in @("DLL", "VULKAN") -and -not (Test-IsSteamFossilizeItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id)) }
+        @{ Label = "Steam overlay"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "STEAM" -and $c.Kind -in @("DLL", "VULKAN") -and -not (Test-IsSteamFossilizeItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id)) }
            Tip = "Steam's in-game overlay (Shift+Tab chat, screenshots, purchases). $Verb it if you use it." },
-        @{ Label = "Discord overlay"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "DISCORD" -and $c.Kind -eq "DLL") }
+        @{ Label = "Discord overlay"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "DISCORD" -and $c.Kind -eq "DLL") }
            Tip = "Discord's in-game overlay (voice chat display and notifications in game). $Verb it if you use it." },
-        @{ Label = "Recording & streaming"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "OBS / STREAMLABS" -or ($c.App -eq "XBOX" -and $c.Kind -eq "GAMEBAR") -or ($c.Kind -eq "DLL" -and $c.App -in @("NVIDIA", "AMD") -and -not (Test-IsNvTelemetryItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id))) }
+        @{ Label = "Recording & streaming"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "OBS / STREAMLABS" -or ($c.App -eq "XBOX" -and $c.Kind -eq "GAMEBAR") -or ($c.Kind -eq "DLL" -and $c.App -in @("NVIDIA", "AMD") -and -not (Test-IsNvTelemetryItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id))) }
            Tip = "OBS and Streamlabs game capture, NVIDIA and AMD recording and overlay hooks, and Xbox Game Bar (recording and the controller's Xbox button). $Verb these if you record or stream games." },
-        @{ Label = "FPS counter"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS")) }
+        @{ Label = "FPS counter"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS")) }
            Tip = "RivaTuner (RTSS) and other on-screen FPS counters, often used with MSI Afterburner. $Verb these if you want an FPS counter in games." },
-        @{ Label = "Cloud storage"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("ONEDRIVE", "DROPBOX")) }
-           Tip = "OneDrive and Dropbox starting with Windows. $Verb these if you want your files to sync right after sign-in." },
-        @{ Label = "AI assistants"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -in @("CLAUDE", "CHATGPT", "GEMINI", "COPILOT", "OFFICE ACTIONS", "WINDOWS AI")) }
+        @{ Label = "Cloud storage"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in @("ONEDRIVE", "DROPBOX", "GOOGLE DRIVE")) }
+           Tip = "OneDrive, Dropbox and Google Drive starting with Windows. $Verb these if you want your files to sync right after sign-in." },
+        @{ Label = "AI assistants"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in @("CLAUDE", "CHATGPT", "GEMINI", "COPILOT", "OFFICE ACTIONS", "WINDOWS AI")) }
            Tip = "The Claude and ChatGPT background services, the Claude, Gemini and Microsoft Copilot apps at startup, Office Actions Server, and Windows AI Components Host (Recall, Click to Do). $Verb these if you use their local agent features or Recall, or want Claude or Copilot to start with Windows." },
-        @{ Label = "Background updaters"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "BACKGROUND UPDATERS") }
+        @{ Label = "Background updaters"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "BACKGROUND UPDATERS") }
            Tip = "Browser and driver updaters (Edge, Google, Firefox, AMD ...), apps your motherboard's BIOS installs at every start (WPBT) and companion apps Windows installs for devices you plug in. $Verb these if you want apps to update or install in the background." },
-        @{ Label = "Microsoft Edge"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ($c.App -eq "MICROSOFT EDGE") }
+        @{ Label = "Microsoft Edge"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "MICROSOFT EDGE") }
            Tip = "Edge starting at sign-in (startup boost) and running after you close it (background mode). $Verb these if you want Edge to open faster or its web apps and extensions to keep running. Edge's Secure DNS stays on automatic either way." },
-        @{ Label = "AMD Software"; Match = { param($c) (-not $Script:QuickSelectBlockedOnly -or $c.IsBlocked) -and ((Get-OptionalCategoryKey -Kind $c.Kind -Item $c.RawObject) -eq "AMDSW") }
+        @{ Label = "AMD Software"; Match = { param($c) (Test-QuickSelectItem $c) -and ((Get-OptionalCategoryKey -Kind $c.Kind -Item $c.RawObject) -eq "AMDSW") }
            Tip = "AMD Software starting with Windows, AMD Noise Suppression and AMD's CPU metrics task. $Verb these if you use Noise Suppression or a tuning profile that AMD Software applies at sign-in." }
     )
 }
 
 function Show-SelectiveRestoreDialog {
-    # Only what is blocked can be restored, so every quick select here picks blocked items
+    # A blocked item the undo record has nothing on was already off before ZeroHook first saw it. It is listed as
+    # "Was off": the quick selects leave it alone, and ticking it by hand switches it on.
+    $candidates = @(Get-BlockTargets)
+    foreach ($c in $candidates) {
+        $wasOff = $false
+        try { $wasOff = [bool]($c.IsBlocked -and -not (Test-TargetChangedByZeroHook -Target $c)) }
+        catch { Write-DiagnosticSkip -Source "UNDO" -Context "Look an item up in the undo record" -Target "$($c.Id)" -ErrorRecord $_ }
+        $c | Add-Member -NotePropertyName WasOff -NotePropertyValue $wasOff -Force
+    }
+    # Only what ZeroHook blocked is picked by a quick select here (Test-QuickSelectItem)
     $presets = @(
-        @{ Label = "Everything blocked";          Match = { param($c) $c.IsBlocked } },
-        @{ Label = "DLL hooks, Vulkan, Game Bar"; Match = { param($c) $c.IsBlocked -and $c.Kind -in @("DLL", "VULKAN", "GAMEBAR") } },
-        @{ Label = "Services, startup, tasks, settings"; Match = { param($c) $c.IsBlocked -and $c.Kind -in @("SVC", "RUN", "SHORTCUT", "TASK", "REG") } }
+        @{ Label = "Everything ZeroHook blocked"; Match = { param($c) Test-QuickSelectItem $c } },
+        @{ Label = "DLL hooks, Vulkan, Game Bar"; Match = { param($c) (Test-QuickSelectItem $c) -and $c.Kind -in @("DLL", "VULKAN", "GAMEBAR") } },
+        @{ Label = "Services, startup, tasks, settings"; Match = { param($c) (Test-QuickSelectItem $c) -and $c.Kind -in @("SVC", "RUN", "SHORTCUT", "TASK", "REG") } }
     )
-    # The app quick selects below pick only blocked items while this dialog is open
+    # The app quick selects below pick only what ZeroHook blocked while this dialog is open
     $Script:QuickSelectBlockedOnly = $true
     $presets += @(Get-AppQuickSelectPresets -Verb "Restore")
-    $selected = Show-ItemPicker -Candidates @(Get-BlockTargets) -Presets $presets `
+    $selected = Show-ItemPicker -Candidates $candidates -Presets $presets `
         -Title "Restore Selected - ZeroHook" -Heading "Restore selected items" `
-        -Description "Check the items you want to return to their default state, then click Restore Selected." `
+        -Description "Check the items you want to put back, then click Restore Selected. They go back to how they were before ZeroHook blocked them. 'Was off' marks an item that was already off before ZeroHook: the quick selects skip it, and ticking it yourself switches it on." `
         -ConfirmLabel "Restore Selected" -ConfirmColor "#B91C1C" -CheckedWord "selected to restore"
 
     if ($null -eq $selected) {
@@ -14291,13 +16138,15 @@ function Show-SelectiveRestoreDialog {
         return
     }
 
-    Write-DiagnosticLog -Level "INFO" -Source "RESTORE" -Message "Restoring $($selected.Count) selected item(s) to default state." -ForceTrim
+    $offCount = @($selected | Where-Object { $_.WasOff }).Count
+    $offNote = if ($offCount -gt 0) { " ($offCount already off before ZeroHook: switched on)" } else { "" }
+    Write-DiagnosticLog -Level "INFO" -Source "RESTORE" -Message "Restoring $($selected.Count) selected item(s)$offNote." -ForceTrim
     Clear-Log "ACTIVITY LOG - RESTORING SELECTED ITEMS"
-    Add-Log -Badge "[SELECTIVE RESTORE] " -Message "Restoring $($selected.Count) selected item(s) to default state..." -BadgeColor "Cyan" -NoScroll
+    Add-Log -Badge "[SELECTIVE RESTORE] " -Message "Putting back $($selected.Count) selected item(s)..." -BadgeColor "Cyan" -NoScroll
     Start-UiProgress "Restoring..."
     try {
         Invoke-RestoreTargets -Targets $selected
-        if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+        if (Get-AccountAutoRunTask) {
             Add-Log -Badge "`n[IMPORTANT] " -Message "Auto-Run is ON: restored items are blocked again at the next sign-in unless you also add them to the Exclusions List." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
         }
         Add-Log -Badge "`n=== SELECTIVE RESTORE COMPLETE ===" -BadgeColor "Cyan"
@@ -14315,7 +16164,7 @@ function Show-ExclusionsDialog {
     $presets = @(Get-AppQuickSelectPresets -Verb "Keep")
     $excluded = Show-ItemPicker -Candidates $candidates -Presets $presets -PrecheckExcluded `
         -Title "Exclusions List - ZeroHook" -Heading "Exclusions list" `
-        -Description "Checked items are never blocked. Saving restores any newly checked item that is currently blocked. Unchecked items are blocked again the next time you run a Block action." `
+        -Description "Checked items are never blocked. Saving puts back any newly checked item that ZeroHook blocked. Unchecked items are blocked again the next time you run a Block action." `
         -ConfirmLabel "Save Exclusions" -ConfirmColor "#15803D" -CheckedWord "excluded"
 
     if ($null -eq $excluded) {
@@ -14333,22 +16182,29 @@ function Show-ExclusionsDialog {
     $excludedIds = @($excluded | ForEach-Object { [string]$_.Id })
     Save-Exclusions -Ids (@($excludedIds) + @($unlistedIds))
 
-    # Restore newly excluded items that are blocked. A blocked DLL is always ZeroHook's doing, so an
-    # excluded DLL is restored even if it was already on the list.
+    # Restore newly excluded items that are blocked. An excluded DLL is restored even if it was already on the
+    # list: a DLL on the list should never stay blocked. Only what ZeroHook blocked is put back (see below).
     $toRestore = @($excluded | Where-Object { $_.IsBlocked -and ((-not $_.IsExcluded) -or $_.Kind -eq "DLL") })
     # Services of apps whose startup entry is now kept, so the app does not ask for admin permission at each start
     $keptIds = @($toRestore | ForEach-Object { $_.Id })
     $toRestore += @(Get-BlockTargets -Kinds @("SVC", "RUN", "SHORTCUT") -ExcludedIds (@($excludedIds) + @($unlistedIds)) |
         Where-Object { $_.KeptWith -and $_.IsBlocked -and $keptIds -notcontains $_.Id })
     $released = @($candidates | Where-Object { $_.IsExcluded -and ($excludedIds -notcontains $_.Id) -and -not $_.IsBlocked })
+    # Only what ZeroHook switched off is put back (see UNDO RECORD). An item that was already off before ZeroHook
+    # stays as it was; the log says so for the items newly put on the list.
+    $leftOff = @($toRestore | Where-Object { -not $_.IsExcluded -and -not (Test-TargetChangedByZeroHook -Target $_) })
+    $toRestore = @($toRestore | Where-Object { Test-TargetChangedByZeroHook -Target $_ })
 
     Clear-Log "ACTIVITY LOG - SAVING EXCLUSIONS LIST"
     Add-Log -Badge "[EXCLUSIONS SAVED] " -Message "$($excludedIds.Count) item(s) are excluded from blocking." -BadgeColor "Green" -NoScroll
     Invoke-RestoreTargets -Targets $toRestore -FailBadge "FAILED UNEXCLUDE"
+    foreach ($t in $leftOff) {
+        Add-Log -Badge "[ALREADY OFF BEFORE ZEROHOOK][$($t.App)] " -Message "$($t.LogName) - left as it was. Restore Selected... can switch it on." -BadgeColor "Yellow" -NoScroll
+    }
     foreach ($t in $released) {
         Add-Log -Badge "[NO LONGER EXCLUDED][$($t.App)] " -Message "$($t.LogName) - still active; it is blocked on the next Block action." -BadgeColor "Yellow" -NoScroll
     }
-    if ($toRestore.Count -eq 0 -and $released.Count -eq 0) {
+    if ($toRestore.Count -eq 0 -and $released.Count -eq 0 -and $leftOff.Count -eq 0) {
         Add-Log -Message "No system changes were needed." -MsgColor "Muted" -NoScroll
     }
     Add-Log -Badge "`n=== EXCLUSIONS UPDATED ===" -BadgeColor "Cyan"
@@ -14358,7 +16214,11 @@ function Show-ExclusionsDialog {
 # Details shown when the Startup Auto-Block card is clicked
 function Show-TaskStatus {
     Clear-Log "STARTUP AUTO-BLOCK - SCHEDULED TASK STATUS"
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    # Auto-Run of the account ZeroHook works for; other accounts' tasks are only counted (see AUTO-RUN TASKS)
+    $autoRunTasks = @(Get-AutoRunTasks)
+    $task = Get-AccountAutoRunTask -Tasks $autoRunTasks
+    $otherCount = @(Get-OtherAutoRunTasks -Tasks $autoRunTasks).Count
+    $otherText = "Auto-Run is on for $otherCount other Windows account$(if ($otherCount -ne 1) { 's' }) on this PC. Each account has its own."
     Update-AutoRunToggleButton -ExistingTask $task -Known
     $line = {
         param([string]$Label, [string]$Value, [string]$Color = "Gray")
@@ -14369,15 +16229,16 @@ function Show-TaskStatus {
     if (-not $task) {
         $TxtCardTaskStatus.Text = "NOT SET"
         $TxtCardTaskStatus.Foreground = $BrushYellow
-        & $line "Task" "$TaskName is not registered." "Yellow"
+        & $line "Task" "No Auto-Run task is registered for this Windows account." "Yellow"
         & $line "How to enable" "Click 'Auto-Run: OFF' above to re-apply your blocks 60 s after each sign-in."
+        if ($otherCount -gt 0) { & $line "Other accounts" $otherText }
         return
     }
     $TxtCardTaskStatus.Text = "ENABLED ($($task.State))"
     $TxtCardTaskStatus.Foreground = $BrushGreen
 
     try {
-        $info = Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction Stop
+        $info = Get-ScheduledTaskInfo -TaskName $task.TaskName -TaskPath $task.TaskPath -ErrorAction Stop
         $trigger = $task.Triggers | Select-Object -First 1
         $action = $task.Actions | Select-Object -First 1
         $neverRun = (-not $info.LastRunTime) -or $info.LastRunTime.Year -lt 2000
@@ -14389,19 +16250,32 @@ function Show-TaskStatus {
             267014     { "Stopped by user" }
             1          { "Run failed (see Last AutoBlock below / zerohook-autoblock.log)" }
             2          { "Finished, but some items could not be blocked (see zerohook-autoblock.log)" }
+            3          { "Stopped: the account it is set up for wasn't signed in (see zerohook-autoblock.log)" }
             2147942402 { "Program file not found" }
             default    { "Error code 0x{0:X}" -f $result }
         }
         $resultColor = if ($result -eq 0) { "Green" } elseif ($result -in @(267009, 267011)) { "Gray" } else { "Red" }
 
-        & $line "Task" $TaskName
+        & $line "Task" (Hide-Username "$($task.TaskName)")
         & $line "State" "$($task.State)" $(if ("$($task.State)" -eq "Disabled") { "Red" } else { "Green" })
         & $line "Last run" $(if ($neverRun) { "Never" } else { $info.LastRunTime.ToString("yyyy-MM-dd HH:mm:ss") })
         & $line "Last result" $resultText $resultColor
-        & $line "Trigger" "At sign-in$(if ($trigger.UserId) { " of $($trigger.UserId -replace '^.*\\', '' -replace [regex]::Escape($env:USERNAME), '%USERNAME%')" }), delay $(if ($trigger.Delay -eq 'PT60S' -or $trigger.Delay -eq 'PT1M') { '60 seconds' } else { $trigger.Delay })"
+        # The account's name without its PC or domain, hidden like every user name
+        $trigName = "$($trigger.UserId)" -replace '^.*\\', ''
+        $trigUser = if (-not $trigName) { "" } elseif ($env:USERNAME -and $trigName -ieq $env:USERNAME) { "%USERNAME%" } else { Get-AccountNameForLog "$($trigger.UserId)" }
+        & $line "Trigger" "At sign-in$(if ($trigUser) { " of $trigUser" }), delay $(if ($trigger.Delay -eq 'PT60S' -or $trigger.Delay -eq 'PT1M') { '60 seconds' } else { $trigger.Delay })"
+        # Set up for a signed-in account without admin rights (see WHOSE ACCOUNT)
+        $taskInfo = Get-AutoRunTaskInfo -Task $task
+        if ($taskInfo.ForUser) {
+            $forName = $taskInfo.ForUser
+            try { $forName = ([System.Security.Principal.SecurityIdentifier]$taskInfo.ForUser).Translate([System.Security.Principal.NTAccount]).Value } catch { }
+            & $line "Works for" "$(Get-AccountNameForLog $forName), an account without admin rights, so the task runs as SYSTEM"
+        } elseif ($taskInfo.EveryAccount) {
+            & $line "Works for" "Every Windows account: set up by ZeroHook 1.0, it runs as SYSTEM at each sign-in"
+        }
         & $line "Run level" "$($task.Principal.RunLevel) privileges"
         & $line "Program" (Hide-Username ([string]$action.Execute))
-        & $line "Arguments" (Hide-Username ([string]$action.Arguments))
+        & $line "Arguments" (Get-MaskedTaskArguments ([string]$action.Arguments))
 
         $targetFile = if ([string]$action.Arguments -match '-File\s+"([^"]+)"') { $matches[1] } else { ([string]$action.Execute).Trim('"') }
         $targetExists = Test-Path -LiteralPath $targetFile
@@ -14411,6 +16285,7 @@ function Show-TaskStatus {
         & $line "Error" $errCtx "Red"
     }
 
+    if ($otherCount -gt 0) { & $line "Other accounts" $otherText }
     & $line "Exclusions" "$(@(Get-SavedExclusions).Count) item(s) skipped by the task"
     & $line "Last AutoBlock" (Get-LastAutoBlockRun -MaxLines 1).Summary
     & $line "Run log" (Hide-Username $AutoBlockLogFile)
@@ -14537,7 +16412,7 @@ function Render-PerAppSummary {
     $isKept = { param([string]$Id) ($exKeys.Count -gt 0) -and $exKeys.Contains((Get-ExclusionKey $Id)) }
     $keptApps = @()
     if ($exKeys.Count -gt 0) {
-        $keptApps = @(@(@($D.StartupItems) | Where-Object { $_ -and (& $isKept "RUN|$($_.RunPath)|$($_.Name)") } | ForEach-Object { Get-AppGroupName "$($_.Name) $($_.Command)" }) +
+        $keptApps = @(@(@($D.StartupItems) | Where-Object { $_ -and (& $isKept "RUN|$($_.RunPath)|$($_.Name)") } | ForEach-Object { Get-AppGroupName "$($_.Name) $(Get-StartupMatchCommand $_.Command)" }) +
                       @(@($D.Shortcuts) | Where-Object { $_ -and (& $isKept "SHORTCUT|$($_.OrigFolder)|$($_.Name)") } | ForEach-Object { Get-AppGroupName "$($_.Name) $($_.FullPath)" }) |
                       Where-Object { $CompanionSkipGroups -notcontains $_ } | Sort-Object -Unique)
     }
@@ -14567,7 +16442,7 @@ function Render-PerAppSummary {
         foreach ($Svc in $D.Services) {
             $svcStart = Get-ServiceStartTypeEffective $Svc
             $b = Test-ServiceBlocked $Svc
-            $svcName = if ($Svc.DisplayName -and $Svc.DisplayName -ne $Svc.Name) { "$($Svc.DisplayName) ($($Svc.Name))" } else { [string]$Svc.Name }
+            $svcName = Get-ServiceLabel $Svc
             if ("$($Svc.Status)" -eq "Running") { $svcName += " - running" }
             # Opt-in services are listed while their setting is off, but not counted as still active
             $svcState = "$svcStart".ToUpper()
@@ -14577,7 +16452,7 @@ function Render-PerAppSummary {
             elseif (-not $b -and (& $isKept "SVC|$($Svc.Name)")) { $svcState = "$svcState - $keptState"; $svcLevel = "Kept" }
             elseif (-not $b -and $keptApps -contains $svcApp) { $svcState = "$svcState - KEPT (APP STARTS WITH WINDOWS)"; $svcLevel = "Kept" }
             $Entries += & $newEntry $svcApp "SERVICE" $svcName "" `
-                $svcState $svcLevel "$($Svc.DisplayName) ($($Svc.Name)) $svcStart ($($Svc.Status))"
+                $svcState $svcLevel "$(Get-ServiceLabel $Svc) $svcStart ($($Svc.Status))"
         }
     }
     if ($CategoryFilter -in @("ALL", "STARTUP")) {
@@ -14593,7 +16468,7 @@ function Render-PerAppSummary {
                 $runLevel = "Optional"
             }
             elseif (-not $b -and (& $isKept "RUN|$($Item.RunPath)|$($Item.Name)")) { $runState = $keptState; $runLevel = "Kept" }
-            $Entries += & $newEntry (Get-AppGroupName "$($Item.Name) $($Item.Command)") "RUN" $Item.Name "" `
+            $Entries += & $newEntry (Get-AppGroupName "$($Item.Name) $(Get-StartupMatchCommand $Item.Command)") "RUN" $Item.Name "" `
                 $runState $runLevel "$($Item.Name) ($(Hide-Username $Item.Command))"
         }
         foreach ($Sc in $D.Shortcuts) {
@@ -14656,8 +16531,12 @@ function Render-PerAppSummary {
     $Script:LastPerAppRender = $render
 
     if ($CategoryFilter -eq "ALL" -and $AppFilter -eq "ALL APPS") {
+        # Auto-Run of the account ZeroHook works for; other accounts' are only counted (see AUTO-RUN TASKS)
         $TaskStatus = if ($D.Task) { "REGISTERED ($($D.Task.State))" } else { "NOT REGISTERED" }
-        Add-Log -Badge "[TASK] " -Message "$TaskName -> $TaskStatus" -BadgeColor $(if ($D.Task) { "Green" } else { "Yellow" }) -NoScroll -NoDiag
+        $taskShown = if ($D.Task) { Hide-Username "$($D.Task.TaskName)" } else { $TaskName }
+        $otherAutoRun = @(Get-OtherAutoRunTasks -Tasks @($D.AutoRunTasks)).Count
+        if ($otherAutoRun -gt 0) { $TaskStatus += " | on for $otherAutoRun other Windows account$(if ($otherAutoRun -ne 1) { 's' })" }
+        Add-Log -Badge "[TASK] " -Message "$taskShown -> $TaskStatus" -BadgeColor $(if ($D.Task) { "Green" } else { "Yellow" }) -NoScroll -NoDiag
         Add-Log -Badge "[STORE GAMES] " -Message "Detected $($D.StoreGamesCount) game folder(s) across Steam, Epic, GOG, EA, Ubisoft, Battle.net, Rockstar & Xbox." -BadgeColor "Cyan" -NoScroll -NoDiag
     }
 
@@ -14793,7 +16672,7 @@ $Script:ProgressYieldSw = [System.Diagnostics.Stopwatch]::StartNew()
 $ProgressLockedControls = @("BtnBlockAll", "BtnBlockOverlaysOnly", "BtnCustomBlock", "BtnRestoreSelected", "BtnRestoreAll",
                             "BtnToggleTask", "BtnGameLaunchers", "BtnRgbProtector", "BtnRefresh",
                             "ChkBlockFossilize", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockUpdaters", "ChkBlockBrowserAi", "ChkBlockPrivacy", "ChkBlockNvTelemetry", "ChkBlockDeepDvc", "ChkBlockAmdOverlay", "ChkBlockAmdSoftware",
-                            "CmbAppFilter", "BtnQuickFilter", "BtnOverlayStatus", "BtnReapplyVulkan", "ChkDefRemoveOnRestore")
+                            "CmbAppFilter", "BtnQuickFilter", "BtnOverlayStatus", "BtnReapplyVulkan", "ChkDefRemoveOnRestore", "ChkDefFolderAlsoExes")
 
 function Set-ProgressControlsEnabled {
     param([bool]$Enabled)
@@ -14814,8 +16693,27 @@ function Start-UiProgress {
         $PnlProgress.Visibility = [System.Windows.Visibility]::Visible
         Set-ProgressControlsEnabled $false
     } catch { Write-DiagnosticSkip -Source "UI" -Context "Show progress" -Target "PnlProgress" -ErrorRecord $_ }
+    Start-DefenderTabProgress -Text $Text -Total $Total
     Invoke-UiYield
     $Script:ProgressYieldSw.Restart()
+}
+
+# The bar above the activity log is on the first tab. An action started on the Defender Exclusions tab also shows its
+# progress in that tab's message bar: the same text, and a bar of its own that follows the other one.
+$Script:DefProgressShown = $false
+function Start-DefenderTabProgress {
+    param([string]$Text, [int]$Total = 0)
+    $Script:DefProgressShown = $false
+    try {
+        if (-not $PrgDefAction -or -not $TabDefender -or -not $TabDefender.IsSelected) { return }
+        $Script:DefProgressShown = $true
+        $PrgDefAction.IsIndeterminate = ($Total -le 0)
+        $PrgDefAction.Maximum = [Math]::Max(1, $Total)
+        $PrgDefAction.Value = 0
+        $PrgDefAction.Visibility = [System.Windows.Visibility]::Visible
+        if ($BtnDefDismissBanner) { $BtnDefDismissBanner.Visibility = [System.Windows.Visibility]::Collapsed }
+        Show-DefenderBanner -Message $Text -Kind Info
+    } catch { Write-DiagnosticSkip -Source "UI" -Context "Show progress on the Defender tab" -Target "PrgDefAction" -ErrorRecord $_ }
 }
 
 # Switches to a bar that fills item by item (after the list of items is known)
@@ -14825,6 +16723,11 @@ function Set-UiProgressTotal {
     $PrgAction.IsIndeterminate = $false
     $PrgAction.Maximum = [Math]::Max(1, $Total)
     $PrgAction.Value = 0
+    if ($Script:DefProgressShown) {
+        $PrgDefAction.IsIndeterminate = $false
+        $PrgDefAction.Maximum = $PrgAction.Maximum
+        $PrgDefAction.Value = 0
+    }
 }
 
 # Moves the bar to $Done and shows what is being worked on. Repaints at most every 40 ms, so a long list
@@ -14834,6 +16737,10 @@ function Step-UiProgress {
     if (-not $Script:UiBusy) { return }
     if ($Done -ge 0) { $PrgAction.Value = [Math]::Min($Done, $PrgAction.Maximum) }
     $TxtProgress.Text = if ($NoCount -or $PrgAction.IsIndeterminate) { $Text } else { "$Text  ($([int]$PrgAction.Value + 1) / $([int]$PrgAction.Maximum))" }
+    if ($Script:DefProgressShown) {
+        $PrgDefAction.Value = $PrgAction.Value
+        $TxtDefBanner.Text = $TxtProgress.Text
+    }
     if ($Script:ProgressYieldSw.ElapsedMilliseconds -ge 40) {
         Invoke-UiYield
         $Script:ProgressYieldSw.Restart()
@@ -14854,6 +16761,10 @@ function Set-UiProgressWaiting {
     if (-not $Script:UiBusy) { return }
     $PrgAction.IsIndeterminate = $true
     $TxtProgress.Text = $Text
+    if ($Script:DefProgressShown) {
+        $PrgDefAction.IsIndeterminate = $true
+        $TxtDefBanner.Text = $Text
+    }
     Invoke-UiYield
     $Script:ProgressYieldSw.Restart()
 }
@@ -14865,6 +16776,47 @@ function Stop-UiProgress {
         $PrgAction.IsIndeterminate = $false
         Set-ProgressControlsEnabled $true
     } catch { Write-DiagnosticSkip -Source "UI" -Context "Hide progress" -Target "PnlProgress" -ErrorRecord $_ }
+    if ($Script:DefProgressShown) {
+        $Script:DefProgressShown = $false
+        try {
+            $PrgDefAction.Visibility = [System.Windows.Visibility]::Collapsed
+            $PrgDefAction.IsIndeterminate = $false
+            if ($BtnDefDismissBanner) { $BtnDefDismissBanner.Visibility = [System.Windows.Visibility]::Visible }
+        } catch { Write-DiagnosticSkip -Source "UI" -Context "Hide progress on the Defender tab" -Target "PrgDefAction" -ErrorRecord $_ }
+    }
+}
+
+# Said once in the activity log at launch when ZeroHook runs as another account than the signed-in one, with what
+# that means (see WHOSE ACCOUNT). %USERNAME% is the account ZeroHook runs as, %SIGNEDINUSER% the one that is signed in.
+function Show-SignedInAccountNotice {
+    $acc = $Script:SignedInAccount
+    if (-not $acc -or -not $acc.Differs) { return }
+    $filesText = if ($acc.Desktop) { "Share System Scan and Save Report put their files on %SIGNEDINUSER%'s Desktop." } else { "Share System Scan and Save Report ask where to save their files." }
+    if ($Script:UserContext.Other) {
+        Add-Log -Badge "[ANOTHER ACCOUNT] " -Message "ZeroHook runs as %USERNAME%, the admin account whose password was typed at the Windows prompt, and works for %SIGNEDINUSER%, the account that is signed in." -BadgeColor "Cyan" -MsgColor "Cyan" -NoDiag
+        Add-Log -Message "  %SIGNEDINUSER%'s own items are the ones blocked and restored: startup apps and the Startup folder, Store apps' startup tasks, Game DVR and the Xbox button, the settings Windows keeps per account, and overlays in its own folders (Discord's, for example). Nothing is changed that belongs to %USERNAME% alone." -MsgColor "Muted" -NoDiag
+        Add-Log -Message "  The same for every account: services, scheduled tasks, overlays in Program Files and Windows, Vulkan layers and startup entries for all users, and Windows' policies." -MsgColor "Muted" -NoDiag
+        Add-Log -Message "  Auto-Run starts when %SIGNEDINUSER% signs in. Options, the Exclusions List and logs are kept with %USERNAME%. $filesText" -MsgColor "Muted" -NoDiag
+        return
+    }
+    # ZeroHook couldn't work on the signed-in account: the per-account parts are the running account's, as before 1.2.1
+    Add-Log -Badge "[ANOTHER ACCOUNT] " -Message "ZeroHook runs as %USERNAME%, the admin account whose password was typed at the Windows prompt, while %SIGNEDINUSER% is signed in. It can't work on %SIGNEDINUSER%'s account ($(Hide-Username "$($Script:UserContext.Problem)"))." -BadgeColor "Yellow" -MsgColor "Yellow" -NoDiag
+    Add-Log -Message "  For every account: services, scheduled tasks, overlays in Program Files and Windows, Vulkan layers and startup entries for all users, and Windows' policies." -MsgColor "Muted" -NoDiag
+    Add-Log -Message "  Only for %USERNAME%: its startup apps and Startup folder, its Store apps' startup tasks, Game DVR and the Xbox button, and the settings Windows keeps per account. Overlays installed in %SIGNEDINUSER%'s own folders, such as Discord's, aren't found." -MsgColor "Muted" -NoDiag
+    Add-Log -Message "  Auto-Run starts when %USERNAME% signs in. $filesText" -MsgColor "Muted" -NoDiag
+}
+
+# Said at launch when another Windows account has Auto-Run on and the one ZeroHook works for hasn't, and didn't turn
+# it off itself. Each account has its own Auto-Run task (see AUTO-RUN TASKS), so this account's blocks aren't
+# re-applied at its sign-in until it has one too. Both Block buttons set it up, and so does the Auto-Run button.
+# -Task: this account's task from the launch scan. -Tasks: every account's.
+function Show-AutoRunOtherAccountsNotice {
+    param($Task, $Tasks)
+    if ($Task) { return }
+    if (@(Get-OtherAutoRunTasks -Tasks @($Tasks)).Count -eq 0) { return }
+    if (Get-AutoRunOffByUser) { return }
+    $mine = if ($Script:UserContext.Other) { "%SIGNEDINUSER%" } else { "%USERNAME%" }
+    Add-Log -Badge "[AUTO-RUN] " -Message "Auto-Run is on for another Windows account on this PC, but not for $mine yet. Each account has its own: click Auto-Run (above this log) to turn it on for $mine too. Block Everything and Block Selected... also turn it on." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
 }
 
 # What the bar says for each kind of item
@@ -14875,7 +16827,7 @@ function Get-ProgressLabel {
         "DLL"      { "$verb overlay DLLs" }
         "VULKAN"   { "$verb Vulkan layers" }
         "GAMEBAR"  { if ($Restore) { "Turning Game DVR back on" } else { "Turning off Game DVR" } }
-        "SVC"      { if ($Restore) { "Setting services back to automatic" } else { "Setting services to manual" } }
+        "SVC"      { if ($Restore) { "Putting services back" } else { "Setting services to manual" } }
         "RUN"      { "$verb startup apps" }
         "SHORTCUT" { "$verb startup apps" }
         "TASK"     { "$verb scheduled tasks" }
@@ -14961,7 +16913,10 @@ function Update-Dashboard {
     # Get-ScheduledTask -TaskName lists every task internally too, so asking twice cost ~0.4 s.
     $AllTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue)
     & $step "ReadTasks"
-    $Task = $AllTasks | Where-Object { $_.TaskName -eq $TaskName -and $_.TaskPath -eq "\" } | Select-Object -First 1
+    # Every account that uses ZeroHook has its own Auto-Run task (see AUTO-RUN TASKS): the card and the button show
+    # the one of the account ZeroHook works for
+    $AutoRunTasks = @(Get-AutoRunTasks -AllTasks $AllTasks)
+    $Task = Get-AccountAutoRunTask -Tasks $AutoRunTasks
     Update-AutoRunToggleButton -ExistingTask $Task -Known
     if ($Task) { $TxtCardTaskStatus.Text = "ENABLED ($($Task.State))"; $TxtCardTaskStatus.Foreground = $BrushGreen }
     else { $TxtCardTaskStatus.Text = "NOT SET"; $TxtCardTaskStatus.Foreground = $BrushYellow }
@@ -15023,7 +16978,7 @@ function Update-Dashboard {
     # A game launcher's shortcut (Playnite) is listed even while that launcher is not selected; it only counts while it is
     $Shortcuts = @(Get-UtilityStartupShortcuts -IncludeOptional)
     $CountedSc = @($Shortcuts | Where-Object { -not (Test-OptionalItemOff -Kind "SHORTCUT" -Item $_) })
-    $keptApps = @(@($StartupItems | Where-Object { & $isKept "RUN|$($_.RunPath)|$($_.Name)" } | ForEach-Object { Get-AppGroupName "$($_.Name) $($_.Command)" }) +
+    $keptApps = @(@($StartupItems | Where-Object { & $isKept "RUN|$($_.RunPath)|$($_.Name)" } | ForEach-Object { Get-AppGroupName "$($_.Name) $(Get-StartupMatchCommand $_.Command)" }) +
                   @($Shortcuts | Where-Object { & $isKept "SHORTCUT|$($_.OrigFolder)|$($_.Name)" } | ForEach-Object { Get-AppGroupName "$($_.Name) $($_.FullPath)" }) |
                   Where-Object { $CompanionSkipGroups -notcontains $_ } | Sort-Object -Unique)
     $CountedSvcs = @($Services | Where-Object { -not (Test-OptionalItemOff -Kind "SVC" -Item $_) })
@@ -15095,7 +17050,7 @@ function Update-Dashboard {
     # A new scan replaces the Live tab's cached Steam Fossilize block state
     $Script:FossilizeBlockCache = $null
     $Script:ScanData = @{
-        Task = $Task; Dlls = $Dlls; VulkanLayers = $VulkanLayers; GameBarOff = $GameBarOff
+        Task = $Task; AutoRunTasks = $AutoRunTasks; Dlls = $Dlls; VulkanLayers = $VulkanLayers; GameBarOff = $GameBarOff
         Services = $Services; StartupItems = $StartupItems; Shortcuts = $Shortcuts
         VendorTasks = $VendorTasks; RunningProcs = $RunningProcs
         WindowsPolicies = $WindowsPolicies
@@ -15396,13 +17351,14 @@ function Invoke-ToggleRgbProtector {
     foreach ($a in $apps) {
         if ($a.Excluded) { Add-Log -Badge "[RGB][SKIPPED] " -Message "$($a.Name) - on your Exclusions List, so it already starts with Windows" -BadgeColor "Yellow" -NoScroll; continue }
         if ($withSignalRgb -and (Test-RgbIcueServiceOnly $a)) { Add-Log -Badge "[RGB][SKIPPED] " -Message "$($a.Name) - $RgbIcueSkipDetail" -BadgeColor "Yellow" -NoScroll; continue }
+        if (Test-RgbAppNeedsAdminForAccount $a) { Add-Log -Badge "[RGB][SKIPPED] " -Message "$($a.Name) - $(Get-RgbNeedsAdminText -Exe $a.Launch.Exe)" -BadgeColor "Yellow" -NoScroll; continue }
         Add-Log -Badge "[RGB] " -Message "$($a.Name) - closes after $($a.Wait)s" -BadgeColor "Purple" -NoScroll
     }
-    if (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) {
+    if (-not (Get-AccountAutoRunTask)) {
         Add-Log -Badge "[NOTE] " -Message "Auto-Run is off. RGB protector runs as part of Auto-Run, so turn Auto-Run on as well." -BadgeColor "Yellow" -NoScroll
     }
     Add-Log -Message "Animated effects, and devices that need the app running (many keyboards and mice), go back to their own default when the app closes. Use Test now in the RGB protector window to see the result." -MsgColor "Muted" -NoScroll
-    if (@($apps | Where-Object { $_.Key -eq "MSI" }).Count) { Add-Log -Message $RgbMsiNote -MsgColor "Muted" -NoScroll }
+    if (@($apps | Where-Object { $_.Key -eq "MSI" -and -not (Test-RgbAppNeedsAdminForAccount $_) }).Count) { Add-Log -Message $RgbMsiNote -MsgColor "Muted" -NoScroll }
     Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
 }
 
@@ -15480,7 +17436,7 @@ $ThemeResources
     $onNote = New-Object System.Windows.Controls.TextBlock
     $onNote.FontSize = 11.5; $onNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $onNote.Margin = [System.Windows.Thickness]::new(26, 3, 0, 0)
     $setOnNote = {
-        $hasTask = [bool](Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
+        $hasTask = [bool](Get-AccountAutoRunTask)
         if ($chkOn.IsChecked -and -not $hasTask) {
             $onNote.Text = "Auto-Run is off. RGB protector runs as part of Auto-Run, so turn Auto-Run on as well."
             $onNote.Foreground = $bc.ConvertFromString("#FBBF24")
@@ -15579,7 +17535,7 @@ $ThemeResources
         $info = New-Object System.Windows.Controls.TextBlock
         $info.Text = Get-RgbProtectorAppStatus $a
         $info.FontSize = 11.5; $info.TextWrapping = [System.Windows.TextWrapping]::Wrap; $info.Margin = [System.Windows.Thickness]::new(26, 2, 0, 0)
-        $info.Foreground = $bc.ConvertFromString($(if (-not $a.Installed) { "#6B7280" } elseif ($a.Excluded) { "#FBBF24" } else { "#4ADE80" }))
+        $info.Foreground = $bc.ConvertFromString($(if (-not $a.Installed) { "#6B7280" } elseif ($a.Excluded -or (Test-RgbAppNeedsAdminForAccount $a)) { "#FBBF24" } else { "#4ADE80" }))
         [void]$left.Children.Add($chk); [void]$left.Children.Add($info)
         $right = New-Object System.Windows.Controls.StackPanel
         $right.Orientation = [System.Windows.Controls.Orientation]::Horizontal; $right.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
@@ -15612,7 +17568,17 @@ $ThemeResources
     }
     & $updateConflict
     [void]$panel.Children.Add($conflictNote)
-    if (@($allApps | Where-Object { $_.Key -eq "MSI" -and $_.Installed }).Count) {
+    # ZeroHook works for an account without admin rights (see WHOSE ACCOUNT): said upfront, because an app whose
+    # program needs them is skipped at sign-in and by Test now
+    if ($Script:UserContext.Other -and @($allApps | Where-Object { $_.Installed -and $_.Launch }).Count) {
+        $noAdminApps = @($allApps | Where-Object { $_.Installed -and (Test-RgbAppNeedsAdminForAccount $_) } | ForEach-Object { $_.Name })
+        $noAdminNote = New-Object System.Windows.Controls.TextBlock
+        $noAdminNote.Text = "This Windows account has no admin rights. An RGB app whose program needs them can't be started for it, so ZeroHook skips that app and its lighting isn't set.$(if ($noAdminApps.Count) { " Here that is $($noAdminApps -join ', ')." }) Test now shows what was skipped."
+        $noAdminNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $noAdminNote.FontSize = 12; $noAdminNote.LineHeight = 17
+        $noAdminNote.Foreground = $bc.ConvertFromString("#FBBF24"); $noAdminNote.Margin = [System.Windows.Thickness]::new(6, 6, 0, 4)
+        [void]$panel.Children.Add($noAdminNote)
+    }
+    if (@($allApps | Where-Object { $_.Key -eq "MSI" -and $_.Installed -and -not (Test-RgbAppNeedsAdminForAccount $_) }).Count) {
         $msiNote = New-Object System.Windows.Controls.TextBlock
         $msiNote.Text = $RgbMsiNote
         $msiNote.TextWrapping = [System.Windows.TextWrapping]::Wrap; $msiNote.FontSize = 12; $msiNote.LineHeight = 17
@@ -15832,18 +17798,128 @@ function New-DefenderRowBorder {
     return $b
 }
 
+# The detected games whose install folder is one of the folders, or inside one of them
+function Get-DefenderGamesInFolders {
+    param([string[]]$FolderPaths)
+    $roots = @($FolderPaths | ForEach-Object { Normalize-DefenderPath $_ } | Where-Object { $_ })
+    $found = [System.Collections.Generic.List[object]]::new()
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($g in @($Script:DetectedStoreGames)) {
+        if (-not $g -or [string]::IsNullOrWhiteSpace($g.InstallPath)) { continue }
+        $gp = Normalize-DefenderPath $g.InstallPath
+        if ([string]::IsNullOrWhiteSpace($gp) -or -not $seen.Add($gp)) { continue }
+        foreach ($root in $roots) {
+            if (($gp + '\').StartsWith($root + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+                [void]$found.Add([PSCustomObject]@{ Name = [string]$g.Name; Path = $gp })
+                break
+            }
+        }
+    }
+    return $found.ToArray()
+}
+
+# With 'Excluding a folder also excludes its game executables' ticked: excludes every .exe ZeroHook finds in each
+# detected game in the folders (Get-DetectedGameExecutables, the files a game's Executables window lists) as a process,
+# so a game with separate DirectX 11, DirectX 12 or Vulkan executables, or a launcher that starts the real one, is
+# covered whichever of them runs. The folders are excluded already, so the .exe files need no file exclusion of their
+# own. Returns what was done, for the banner.
+function Add-DefenderGameExecutablesInFolders {
+    param([string[]]$FolderPaths)
+    $res = [PSCustomObject]@{ Games = 0; GamesWithExe = 0; Exes = 0; Added = 0; Already = 0; NoExe = 0; Errors = [System.Collections.Generic.List[string]]::new() }
+    $games = @(Get-DefenderGamesInFolders -FolderPaths $FolderPaths)
+    $res.Games = $games.Count
+    if ($games.Count -eq 0) { return $res }
+    # Finding a game's .exe files searches its folder, so it is done once per game and session (Rescan Games forgets it)
+    if ($null -eq $Script:DefenderGameExeCache) { $Script:DefenderGameExeCache = @{} }
+    Start-UiProgress -Text "Looking for game executables" -Total $games.Count
+    try {
+        $toAdd = [System.Collections.Generic.List[object]]::new()
+        # A game inside another game's folder finds the same files: each is excluded once
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $done = 0
+        foreach ($g in $games) {
+            Step-UiProgress -Text "Looking for game executables" -Done $done
+            $cacheKey = $g.Path.ToLowerInvariant()
+            if (-not $Script:DefenderGameExeCache.ContainsKey($cacheKey)) { $Script:DefenderGameExeCache[$cacheKey] = @(Get-DetectedGameExecutables -GamePath $g.Path) }
+            $exes = @($Script:DefenderGameExeCache[$cacheKey] | Where-Object { $_ -and $_.FullPath })
+            if ($exes.Count -eq 0) {
+                $res.NoExe++
+            } else {
+                $res.GamesWithExe++
+                foreach ($exe in $exes) {
+                    if ($seen.Add([string]$exe.FullPath)) { [void]$toAdd.Add([PSCustomObject]@{ Game = [string]$g.Name; Name = [string]$exe.Name; Path = [string]$exe.FullPath }) }
+                }
+            }
+            $done++
+        }
+        $res.Exes = $toAdd.Count
+        if ($toAdd.Count -gt 0) {
+            # Defender is read once for all of them, not once per file
+            $state = Get-DefenderExclusionState
+            Set-UiProgressTotal $toAdd.Count
+            $done = 0
+            foreach ($item in $toAdd) {
+                Step-UiProgress -Text "Excluding game executables" -Done $done
+                $r = Add-DefenderExclusion -Kind "Process" -Value $item.Path -IsFile -KnownState $state
+                if (-not $r.Success) { [void]$res.Errors.Add("$($item.Game) ($($item.Name)): $($r.Message)") }
+                elseif ($r.Status -eq "AlreadyExcluded") { $res.Already++ }
+                else { $res.Added++ }
+                $done++
+            }
+        }
+    } finally { Stop-UiProgress }
+    Write-DiagnosticLog -Level "DEBUG" -Source "DEFENDER" -Message "Folder and executables: $($res.Games) detected games, $($res.GamesWithExe) with executables | executables=$($res.Exes) | added=$($res.Added) | already excluded=$($res.Already) | no .exe found=$($res.NoExe) | errors=$($res.Errors.Count)"
+    return $res
+}
+
+# What Add-DefenderGameExecutablesInFolders did, as the end of a banner: ", and 34 executables of 11 games (3 excluded
+# already, no .exe found for 1 game)." Nothing when the folders hold no detected game. Executables that couldn't be
+# excluded aren't counted; the banner names them after this text.
+function Get-DefenderGameExecutablesText {
+    param($Result)
+    if (-not $Result -or $Result.Games -eq 0) { return "" }
+    if ($Result.Exes -eq 0) { return ", but no game .exe was found there." }
+    $ok = [int]$Result.Added + [int]$Result.Already
+    if ($ok -eq 0) { return ", but none of the executables of its $($Result.GamesWithExe) game$(if ($Result.GamesWithExe -ne 1) { 's' })." }
+    $notes = @()
+    if ($Result.Already -gt 0) { $notes += "$($Result.Already) excluded already" }
+    if ($Result.NoExe -gt 0) { $notes += "no .exe found for $($Result.NoExe) game$(if ($Result.NoExe -ne 1) { 's' })" }
+    $noteText = if ($notes.Count) { " ($($notes -join ', '))" } else { "" }
+    return ", and $ok executable$(if ($ok -ne 1) { 's' }) of $($Result.GamesWithExe) game$(if ($Result.GamesWithExe -ne 1) { 's' })$noteText."
+}
+
+# Up to three error texts for a banner, and how many more there are (each is in the log)
+function Join-DefenderErrorTexts {
+    param([object[]]$Errors)
+    $list = @($Errors | Where-Object { $_ })
+    if ($list.Count -le 3) { return ($list -join "; ") }
+    return ((@($list | Select-Object -First 3) -join "; ") + "; and $($list.Count - 3) more, listed in the log")
+}
+
 function Invoke-DefenderAddFolderAction {
     param(
         [string]$FolderPath,
-        [string]$Label = ""
+        [string]$Label = "",
+        # From a library's or a game's own button: with 'Excluding a folder also excludes its game executables'
+        # ticked, every .exe of each detected game in the folder is excluded too
+        [switch]$WithGameExecutables
     )
     $res = Add-DefenderExclusion -Kind "Path" -Value $FolderPath
     if ($res.Success) {
         $name = if ($Label) { "$Label ($($res.Normalized))" } else { $res.Normalized }
-        if ($res.Status -eq "AlreadyExcluded") {
+        $exeText = ""
+        $exeErrors = @()
+        if ($WithGameExecutables -and (Get-DefenderFolderAlsoExes)) {
+            $exeResult = Add-DefenderGameExecutablesInFolders -FolderPaths @($res.Normalized) | Select-Object -Last 1
+            $exeText = Get-DefenderGameExecutablesText -Result $exeResult
+            $exeErrors = @($exeResult.Errors)
+        }
+        if ($exeErrors.Count -gt 0) {
+            Show-DefenderBanner -Message "Excluded in Windows Defender: $name$exeText Not excluded: $(Join-DefenderErrorTexts $exeErrors)" -Kind Error
+        } elseif ($res.Status -eq "AlreadyExcluded" -and -not $exeText) {
             Show-DefenderBanner -Message "Already excluded in Windows Defender: $name" -Kind Info
         } else {
-            Show-DefenderBanner -Message "Excluded in Windows Defender: $name" -Kind Success
+            Show-DefenderBanner -Message "Excluded in Windows Defender: $name$exeText" -Kind Success
         }
     } else {
         Show-DefenderBanner -Message "Could not exclude folder: $($res.Message)" -Kind Error
@@ -15865,10 +17941,30 @@ function Invoke-DefenderRemoveAction {
         if (-not $ok) { return }
     }
     $res = Remove-DefenderExclusion -Kind $Kind -Value $Value
-    if ($res.Success) {
-        Show-DefenderBanner -Message "Removed from Windows Defender exclusions: $Value" -Kind Info
-    } else {
+    if (-not $res.Success) {
         Show-DefenderBanner -Message "Could not remove exclusion: $($res.Message)" -Kind Error
+        Refresh-DefenderExclusionsTab
+        return
+    }
+    # With 'Excluding a folder also excludes its game executables' ticked, a folder takes along the .exe exclusions
+    # ZeroHook added for the games in it, as it brought them in
+    $inside = @()
+    if ($Kind -eq "Path" -and (Get-DefenderFolderAlsoExes)) { $inside = @(Get-ManagedGameExeExclusionsInFolders -FolderPaths @($Value)) }
+    if ($inside.Count -eq 0) {
+        Show-DefenderBanner -Message "Removed from Windows Defender exclusions: $Value" -Kind Info
+        Refresh-DefenderExclusionsTab
+        return
+    }
+    Start-UiProgress -Text "Removing its game executables" -Total $inside.Count
+    try { $r = Remove-DefenderExclusionList -Items $inside -ProgressText "Removing its game executables" }
+    finally { Stop-UiProgress }
+    $exeWord = "game executable$(if ($inside.Count -ne 1) { 's' })"
+    if (-not $r.Available) {
+        Show-DefenderBanner -Message "Removed from Windows Defender exclusions: $Value. The $exeWord ZeroHook had excluded in it $(if ($inside.Count -ne 1) { "weren't" } else { "wasn't" }) removed: $($r.Message)" -Kind Error
+    } elseif ($r.Errors.Count -gt 0) {
+        Show-DefenderBanner -Message "Removed from Windows Defender exclusions: $Value, and $($r.Removed) of the $($inside.Count) $exeWord ZeroHook had excluded in it. Not removed: $(Join-DefenderErrorTexts $r.Errors)" -Kind Error
+    } else {
+        Show-DefenderBanner -Message "Removed from Windows Defender exclusions: $Value, and the $($r.Removed) $exeWord ZeroHook had excluded in it." -Kind Info
     }
     Refresh-DefenderExclusionsTab
 }
@@ -16095,7 +18191,6 @@ function Show-DefenderGameExecutablesPicker {
     $toSearch = @($gameList | Where-Object { -not $Script:DefenderGameExeCache.ContainsKey((Normalize-DefenderPath $_.InstallPath).ToLowerInvariant()) })
     if ($toSearch.Count -gt 0) {
         $searchSw = [System.Diagnostics.Stopwatch]::StartNew()
-        Show-DefenderBanner -Message "Looking for the executable of $($toSearch.Count) game$(if ($toSearch.Count -ne 1) { 's' })..." -Kind Info
         Start-UiProgress -Text "Looking for game executables" -Total $toSearch.Count
         try {
             $done = 0
@@ -16103,10 +18198,7 @@ function Show-DefenderGameExecutablesPicker {
                 $gp = Normalize-DefenderPath $g.InstallPath
                 $Script:DefenderGameExeCache[$gp.ToLowerInvariant()] = @(Get-DetectedGameExecutables -GamePath $gp)
                 $done++
-                if ($done -lt $toSearch.Count) {
-                    Show-DefenderBanner -Message "Looking for game executables: $done of $($toSearch.Count) games done..." -Kind Info
-                    Step-UiProgress -Text "Looking for game executables" -Done $done
-                }
+                if ($done -lt $toSearch.Count) { Step-UiProgress -Text "Looking for game executables" -Done $done }
             }
         } finally { Stop-UiProgress }
         Write-DiagnosticLog -Level "DEBUG" -Source "DEFENDER" -Message "Game executables looked for in $($toSearch.Count) game folders in $($searchSw.ElapsedMilliseconds) ms"
@@ -16296,8 +18388,7 @@ $ThemeResources
     Write-DiagnosticLog -Level "DEBUG" -Source "DEFENDER" -Message "Exclude Game Executables: $($picked.Count) of $($rows.Count) ticked | .exe file ticked=$alsoFile | listed=$($entries.Count) | already excluded=$(@($entries | Where-Object { $_.Group -eq 1 }).Count) | none found=$(@($entries | Where-Object { $_.Group -eq 2 }).Count)"
     $added = 0
     $errs = [System.Collections.Generic.List[string]]::new()
-    # The bar is on the first tab, so the banner here says how far it is; the window keeps responding in between
-    Show-DefenderBanner -Message "Excluding $($picked.Count) game executable$(if ($picked.Count -ne 1) { 's' })..." -Kind Info
+    # The tab's message bar shows how far it is (Start-UiProgress); the window keeps responding in between
     Start-UiProgress -Text "Excluding game executables" -Total $picked.Count
     try {
         $done = 0
@@ -16310,10 +18401,7 @@ $ThemeResources
                 [void]$errs.Add("$($entry.Name): $why")
             }
             $done++
-            if ($done -lt $picked.Count) {
-                Show-DefenderBanner -Message "Excluding game executables: $done of $($picked.Count) done..." -Kind Info
-                Step-UiProgress -Text "Excluding game executables" -Done $done
-            }
+            if ($done -lt $picked.Count) { Step-UiProgress -Text "Excluding game executables" -Done $done }
         }
     } finally { Stop-UiProgress }
     if ($errs.Count -gt 0) {
@@ -16697,18 +18785,40 @@ function Render-DefenderGamesPanel {
                 Invoke-UiAction "Exclude game libraries in Defender" {
                     $targets = @($clicked.Tag)
                     $listText = ($targets | ForEach-Object { "  - $(Get-UserNameDisplayText $_.Path)" }) -join "`n"
+                    # With 'Excluding a folder also excludes its game executables' ticked, the window says so before anything is added
+                    $alsoExes = [bool](Get-DefenderFolderAlsoExes)
+                    $exeNote = ""
+                    if ($alsoExes) {
+                        $gameCount = @(Get-DefenderGamesInFolders -FolderPaths @($targets | ForEach-Object { $_.Path })).Count
+                        if ($gameCount -gt 0) {
+                            $exeNote = "`n`nEvery .exe of the $gameCount detected game$(if ($gameCount -ne 1) { 's' }) in them is excluded too, so Defender also doesn't scan what those games open while they run. To exclude only the folders, untick 'Excluding a folder also excludes its game executables' first."
+                        }
+                    }
                     $ok = Show-ZeroHookMessage -Title "Exclude Game Libraries" -Kind Question `
                         -Heading "Exclude $($targets.Count) game library folder$(if ($targets.Count -ne 1) { 's' })?" `
-                        -Text "Windows Defender will stop scanning these game library folders and every game installed in them:`n`n$listText" `
+                        -Text "Windows Defender will stop scanning these game library folders and every game installed in them:`n`n$listText$exeNote" `
                         -OkText "Exclude Libraries" -CancelText "Cancel"
                     if (-not $ok) { return }
-                    $added = 0; $errs = @()
+                    $added = 0; $errs = @(); $donePaths = @()
                     foreach ($libItem in $targets) {
                         $r = Add-DefenderExclusion -Kind "Path" -Value $libItem.Path
-                        if ($r.Success) { $added++ } else { $errs += $r.Message }
+                        if ($r.Success) { $added++; $donePaths += $r.Normalized } else { $errs += $r.Message }
                     }
-                    if ($errs.Count -gt 0) { Show-DefenderBanner -Message ("Some libraries could not be excluded: " + ($errs -join "; ")) -Kind Error }
-                    else { Show-DefenderBanner -Message "Excluded $added game library folder$(if ($added -ne 1) { 's' }) in Windows Defender." -Kind Success }
+                    $exeText = ""
+                    if ($alsoExes -and $donePaths.Count -gt 0) {
+                        $exeResult = Add-DefenderGameExecutablesInFolders -FolderPaths $donePaths | Select-Object -Last 1
+                        $exeText = Get-DefenderGameExecutablesText -Result $exeResult
+                        $errs += @($exeResult.Errors)
+                    }
+                    $doneText = "Excluded $added game library folder$(if ($added -ne 1) { 's' })"
+                    if ($errs.Count -gt 0) {
+                        $doneTail = if ($exeText) { $exeText } else { "." }
+                        Show-DefenderBanner -Message ("$doneText$doneTail Not excluded: " + (Join-DefenderErrorTexts $errs)) -Kind Error
+                    } elseif ($exeText) {
+                        Show-DefenderBanner -Message "$doneText$exeText" -Kind Success
+                    } else {
+                        Show-DefenderBanner -Message "$doneText in Windows Defender." -Kind Success
+                    }
                     Refresh-DefenderExclusionsTab
                 }
             })
@@ -16752,7 +18862,7 @@ function Render-DefenderGamesPanel {
                 $btn.Add_Click({
                     param($clicked)
                     Invoke-UiAction "Exclude game library in Defender" {
-                        Invoke-DefenderAddFolderAction -FolderPath $clicked.Tag.Path -Label $clicked.Tag.Name
+                        Invoke-DefenderAddFolderAction -FolderPath $clicked.Tag.Path -Label $clicked.Tag.Name -WithGameExecutables
                     }
                 })
             }
@@ -16922,7 +19032,7 @@ function Render-DefenderGamesPanel {
                 $btnFolder.Add_Click({
                     param($clicked)
                     Invoke-UiAction "Exclude game folder in Defender" {
-                        Invoke-DefenderAddFolderAction -FolderPath $clicked.Tag.Path -Label $clicked.Tag.Name
+                        Invoke-DefenderAddFolderAction -FolderPath $clicked.Tag.Path -Label $clicked.Tag.Name -WithGameExecutables
                     }
                 })
             }
@@ -17308,27 +19418,31 @@ $ThemeResources
     $picked = @($chosen.Items)
     if ($picked.Count -eq 0) { return }
     Write-DiagnosticLog -Level "DEBUG" -Source "DEFENDER" -Message "Remove Selected: $($picked.Count) of $($rows.Count) ticked | not added through ZeroHook=$(@($picked | Where-Object { -not $_.ManagedByZeroHook }).Count)"
-    $removed = 0
-    $errs = [System.Collections.Generic.List[string]]::new()
-    # The bar is on the first tab, so the banner here says how far it is; the window keeps responding in between
-    Show-DefenderBanner -Message "Removing $($picked.Count) Windows Defender exclusion$(if ($picked.Count -ne 1) { 's' })..." -Kind Info
-    Start-UiProgress -Text "Removing Windows Defender exclusions" -Total $picked.Count
-    try {
-        $done = 0
-        foreach ($item in $picked) {
-            $r = Remove-DefenderExclusion -Kind $item.DefenderKind -Value $item.Normalized
-            if ($r.Success) { $removed++ } else { [void]$errs.Add("$($item.Normalized): $($r.Message)") }
-            $done++
-            if ($done -lt $picked.Count) {
-                Show-DefenderBanner -Message "Removing Windows Defender exclusions: $done of $($picked.Count) done..." -Kind Info
-                Step-UiProgress -Text "Removing Windows Defender exclusions" -Done $done
-            }
+    $items = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in $picked) { [void]$items.Add([PSCustomObject]@{ Kind = $item.DefenderKind; Value = $item.Normalized }) }
+    # With 'Excluding a folder also excludes its game executables' ticked, a folder takes along the .exe exclusions
+    # ZeroHook added for the games in it
+    $inside = @()
+    if (Get-DefenderFolderAlsoExes) {
+        $pickedSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($item in $picked) { [void]$pickedSet.Add("$($item.DefenderKind)|$($item.Normalized)") }
+        $folders = @($picked | Where-Object { $_.DefenderKind -eq "Path" } | ForEach-Object { [string]$_.Normalized })
+        if ($folders.Count -gt 0) {
+            $inside = @(Get-ManagedGameExeExclusionsInFolders -FolderPaths $folders | Where-Object { -not $pickedSet.Contains("$($_.Kind)|$($_.Value)") })
+            foreach ($x in $inside) { [void]$items.Add($x) }
         }
-    } finally { Stop-UiProgress }
-    if ($errs.Count -gt 0) {
-        Show-DefenderBanner -Message "Removed $removed of $($picked.Count) exclusions. Not removed: $($errs -join '; ')" -Kind Error
+    }
+    # The tab's message bar shows how far it is (Start-UiProgress); the window keeps responding in between
+    Start-UiProgress -Text "Removing Windows Defender exclusions" -Total $items.Count
+    try { $r = Remove-DefenderExclusionList -Items $items.ToArray() -ProgressText "Removing Windows Defender exclusions" }
+    finally { Stop-UiProgress }
+    $alsoText = if ($inside.Count -gt 0) { ", with $($inside.Count) game executable$(if ($inside.Count -ne 1) { 's' }) ZeroHook had excluded in the removed folders" } else { "" }
+    if (-not $r.Available) {
+        Show-DefenderBanner -Message $r.Message -Kind Error
+    } elseif ($r.Errors.Count -gt 0) {
+        Show-DefenderBanner -Message "Removed $($r.Removed) of $($r.Total) exclusions$alsoText. Not removed: $(Join-DefenderErrorTexts $r.Errors)" -Kind Error
     } else {
-        Show-DefenderBanner -Message "Removed $removed Windows Defender exclusion$(if ($removed -ne 1) { 's' })." -Kind Success
+        Show-DefenderBanner -Message "Removed $($r.Removed) Windows Defender exclusion$(if ($r.Removed -ne 1) { 's' })$alsoText." -Kind Success
     }
     Refresh-DefenderExclusionsTab
 }
@@ -17350,25 +19464,25 @@ function Invoke-DefenderRemoveAllManaged {
     $preview = @()
     foreach ($p in $mPaths) { $preview += "  [$($p.Kind)] $(Get-UserNameDisplayText $p.Normalized)" }
     foreach ($pr in $mProcs) { $preview += "  [Process] $(Get-UserNameDisplayText $pr.Normalized)" }
+    # A long list is cut short: every .exe of a whole library makes a window taller than the screen
+    if ($preview.Count -gt 25) { $preview = @($preview | Select-Object -First 25) + "  ... and $($total - 25) more" }
     $ok = Show-ZeroHookMessage -Title "Remove ZeroHook Defender Exclusions" -Kind Danger `
         -Heading "Remove the $total Windows Defender exclusion$(if ($total -ne 1) { 's' }) added through ZeroHook?" `
         -Text "Only exclusions added through ZeroHook are removed. Exclusions you added yourself are left alone:`n`n$($preview -join "`n")" `
         -OkText "Remove all ($total)" -CancelText "Cancel"
     if (-not $ok) { return }
 
-    $removed = 0; $errs = [System.Collections.Generic.List[string]]::new()
-    foreach ($p in $mPaths) {
-        $r = Remove-DefenderExclusion -Kind "Path" -Value $p.Normalized
-        if ($r.Success) { $removed++ } else { [void]$errs.Add($r.Message) }
-    }
-    foreach ($pr in $mProcs) {
-        $r = Remove-DefenderExclusion -Kind "Process" -Value $pr.Normalized
-        if ($r.Success) { $removed++ } else { [void]$errs.Add($r.Message) }
-    }
-    if ($errs.Count -gt 0) {
-        Show-DefenderBanner -Message "Removed $removed of $total exclusions. Not removed: $($errs -join '; ')" -Kind Error
+    $items = @(@($mPaths | ForEach-Object { [PSCustomObject]@{ Kind = "Path"; Value = $_.Normalized } }) + @($mProcs | ForEach-Object { [PSCustomObject]@{ Kind = "Process"; Value = $_.Normalized } }))
+    # The tab's message bar shows how far it is (Start-UiProgress)
+    Start-UiProgress -Text "Removing ZeroHook's exclusions" -Total $items.Count
+    try { $r = Remove-DefenderExclusionList -Items $items -ProgressText "Removing ZeroHook's exclusions" }
+    finally { Stop-UiProgress }
+    if (-not $r.Available) {
+        Show-DefenderBanner -Message $r.Message -Kind Error
+    } elseif ($r.Errors.Count -gt 0) {
+        Show-DefenderBanner -Message "Removed $($r.Removed) of $($r.Total) exclusions. Not removed: $(Join-DefenderErrorTexts $r.Errors)" -Kind Error
     } else {
-        Show-DefenderBanner -Message "Removed $removed Windows Defender exclusion$(if ($removed -ne 1) { 's' }) added through ZeroHook." -Kind Success
+        Show-DefenderBanner -Message "Removed $($r.Removed) Windows Defender exclusion$(if ($r.Removed -ne 1) { 's' }) added through ZeroHook." -Kind Success
     }
     Refresh-DefenderExclusionsTab
 }
@@ -17390,11 +19504,12 @@ function Invoke-ToggleSteamFossilize {
     Update-Dashboard -Filter "NONE"
 }
 
-# Unticking an opt-in checkbox puts its items back to default (services Automatic and started, entries and tasks enabled)
+# Unticking an opt-in checkbox puts back what ZeroHook switched off for it, the way the undo record has each item
+# (without a note: services Automatic and started, entries and tasks enabled). What was already off before ZeroHook stays off.
 function Restore-OptionalTargets {
     param([string]$Key)
     $restored = 0
-    $targets = @(Get-BlockTargets -Kinds @("SVC", "RUN", "SHORTCUT", "TASK", "REG") -IncludeOptional | Where-Object { $_.IsBlocked -and (Get-OptionalCategoryKey -Kind $_.Kind -Item $_.RawObject) -eq $Key })
+    $targets = @(Get-BlockTargets -Kinds @("SVC", "RUN", "SHORTCUT", "TASK", "REG") -IncludeOptional | Where-Object { $_.IsBlocked -and (Get-OptionalCategoryKey -Kind $_.Kind -Item $_.RawObject) -eq $Key -and (Test-TargetChangedByZeroHook -Target $_) })
     foreach ($t in $targets) {
         try {
             if (Set-TargetRestored -Target $t) { $restored++ }
@@ -17647,8 +19762,8 @@ function Get-WindowsExtrasNote {
 function Invoke-ToggleWindowsExtras {
     Invoke-ToggleOptionalCategory -Key "WINDOWS" -Enabled ([bool]$ChkBlockWindows.IsChecked) -Title "WINDOWS EXTRAS" `
         -OnText {
-            if (Test-WidgetsPolicyAvailable) { "Turning off Windows telemetry, Widgets and news feed, Phone Link in the background and Teams at startup..." }
-            else { "Turning off Windows telemetry, Phone Link in the background and Teams at startup..." }
+            if (Test-WidgetsPolicyAvailable) { "Turning off Windows telemetry, Widgets and news feed, Phone Link in the background, and Teams and the Microsoft Start feed at startup..." }
+            else { "Turning off Windows telemetry, Phone Link in the background, and Teams and the Microsoft Start feed at startup..." }
         } `
         -OnNote { Get-WindowsExtrasNote } `
         -NoneText "Nothing to change."
@@ -17656,7 +19771,7 @@ function Invoke-ToggleWindowsExtras {
 
 function Invoke-ToggleUpdaters {
     Invoke-ToggleOptionalCategory -Key "UPDATERS" -Enabled ([bool]$ChkBlockUpdaters.IsChecked) -Title "BACKGROUND UPDATERS" `
-        -OnText "Turning off background updaters (Edge, Google, Brave, Opera, Firefox background update, AMD Install Manager, Office, OneDrive, Java) and the companion apps Windows installs for devices you plug in..." `
+        -OnText "Turning off background updaters (Edge, Google, Brave, Opera, Vivaldi, Firefox and Zen Browser background update, AMD Install Manager, Office, OneDrive, Java) and the companion apps Windows installs for devices you plug in..." `
         -OnNote "Firefox and Opera still update when opened. Chrome and Edge stop checking in the background: open their About page to update. Office updates from File > Account > Update Options. Or untick this." `
         -NoneText "No background updaters found."
 }
@@ -17677,6 +19792,8 @@ function Invoke-TogglePrivacy {
 
 function Invoke-BlockTargets {
     param([string[]]$Kinds)
+    # First block with a version that has the undo record: what earlier versions blocked is marked before anything changes
+    Initialize-UndoRecord
     $ExcludedIds = @(Get-SavedExclusions)
     $blockList = @(Get-BlockTargets -Kinds $Kinds -ExcludedIds $ExcludedIds)
     Set-UiProgressTotal $blockList.Count
@@ -17686,11 +19803,13 @@ function Invoke-BlockTargets {
         $done++
         if ($t.Kind -eq "SHORTCUT" -and $t.IsBlocked) { continue }
         if ($t.KeptWith) {
-            # Kept because the app still starts with Windows; put it back if an earlier block set it to Manual
-            if ($t.IsBlocked) {
+            # Kept because the app still starts with Windows; put it back if an earlier block set it to Manual.
+            # One that was already Manual before ZeroHook stays the way its app set it.
+            if ($t.IsBlocked -and (Test-TargetChangedByZeroHook -Target $t)) {
                 try {
+                    $keptHow = Get-KeptServiceRestoreText -Target $t
                     [void](Set-TargetRestored -Target $t)
-                    Add-Log -Badge "[KEPT - APP STARTS WITH WINDOWS][$($t.App)] " -Message "$($t.LogName) - set back to automatic" -BadgeColor "Yellow" -NoScroll
+                    Add-Log -Badge "[KEPT - APP STARTS WITH WINDOWS][$($t.App)] " -Message "$($t.LogName) - $keptHow" -BadgeColor "Yellow" -NoScroll
                 } catch {
                     $errCtx = Write-DiagnosticError -Source "BLOCK" -Context "Restore kept service" -Target $t.Id -ErrorRecord $_
                     Add-Log -Badge "[FAILED RESTORE][$($t.App)] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag
@@ -17722,6 +19841,11 @@ function Invoke-BlockTargets {
     }
     if ((($Kinds -contains "DLL") -or ($Kinds -contains "VULKAN")) -and -not (Get-BlockSteamFossilize)) {
         [void](Restore-SteamFossilizeTargets)
+    }
+    # ROG Ally: kept, and put back if an earlier version blocked them (see ROG ALLY)
+    if ((($Kinds -contains "SVC") -or ($Kinds -contains "RUN")) -and (Test-ArmouryCrateSeInstalled)) {
+        Add-Log -Badge "[KEPT - ROG ALLY][ASUS] " -Message "Armoury Crate SE's services and ROG Screen Manager: the Command Center and Armoury Crate buttons need them" -BadgeColor "Yellow" -NoScroll
+        [void](Restore-ArmouryCrateSeKept)
     }
 }
 
@@ -17797,26 +19921,25 @@ $ThemeResources
 }
 
 # True when ZeroHook has never run on this PC (no settings, exclusions, Auto-Run task or startup backup).
-# Checked before the launch scan, because the update check writes settings.json.
+# Settings are looked for while the script loads ($Script:SettingsExistedAtLoad): the option defaults save
+# settings.json right after that, on a new install too, and the update check writes it as well.
 function Test-ZeroHookFirstLaunch {
-    foreach ($path in @($SettingsFile, $SharedSettingsFile, $ExclusionsFile, $StartupBackupDir)) {
+    if ($Script:SettingsExistedAtLoad) { return $false }
+    foreach ($path in @($ExclusionsFile, $StartupBackupDir)) {
         if ($path -and (Test-Path -LiteralPath $path)) { return $false }
     }
-    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { return $false }
+    # Any account's Auto-Run task: ZeroHook was used on this PC before
+    if (@(Get-AutoRunTasks).Count -gt 0) { return $false }
     return $true
-}
-
-# Turned off with the Auto-Run button (not by Restore Everything): Block actions then leave it off
-function Get-AutoRunOffByUser {
-    $s = Read-ZeroHookSettings
-    return [bool]($s -and $s.PSObject.Properties['AutoRunOffByUser'] -and $s.AutoRunOffByUser)
 }
 
 # After a Block action: blocks do not last without Auto-Run (Steam turns its Vulkan layers back on at every
 # start, app updates re-enable services and tasks), so both Block buttons turn it on. Someone who turned
-# Auto-Run off with its button keeps it off and only gets a reminder.
+# Auto-Run off with its button keeps it off and only gets a reminder. It is the Auto-Run of the account ZeroHook
+# works for: another account's task doesn't re-apply this one's blocks (see AUTO-RUN TASKS).
 function Enable-AutoRunAfterBlock {
-    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { return }
+    $autoRunTasks = @(Get-AutoRunTasks)
+    if (Get-AccountAutoRunTask -Tasks $autoRunTasks) { return }
     $offByUser = $false
     try { $offByUser = Get-AutoRunOffByUser } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Read Auto-Run choice" -Target $SettingsFile -ErrorRecord $_ }
     if ($offByUser) {
@@ -17824,7 +19947,7 @@ function Enable-AutoRunAfterBlock {
         return
     }
     try {
-        $targetPath = Register-AutoBlockTask
+        $targetPath = Register-AutoBlockTask -Tasks $autoRunTasks
         Update-AutoRunToggleButton
         Add-Log -Badge "`n[AUTO-RUN ON] " -Message "Your blocks are re-applied a minute after every sign-in, because Steam and app updates turn some of them back on. Click Auto-Run (above this log) to turn it off." -BadgeColor "Green" -MsgColor "Green" -NoScroll
     } catch {
@@ -17873,33 +19996,117 @@ function Invoke-RestoreEverything {
                             else { "`n`nWindows Defender exclusions added through ZeroHook stay. The Defender Exclusions tab has a tick box to remove them here too." }
         }
     } catch { Write-DiagnosticSkip -Source "DEFENDER" -Context "Read Defender exclusions for Restore Everything" -Target $SettingsFile -ErrorRecord $_ }
+    # What ZeroHook blocked is found first, because the window says how much is put back. $ours: blocked by ZeroHook
+    # ($legacyCount of them by a version that kept no record). $wasOff: blocked, but the undo record has nothing on
+    # them, so they were already off before ZeroHook. $stale: the record still has them, but something switched them on again.
+    $ours = @()
+    $wasOff = @()
+    $stale = @()
+    $legacyCount = 0
+    # Every account's Auto-Run task is removed (see AUTO-RUN TASKS): another account's would block everything again
+    # at its next sign-in. They are read here, because the window says so when other accounts have Auto-Run on.
+    $autoRunTasks = @()
+    $otherAutoRun = 0
+    Start-UiProgress "Finding what to restore..."
+    try {
+        try {
+            $autoRunTasks = @(Get-AutoRunTasks)
+            $otherAutoRun = @(Get-OtherAutoRunTasks -Tasks $autoRunTasks).Count
+        } catch { Write-DiagnosticSkip -Source "RESTORE" -Context "Read Auto-Run tasks for Restore Everything" -Target $TaskName -ErrorRecord $_ }
+        foreach ($t in @(Get-BlockTargets -IncludeOptional)) {
+            $class = Get-TargetUndoClass -Target $t
+            if ($t.IsBlocked) {
+                if ($class -eq "None") { $wasOff += $t }
+                else {
+                    $ours += $t
+                    if ($class -eq "Legacy") { $legacyCount++ }
+                }
+            } elseif ($class -ne "None" -and $t.Kind -ne "SHORTCUT") {
+                # Game DVR counts as blocked only with all three values off: with one of them turned on again it is still put back
+                if ($t.Kind -eq "GAMEBAR" -and ((Get-GameBarStateText) -match '(^|;)(capture|dvr|button)=0(;|$)')) {
+                    $ours += $t
+                    if ($class -eq "Legacy") { $legacyCount++ }
+                } else { $stale += $t }
+            }
+        }
+    } finally { Stop-UiProgress }
+
+    $itemsWord = "item$(if ($ours.Count -ne 1) { 's' })"
+    $kindsText = "overlay DLLs, Vulkan layers, Game Bar/DVR settings, services, startup items, scheduled tasks, and Windows and browser settings"
+    if ($ours.Count -eq 0) {
+        $mainText = "ZeroHook has nothing blocked right now."
+    } elseif ($legacyCount -ge $ours.Count) {
+        # Right after updating from a version without the undo record: nothing is known about how the items were
+        $mainText = "Everything ZeroHook blocked is switched on again ($($ours.Count) $itemsWord): $kindsText.`n`nA version before $UndoRecordSince blocked $(if ($ours.Count -ne 1) { 'these' } else { 'this' }), and it didn't note how items were before. Services go back to Automatic, and startup entries and tasks are enabled. From now on ZeroHook notes how each item was, and Restore puts it back that way."
+    } else {
+        $mainText = "Everything ZeroHook blocked goes back to how it was before ($($ours.Count) $itemsWord): $kindsText."
+        if ($legacyCount -gt 0) {
+            $mainText += "`n`n$legacyCount of them $(if ($legacyCount -ne 1) { 'were' } else { 'was' }) blocked by a version before $UndoRecordSince, which didn't note how items were. $(if ($legacyCount -ne 1) { 'They are' } else { 'It is' }) switched on: services go back to Automatic, and startup entries and tasks are enabled."
+        }
+    }
+    # What was already off is named right above its tick box (the first ten; Restore Selected lists them all)
+    $checkText = ""
+    $offListText = ""
+    if ($wasOff.Count -gt 0) {
+        $checkText = if ($wasOff.Count -ne 1) { "Also switch on $($wasOff.Count) items that were already off before ZeroHook" } else { "Also switch on 1 item that was already off before ZeroHook" }
+        $offLines = @($wasOff | Select-Object -First 10 | ForEach-Object { "  - $($_.App): $($_.LogName)" })
+        if ($wasOff.Count -gt 10) { $offLines += "  ... and $($wasOff.Count - 10) more. Restore Selected... lists them all as 'Was off'." }
+        $offJoined = $offLines -join "`n"
+        $offIntro = if ($wasOff.Count -ne 1) { "Already off before ZeroHook, so left as they are unless you tick the box below:" } else { "Already off before ZeroHook, so left as it is unless you tick the box below:" }
+        $offListText = "`n`n$offIntro`n$offJoined"
+    }
+    $autoRunText = if ($ours.Count -eq 0) { "Restore Everything still turns Auto-Run off." } else { "This also turns Auto-Run off." }
+    if ($otherAutoRun -gt 0) {
+        $autoRunText += " That goes for every Windows account on this PC: $otherAutoRun other account$(if ($otherAutoRun -ne 1) { 's have' } else { ' has' }) Auto-Run on, and $(if ($otherAutoRun -ne 1) { 'they' } else { 'it' }) would block everything again at the next sign-in. What belongs to another account alone (its startup apps, Game DVR and the settings Windows keeps per account) stays as it is until ZeroHook is opened in that account."
+    }
+    $alsoOff = [PSCustomObject]@{ Checked = $false }
     $Confirm = Show-ZeroHookMessage -Title "Restore Everything" -Kind Danger -Heading "Restore everything?" `
-        -Text "All blocked overlay DLLs, Vulkan layers, Game Bar/DVR settings, services, startup items and scheduled tasks go back to default auto-start.`n`nThis also turns Auto-Run off.$defenderNote" `
-        -OkText "Restore everything" -CancelText "Cancel"
+        -Text "$mainText`n`n$autoRunText$defenderNote$offListText" `
+        -OkText "Restore everything" -CancelText "Cancel" -CheckText $checkText -CheckState $alsoOff
     if (-not $Confirm) {
         Write-DiagnosticLog -Level "DEBUG" -Source "RESTORE" -Message "Restore Everything cancelled by user."
         return
     }
 
-    Write-DiagnosticLog -Level "INFO" -Source "RESTORE" -Message "User confirmed Restore Everything." -ForceTrim
+    $restoreList = @($ours)
+    if ($alsoOff.Checked) { $restoreList += $wasOff }
+    $offNote = if ($wasOff.Count -eq 0) { "" } elseif ($alsoOff.Checked) { ", and $($wasOff.Count) that were already off before ZeroHook are switched on too" } else { "; $($wasOff.Count) that were already off before ZeroHook stay off" }
+    Write-DiagnosticLog -Level "INFO" -Source "RESTORE" -Message "User confirmed Restore Everything: $($ours.Count) item(s) ZeroHook blocked ($legacyCount by a version before $UndoRecordSince)$offNote." -ForceTrim
     Clear-Log "ACTIVITY LOG - RESTORING EVERYTHING"
-    Add-Log -Badge "[RESTORE ALL] " -Message "Restoring DLLs, Vulkan layers, Game Bar/DVR, services, and startup items..." -BadgeColor "Yellow" -NoScroll
+    Add-Log -Badge "[RESTORE ALL] " -Message "Putting back the DLLs, Vulkan layers, Game Bar/DVR, services, startup items and settings ZeroHook blocked..." -BadgeColor "Yellow" -NoScroll
     Start-UiProgress "Removing Auto-Run..."
     try {
-        # Remove the auto-run task first, otherwise everything is blocked again at the next logon
-        if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+        # Remove the auto-run tasks first, of every account, otherwise everything is blocked again at the next logon.
+        # They are read again: the window above may have been open for a while.
+        try { $autoRunTasks = @(Get-AutoRunTasks) }
+        catch { Write-DiagnosticSkip -Source "RESTORE" -Context "Read Auto-Run tasks again before removing them" -Target $TaskName -ErrorRecord $_ }
+        foreach ($autoRunTask in $autoRunTasks) {
+            $autoRunName = Hide-Username "$($autoRunTask.TaskName)"
             try {
-                Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop
-                Add-Log -Badge "[REMOVED] " -Message "Scheduled task '$TaskName' deleted." -BadgeColor "Green" -NoScroll
+                Unregister-ScheduledTask -TaskName $autoRunTask.TaskName -TaskPath $autoRunTask.TaskPath -Confirm:$false -ErrorAction Stop
+                Add-Log -Badge "[REMOVED] " -Message "Scheduled task '$autoRunName' deleted." -BadgeColor "Green" -NoScroll
             } catch {
-                $errCtx = Write-DiagnosticError -Source "RESTORE" -Context "Remove scheduled task" -Target $TaskName -ErrorRecord $_
-                Add-Log -Badge "[FAILED TASK] " -Message "Could not remove '$TaskName': $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag
+                $errCtx = Write-DiagnosticError -Source "RESTORE" -Context "Remove scheduled task" -Target "$($autoRunTask.TaskName)" -ErrorRecord $_
+                Add-Log -Badge "[FAILED TASK] " -Message "Could not remove '$autoRunName': $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag
             }
         }
 
-        # Restore what is currently blocked; Game Bar is written even if only one of its two values is off
-        Set-UiProgressWaiting "Finding what to restore..."
-        Invoke-RestoreTargets -Targets @(Get-BlockTargets -IncludeOptional | Where-Object { $_.IsBlocked -or $_.Kind -eq "GAMEBAR" })
+        # What ZeroHook blocked goes back the way the undo record has it; with the box ticked, what was already off is switched on too
+        Set-UiProgressWaiting "Restoring..."
+        Invoke-RestoreTargets -Targets $restoreList
+        # ROG Ally: Armoury Crate SE's items are kept, so they aren't in the list above (see ROG ALLY)
+        if (Test-ArmouryCrateSeInstalled) { [void](Restore-ArmouryCrateSeKept) }
+        if ($wasOff.Count -gt 0 -and -not $alsoOff.Checked) {
+            foreach ($t in $wasOff) {
+                Add-Log -Badge "[ALREADY OFF BEFORE ZEROHOOK][$($t.App)] " -Message "$($t.LogName) - left as it was" -BadgeColor "Muted" -MsgColor "Muted" -NoScroll
+            }
+            Add-Log -Message "$($wasOff.Count) item$(if ($wasOff.Count -ne 1) { 's were' } else { ' was' }) already off before ZeroHook and stay$(if ($wasOff.Count -eq 1) { 's' }) off. Restore Selected... can switch $(if ($wasOff.Count -ne 1) { 'them' } else { 'it' }) on." -MsgColor "Muted" -NoScroll
+        }
+        # Nothing to put back for items something else switched on again: the record lets go of them
+        foreach ($t in $stale) {
+            try { Remove-UndoEntry -Key (Get-UndoKey -Target $t) }
+            catch { Write-DiagnosticSkip -Source "UNDO" -Context "Take an item out of the undo record" -Target "$($t.Id)" -ErrorRecord $_ }
+        }
 
         if ($removeDefender) {
             Set-UiProgressWaiting "Removing Windows Defender exclusions..."
@@ -17925,23 +20132,77 @@ function Invoke-RestoreEverything {
     } finally { Stop-UiProgress }
 }
 
-# Creates (or replaces) the Auto-Run task for the copy of ZeroHook that is running now. Returns its target.
+# Creates (or replaces) the Auto-Run task of one Windows account, for the copy of ZeroHook that is running now.
+# Returns its target. The task works for one account (see AUTO-RUN TASKS and WHOSE ACCOUNT). Normally that is the
+# account ZeroHook runs as, and the task runs as that account when it signs in. A signed-in account without admin
+# rights can't own a task that has them, so its task runs as SYSTEM when that account signs in, and is told the
+# account (-ForUser) and the folder with ZeroHook's options and logs (-DataDir).
+# -Mode Context: for the account ZeroHook works for now. Own: for the account ZeroHook runs as. ForUser: for the
+# account -Sid with ZeroHook's files in -DataFolder (how Repair-AutoBlockTaskTarget sets such a task up again).
+# -Tasks: ZeroHook's Auto-Run tasks when they were just read. The task keeps the name the account's task has now
+# (or gets a name of its own), so other accounts' tasks stay as they are.
 function Register-AutoBlockTask {
+    param([ValidateSet("Context", "Own", "ForUser")][string]$Mode = "Context", [string]$Sid = "", [string]$DataFolder = "", $Tasks = $null)
     $targetPath = Save-LocalScriptCopy
     $hostInfo = Get-HostRuntimeInfo
+    $forSid = ""
+    $forData = ""
+    if ($Mode -eq "ForUser" -and $Sid) { $forSid = $Sid; $forData = $DataFolder }
+    elseif ($Mode -eq "Context" -and $Script:UserContext.Other) { $forSid = [string]$Script:UserContext.Sid; $forData = [string]$UserConfigDir }
+    $taskArgs = "-AutoBlock"
+    if ($forSid) {
+        $taskArgs += " -ForUser $forSid"
+        if ($forData) { $taskArgs += " -DataDir `"$($forData.TrimEnd('\'))`"" }
+    }
+    # The account the task works for, its task's name, and the description that says whose task it is
+    $accountSid = if ($forSid) { $forSid } else { [string](Get-RunningAccount).Sid }
+    if ($null -eq $Tasks) { $Tasks = @(Get-AutoRunTasks) }
+    $name = Get-AutoRunTaskNameFor -Sid $accountSid -Tasks $Tasks
+    $description = "$AutoRunTaskDescription $accountSid".Trim()
     if ($hostInfo.IsPortableExe) {
-        $Action = New-ScheduledTaskAction -Execute $targetPath -Argument "-AutoBlock" -WorkingDirectory ([System.IO.Path]::GetDirectoryName($targetPath))
+        $Action = New-ScheduledTaskAction -Execute $targetPath -Argument $taskArgs -WorkingDirectory ([System.IO.Path]::GetDirectoryName($targetPath))
     } else {
         $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-        $Action = New-ScheduledTaskAction -Execute $psExe -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$targetPath`" -AutoBlock" -WorkingDirectory $LocalInstallDir
+        $Action = New-ScheduledTaskAction -Execute $psExe -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$targetPath`" $taskArgs" -WorkingDirectory $LocalInstallDir
     }
-    $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
-    $Trigger.Delay = "PT60S"
     $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-    $Principal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Highest
-    Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal -Force -ErrorAction Stop | Out-Null
-    Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Registered scheduled task '$TaskName' (User=$CurrentUser, Target=$(Hide-Username $targetPath), Delay=60s)." -ForceTrim
+    if ($forSid) {
+        $forAccount = $forSid
+        try { $forAccount = ([System.Security.Principal.SecurityIdentifier]$forSid).Translate([System.Security.Principal.NTAccount]).Value } catch { }
+        # SYSTEM is named by its SID (S-1-5-18) first, because its name depends on the Windows language, then by the
+        # name this Windows has for it. The account of the sign-in trigger is named the same two ways. The first
+        # pair Windows accepts is used.
+        $systemNames = New-Object 'System.Collections.Generic.List[string]'
+        $systemNames.Add("S-1-5-18")
+        try { $systemNames.Add(([System.Security.Principal.SecurityIdentifier]"S-1-5-18").Translate([System.Security.Principal.NTAccount]).Value) } catch { }
+        $systemNames.Add("SYSTEM")
+        $registered = $false
+        $lastError = $null
+        foreach ($triggerUser in @(@($forAccount, $forSid) | Select-Object -Unique)) {
+            foreach ($systemName in $systemNames) {
+                try {
+                    $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $triggerUser -ErrorAction Stop
+                    $Trigger.Delay = "PT60S"
+                    $Principal = New-ScheduledTaskPrincipal -UserId $systemName -LogonType ServiceAccount -RunLevel Highest -ErrorAction Stop
+                    Register-ScheduledTask -TaskName $name -Description $description -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal -Force -ErrorAction Stop | Out-Null
+                    $registered = $true
+                    break
+                } catch { $lastError = $_ }
+            }
+            if ($registered) { break }
+        }
+        if (-not $registered) { throw $lastError }
+        $who = "SYSTEM, for $(Get-AccountNameForLog $forAccount)"
+    } else {
+        $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
+        $Trigger.Delay = "PT60S"
+        $Principal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Highest
+        Register-ScheduledTask -TaskName $name -Description $description -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal -Force -ErrorAction Stop | Out-Null
+        $who = $CurrentUser
+    }
+    $Script:LastAutoRunTaskName = $name
+    Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Registered scheduled task '$name' (User=$who, Target=$(Hide-Username $targetPath), Delay=60s)." -ForceTrim
     return $targetPath
 }
 
@@ -17955,9 +20216,100 @@ function Get-ExeFileVersion {
     try { return [version]((Get-Item -LiteralPath $Path -ErrorAction Stop).VersionInfo.FileVersion) } catch { return $null }
 }
 
+# An Auto-Run task of a Windows account that was removed from this PC can never work for it again, and would be
+# counted as another account's Auto-Run for ever. Such tasks are removed at launch. An account counts as removed when
+# Windows has no profile for it any more. One of this PC's own accounts also does when Windows no longer knows its
+# SID: removed with its files left behind, it keeps its profile. A domain, work or school account is judged by its
+# profile alone, because Windows may not be able to ask about it right now.
+# Returns the tasks that stay. The task of the account ZeroHook works for or runs as is never removed, and nothing is
+# when Windows' list of profiles can't be read.
+function Remove-OrphanAutoRunTasks {
+    param($Tasks)
+    $Tasks = @($Tasks | Where-Object { $_ })
+    if ($Tasks.Count -eq 0) { return }
+    $profileList = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+    $mySid = [string]$Script:UserContext.Sid
+    $me = Get-RunningAccount
+    $ownSid = [string]$me.Sid
+    # The profile of the account ZeroHook runs as has to be in the list: if it isn't, the list can't be trusted
+    if (-not $ownSid -or -not (Test-Path -LiteralPath "$profileList\$ownSid")) { return $Tasks }
+    # The SIDs of this PC's own accounts all start the same way. That start is known when the account ZeroHook runs
+    # as is one of them (its name then begins with the PC's name).
+    $pcSidStart = ""
+    if ($env:COMPUTERNAME -and "$($me.Name)" -like "$env:COMPUTERNAME\*" -and $ownSid -match '^(S-1-5-21-\d+-\d+-\d+)-\d+$') { $pcSidStart = [string]$Matches[1] + "-" }
+    $kept = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($t in $Tasks) {
+        $gone = $false
+        try {
+            $sid = [string](Get-AutoRunTaskInfo -Task $t).UserSid
+            if ($sid -match '^S-1-(5-21|12-1)(-\d+)+$' -and $sid -ne $mySid -and $sid -ne $ownSid) {
+                $removed = -not (Test-Path -LiteralPath "$profileList\$sid") -and -not (Test-Path -LiteralPath "$profileList\$sid.bak")
+                if (-not $removed -and $pcSidStart -and $sid.StartsWith($pcSidStart, [System.StringComparison]::Ordinal) -and $sid.Substring($pcSidStart.Length) -match '^\d+$') {
+                    # Only "no such account" counts: any other failure leaves the task alone
+                    try { $null = ([System.Security.Principal.SecurityIdentifier]$sid).Translate([System.Security.Principal.NTAccount]) }
+                    catch { if ($_.Exception.GetBaseException() -is [System.Security.Principal.IdentityNotMappedException]) { $removed = $true } }
+                }
+                if ($removed) {
+                    Unregister-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -Confirm:$false -ErrorAction Stop
+                    $gone = $true
+                    Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Removed scheduled task '$($t.TaskName)': the Windows account it worked for is no longer on this PC." -ForceTrim
+                    Add-Log -Badge "[AUTO-RUN] " -Message "Removed the Auto-Run task of a Windows account that is no longer on this PC." -BadgeColor "Muted" -MsgColor "Muted" -NoScroll -NoDiag
+                }
+            }
+        } catch { Write-DiagnosticSkip -Source "TASK" -Context "Remove the Auto-Run task of a removed account" -Target "$($t.TaskName)" -ErrorRecord $_ }
+        if (-not $gone) { [void]$kept.Add($t) }
+    }
+    return $kept.ToArray()
+}
+
+# With Auto-Run off for the account ZeroHook works for, other accounts' tasks may still start the protected copy of
+# ZeroHook. It is kept current for them the way it is for this account's own task (see Repair-AutoBlockTaskTarget):
+# an older copy, or another build of this version, is replaced by this exe, and a newer one never is. Their tasks
+# themselves aren't touched.
+function Update-AutoRunSharedCopy {
+    param($Tasks)
+    $hostInfo = Get-HostRuntimeInfo
+    if (-not $hostInfo.IsPortableExe -or -not $hostInfo.ExePath -or $hostInfo.ExePath -eq $LocalExePath) { return }
+    if (-not (Test-Path -LiteralPath $LocalExePath -PathType Leaf)) { return }
+    $usesCopy = $false
+    foreach ($t in @($Tasks)) {
+        if (-not $t) { continue }
+        $exec = [Environment]::ExpandEnvironmentVariables("$((@($t.Actions)[0]).Execute)".Trim('"'))
+        if ($exec -eq $LocalExePath) { $usesCopy = $true; break }
+    }
+    if (-not $usesCopy) { return }
+    $myVersion = [version]$AppVersion
+    $copyVersion = Get-ExeFileVersion $LocalExePath
+    $why = ""
+    if ($null -eq $copyVersion -or $copyVersion -lt $myVersion) {
+        $why = "it was an older version$(if ($copyVersion) { " (v$copyVersion)" })"
+    } elseif ($copyVersion -eq $myVersion) {
+        $same = $true
+        try { $same = (Get-FileHash -LiteralPath $LocalExePath -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $hostInfo.ExePath -Algorithm SHA256).Hash } catch { $same = $true }
+        if (-not $same) { $why = "it was a different build" }
+    }
+    if (-not $why) { return }
+    [void](Save-LocalScriptCopy)
+    # The copy can't be replaced while another account's Auto-Run is running it. It then stays as it is (Save-
+    # LocalScriptCopy has logged why) and is looked at again at the next launch.
+    $replaced = $false
+    try { $replaced = (Get-FileHash -LiteralPath $LocalExePath -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $hostInfo.ExePath -Algorithm SHA256).Hash } catch { $replaced = $false }
+    if (-not $replaced) { return }
+    Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Auto-Run updated: the copy of ZeroHook that other Windows accounts' Auto-Run starts ($(Hide-Username $LocalExePath)) now matches this version ($why)." -ForceTrim
+    Add-Log -Badge "[AUTO-RUN UPDATED] " -Message "Auto-Run's copy of ZeroHook in $(Hide-Username ([IO.Path]::GetDirectoryName($LocalExePath))) now matches this version. Another Windows account's Auto-Run starts it." -BadgeColor "Green" -NoScroll -NoDiag
+}
+
+# -Task: the Auto-Run task of the account ZeroHook works for, or $null when it has none. -Tasks: every account's
+# Auto-Run tasks (see AUTO-RUN TASKS). Only -Task is ever set up again; the others are left as they are.
 function Repair-AutoBlockTaskTarget {
-    param($Task)
-    if (-not $Task) { return }
+    param($Task, $Tasks = $null)
+    $Tasks = @($Tasks | Where-Object { $_ })
+    if (-not $Task) {
+        # Only other accounts have Auto-Run on: the copy their tasks start is kept current
+        if ($Tasks.Count -gt 0) { Update-AutoRunSharedCopy -Tasks $Tasks }
+        return
+    }
+    if ($Tasks.Count -eq 0) { $Tasks = @($Task) }
     $action = @($Task.Actions)[0]
     if (-not $action) { return }
     $exec = [Environment]::ExpandEnvironmentVariables("$($action.Execute)".Trim('"'))
@@ -17986,11 +20338,29 @@ function Repair-AutoBlockTaskTarget {
             if (-not $same) { $reason = "its copy of ZeroHook was a different build"; $refreshOnly = $true }
         }
     }
+    # The task is the one of the account ZeroHook works for, and stays that (see WHOSE ACCOUNT), set up the way it was:
+    # with -ForUser, or as the account ZeroHook runs as. Two exceptions. A task set up for this account while it had
+    # no admin rights becomes a normal one, now that ZeroHook runs as this account. And a task for the account
+    # ZeroHook works for goes on with the ZeroHook files of the admin account ZeroHook runs as now. A task without
+    # -ForUser found while ZeroHook works for an account without admin rights (one from 1.0.x, for every account)
+    # is set up for that account.
+    $taskInfo = Get-AutoRunTaskInfo -Task $Task
+    $mode = if ($taskInfo.ForUser) { "ForUser" } elseif ($Script:UserContext.Other) { "Context" } else { "Own" }
+    $accountReason = $null
+    if ($taskInfo.ForUser -and $taskInfo.ForUser -eq [string]$Script:UserContext.Sid) {
+        if (-not $Script:UserContext.Other) { $accountReason = "this account now runs ZeroHook itself"; $mode = "Own" }
+        elseif ("$($taskInfo.DataDir)".TrimEnd('\') -ine "$UserConfigDir".TrimEnd('\')) { $accountReason = "it used the ZeroHook options of another admin account"; $mode = "Context" }
+    }
+    if (-not $reason -and $accountReason) { $reason = $accountReason; $refreshOnly = $false }
     if (-not $reason) { return }
-    $newTarget = Register-AutoBlockTask
+    $newTarget = if ($mode -eq "ForUser") { Register-AutoBlockTask -Mode ForUser -Sid $taskInfo.ForUser -DataFolder $taskInfo.DataDir -Tasks $Tasks } else { Register-AutoBlockTask -Mode $mode -Tasks $Tasks }
     Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Auto-Run updated: now starts $(Hide-Username $newTarget) (was $(Hide-Username $taskTarget); $reason)." -ForceTrim
     $copyDir = Hide-Username ([IO.Path]::GetDirectoryName($newTarget))
-    $msg = if ($refreshOnly) {
+    $msg = if ($accountReason -and $reason -eq $accountReason -and $mode -eq "Own") {
+        "Auto-Run was set up for this account while it had no admin rights. It now runs as this account, as on any PC."
+    } elseif ($accountReason -and $reason -eq $accountReason) {
+        "Auto-Run now uses the options and Exclusions List kept with the admin account ZeroHook runs as."
+    } elseif ($refreshOnly) {
         "Auto-Run's copy of ZeroHook in $copyDir now matches this version."
     } elseif ($reason -eq "its file no longer exists") {
         "Auto-Run's ZeroHook file was missing, so Auto-Run was set up again. It now starts its own copy in $copyDir."
@@ -18000,35 +20370,53 @@ function Repair-AutoBlockTaskTarget {
     Add-Log -Badge "[AUTO-RUN UPDATED] " -Message $msg -BadgeColor "Green" -NoScroll -NoDiag
 }
 
+# The Auto-Run button: turns Auto-Run on or off for the account ZeroHook works for. Other accounts' Auto-Run tasks
+# stay as they are (see AUTO-RUN TASKS).
 function Invoke-ToggleTask {
-    $Existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    if ($Existing) {
+    $autoRunTasks = @(Get-AutoRunTasks)
+    $accountSid = [string]$Script:UserContext.Sid
+    $mine = @($autoRunTasks | Where-Object { Test-AutoRunTaskFor -Task $_ -Sid $accountSid })
+    # The task's name for an error line: the one being removed, or the one a new task would get
+    $taskShown = $TaskName
+    if ($mine.Count -gt 0) {
         try {
-            Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop
+            $removedNames = @()
+            foreach ($t in $mine) {
+                $taskShown = [string]$t.TaskName
+                Unregister-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -Confirm:$false -ErrorAction Stop
+                $removedNames += [string]$t.TaskName
+                Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Removed scheduled task '$($t.TaskName)'." -ForceTrim
+            }
             Update-AutoRunToggleButton -ExistingTask $null -Known
-            Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Removed scheduled task '$TaskName'." -ForceTrim
-            try { Save-ZeroHookSetting -Name "AutoRunOffByUser" -Value $true } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save Auto-Run choice" -Target $SettingsFile -ErrorRecord $_ }
+            try { Set-AutoRunOffByUser -Off $true } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save Auto-Run choice" -Target $SettingsFile -ErrorRecord $_ }
             Clear-Log "ACTIVITY LOG - STARTUP TASK REMOVED"
-            Add-Log -Badge "[REMOVED] " -Message "Scheduled task '$TaskName' deleted." -BadgeColor "Yellow"
+            foreach ($removedName in $removedNames) {
+                Add-Log -Badge "[REMOVED] " -Message "Scheduled task '$(Hide-Username $removedName)' deleted." -BadgeColor "Yellow"
+            }
+            $otherCount = $autoRunTasks.Count - $mine.Count
+            if ($otherCount -gt 0) {
+                Add-Log -Message "Auto-Run stays on for $otherCount other Windows account$(if ($otherCount -ne 1) { 's' }) on this PC. Each account has its own." -MsgColor "Muted" -NoDiag
+            }
         } catch {
-            $errCtx = Write-DiagnosticError -Source "TASK" -Context "Remove scheduled task" -Target $TaskName -ErrorRecord $_ -ForceTrim
+            $errCtx = Write-DiagnosticError -Source "TASK" -Context "Remove scheduled task" -Target $taskShown -ErrorRecord $_ -ForceTrim
             Update-AutoRunToggleButton
             Clear-Log "ACTIVITY LOG - STARTUP TASK ERROR"
-            Add-Log -Badge "[ERROR] " -Message "Could not remove scheduled task '$TaskName': $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoDiag
+            Add-Log -Badge "[ERROR] " -Message "Could not remove scheduled task '$(Hide-Username $taskShown)': $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoDiag
         }
     } else {
         try {
-            $targetPath = Register-AutoBlockTask
+            $taskShown = Get-AutoRunTaskNameFor -Sid $accountSid -Tasks $autoRunTasks
+            $targetPath = Register-AutoBlockTask -Tasks $autoRunTasks
             Update-AutoRunToggleButton
-            try { Save-ZeroHookSetting -Name "AutoRunOffByUser" -Value $false } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save Auto-Run choice" -Target $SettingsFile -ErrorRecord $_ }
+            try { Set-AutoRunOffByUser -Off $false } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save Auto-Run choice" -Target $SettingsFile -ErrorRecord $_ }
             Clear-Log "ACTIVITY LOG - STARTUP TASK CREATED"
-            Add-Log -Badge "[CREATED] " -Message "Scheduled task '$TaskName' will re-apply your blocks 60 s after each sign-in (respects the Exclusions List)." -BadgeColor "Green"
+            Add-Log -Badge "[CREATED] " -Message "Scheduled task '$(Hide-Username "$Script:LastAutoRunTaskName")' will re-apply your blocks 60 s after each sign-in (respects the Exclusions List)." -BadgeColor "Green"
             Add-Log -Badge "[TARGET] " -Message (Hide-Username $targetPath) -BadgeColor "Cyan"
         } catch {
-            $errCtx = Write-DiagnosticError -Source "TASK" -Context "Register scheduled task" -Target $TaskName -ErrorRecord $_ -ForceTrim
+            $errCtx = Write-DiagnosticError -Source "TASK" -Context "Register scheduled task" -Target $taskShown -ErrorRecord $_ -ForceTrim
             Update-AutoRunToggleButton
             Clear-Log "ACTIVITY LOG - STARTUP TASK ERROR"
-            Add-Log -Badge "[ERROR] " -Message "Could not create scheduled task '$TaskName': $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoDiag
+            Add-Log -Badge "[ERROR] " -Message "Could not create scheduled task '$(Hide-Username $taskShown)': $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoDiag
         }
     }
     Update-Dashboard -Filter "NONE"
@@ -18618,6 +21006,19 @@ $ChkDefRemoveOnRestore.Add_Click({
     $ChkDefRemoveOnRestore.IsChecked = [bool](Get-DefenderRemoveOnRestore)
 })
 
+$ChkDefFolderAlsoExes.IsChecked = [bool](Get-DefenderFolderAlsoExes)
+$ChkDefFolderAlsoExes.Add_Click({
+    Invoke-UiAction "Toggle excluding game executables with a folder" {
+        $enabled = [bool]$ChkDefFolderAlsoExes.IsChecked
+        Save-ZeroHookSetting -Name "DefenderFolderAlsoExes" -Value $enabled
+        Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Excluding a folder also excludes its game executables set to $enabled." -ForceTrim
+        if ($enabled) { Show-DefenderBanner -Message "+ Exclude Folder on a library, Exclude All Libraries and + Folder on a game now also exclude every .exe of each detected game in that folder, and removing a folder also removes the .exe exclusions ZeroHook added for the games in it." -Kind Info }
+        else { Show-DefenderBanner -Message "Excluding a folder now excludes only the folder." -Kind Info }
+    }
+    # Show what is saved, also when the click came during a scan and wasn't taken
+    $ChkDefFolderAlsoExes.IsChecked = [bool](Get-DefenderFolderAlsoExes)
+})
+
 # A search box draws its list again once typing pauses for a quarter of a second, not at every key: drawing a
 # hundred games again takes a moment, and doing that at every key made typing lag
 $Script:DefSearchRedraw = @{ Games = $false; Active = $false }
@@ -18789,8 +21190,19 @@ $Window.Add_ContentRendered({
         $cacheAge = Import-StoreGamesCache
         try { Update-Dashboard -Filter "ALL" -Progressive }
         finally { Stop-UiProgress }
-        try { Repair-AutoBlockTaskTarget -Task $Script:ScanData.Task }
+        # Every account's Auto-Run tasks, as the launch scan found them (see AUTO-RUN TASKS). Tasks of accounts that
+        # are no longer on this PC go first, so they aren't counted as another account's Auto-Run below.
+        $launchAutoRunTasks = @($Script:ScanData.AutoRunTasks | Where-Object { $_ })
+        # Any Auto-Run task, also a removed account's, means ZeroHook was used on this PC before (for the undo record)
+        $launchHadAutoRun = [bool]($launchAutoRunTasks.Count -gt 0)
+        try {
+            $launchAutoRunTasks = @(Remove-OrphanAutoRunTasks -Tasks $launchAutoRunTasks)
+            $Script:ScanData.AutoRunTasks = $launchAutoRunTasks
+        } catch { Write-DiagnosticSkip -Source "TASK" -Context "Look for Auto-Run tasks of removed accounts" -Target $TaskName -ErrorRecord $_ }
+        try { Repair-AutoBlockTaskTarget -Task $Script:ScanData.Task -Tasks $launchAutoRunTasks }
         catch { [void](Write-DiagnosticError -Source "TASK" -Context "Check Auto-Run target" -Target $TaskName -ErrorRecord $_) }
+        try { Show-SignedInAccountNotice } catch { Write-DiagnosticSkip -Source "APP" -Context "Say that ZeroHook runs as another account" -Target "Activity log" -ErrorRecord $_ }
+        try { Show-AutoRunOtherAccountsNotice -Task $Script:ScanData.Task -Tasks $launchAutoRunTasks } catch { Write-DiagnosticSkip -Source "APP" -Context "Say that Auto-Run is on for another account only" -Target "Activity log" -ErrorRecord $_ }
         Add-HookLog -Badge "[READY] " -Message "Choose a game from the list, or click 'Pick game window (3s)' and switch to the game. Then click 'Start watching' or 'Scan once'." -BadgeColor "Cyan"
         Write-DiagnosticLog -Level "INFO" -Source "APP" -Message "Window ready $($launchSw.ElapsedMilliseconds)ms after first paint (store games: $(if ($cacheAge -ge 0) { 'from cache' } else { 'scanned' }))."
         if ($cacheAge -gt $StoreCacheMaxHours) { Start-IdleStoreRefresh }
@@ -18801,6 +21213,19 @@ $Window.Add_ContentRendered({
         # First launch ever: recommend every option and Block Everything, unless something is already blocked (an older version was used)
         $alreadyBlocked = $Script:ScanData -and (@($Script:ScanData.Dlls | Where-Object { $_.IsBlocked }).Count -gt 0 -or
                                                   @($Script:ScanData.VulkanLayers | Where-Object { $_.IsDisabled }).Count -gt 0)
+        # First run of a version with the undo record, on this PC or in this Windows account: it is started now,
+        # before anything can be clicked. Where ZeroHook was used before, that takes one more look at everything, to
+        # mark what earlier versions blocked.
+        try {
+            if (-not (Test-UndoRecordStarted)) {
+                $undoTaskExists = $launchHadAutoRun
+                $undoUsedBefore = if (Test-Path -LiteralPath $UndoRecordFile) { [bool]$Script:AccountUsedBeforeAtLoad }
+                                  else { [bool]($Script:UsedBeforeAtLoad -or $undoTaskExists -or $alreadyBlocked) }
+                if ($undoUsedBefore) { Start-UiProgress "Noting what earlier versions blocked..." }
+                try { Initialize-UndoRecord -TaskExists $undoTaskExists -OverlayBlocked ([bool]$alreadyBlocked) }
+                finally { if ($undoUsedBefore) { Stop-UiProgress } }
+            }
+        } catch { [void](Write-DiagnosticError -Source "UNDO" -Context "Start the undo record at launch" -Target $UndoRecordFile -ErrorRecord $_) }
         if ($ShowWelcome -or ($firstLaunch -and -not $alreadyBlocked)) {
             try { Save-ZeroHookSetting -Name "WelcomeShown" -Value $true } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save welcome flag" -Target $SettingsFile -ErrorRecord $_ }
             Show-WelcomeWindow
