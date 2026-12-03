@@ -1239,8 +1239,11 @@ $Script:AppFoldersTime = $null
 $Script:ExcludedScanDirs = $null
 
 # Matched against each implicit layer's manifest path. galaxy_overlay: GOG Galaxy's in-game overlay
-# (galaxy_overlay_vklayer_x64.json / _Win32.json in C:\ProgramData\GOG.com\Galaxy\redists\overlay\injected)
-$BlockedLayerKeywords = @("steam", "discord", "epic", "eos", "obs", "overwolf", "rtss", "rivatuner", "razer", "galaxy_overlay")
+# (galaxy_overlay_vklayer_x64.json / _Win32.json in C:\ProgramData\GOG.com\Galaxy\redists\overlay\injected).
+# precision x1: EVGA Precision X1's on-screen display. Its registry value names the program folder
+# (C:\Program Files\EVGA\Precision X1) instead of a .json file, and the Vulkan loader then loads every .json file in
+# that folder. Uninstalling Precision X1 can leave the value behind; blocked, the loader no longer looks in the folder.
+$BlockedLayerKeywords = @("steam", "discord", "epic", "eos", "obs", "overwolf", "rtss", "rivatuner", "razer", "galaxy_overlay", "precision x1")
 
 $TargetServicePatterns = @(
     "MSI_*", "MSICenter*", "MysticLight*", "Mystic_Light*", "LightKeeper*", "VoiceControlService",
@@ -1569,7 +1572,9 @@ $OptionalBlockCategories = [ordered]@{
     TELEMETRY = @{
         Label    = "Block telemetry"
         # Autodesk CER Service sends Autodesk crash reports; the Autodesk apps and their licensing are not touched
-        # AUEPLauncher is AMD's User Experience Program data uploader; \StartAUEP starts that program at logon
+        # AUEPLauncher is AMD's User Experience Program data uploader; \StartAUEP starts that program at logon.
+        # \AMDInstallUEP: a helper of AMD's driver installer that runs at every sign-in and handles the installer's own
+        # User Experience Program data (InstallUEPData.json files in ProgramData\AMD\InstallUEP). Drivers and AMD Software don't need it.
         Services = @("HpTouchpointAnalyticsService", "Autodesk CER Service", "AUEPLauncher")
         # AF_counter_* / AF_uuid_* are AppsFlyer tracking IDs some apps write into the Run key (they are not programs).
         # StartAUEP: the AMD User Experience Program's startup entry (AUEPMaster.exe), next to its \StartAUEP task.
@@ -1582,7 +1587,7 @@ $OptionalBlockCategories = [ordered]@{
                      "\Microsoft\Office\OfficeTelemetryAgent*", "\Microsoft\Office\Office Performance Monitor", "\NvTmRep*", "\HP\Consent Manager Launcher*",
                      # Office ClickToRun Service Monitor watches Office's Click-to-Run service and sends its crash and error logs to Microsoft
                      "\Microsoft\Office\Office ClickToRun Service Monitor",
-                     "\StartAUEP",
+                     "\StartAUEP", "\AMDInstallUEP",
                      "\Microsoft\Windows\Customer Experience Improvement Program\*",
                      "\Microsoft\Windows\Feedback\Siuf\*",
                      "\SoftLanding\*")
@@ -1597,6 +1602,10 @@ $OptionalBlockCategories = [ordered]@{
         Run      = @("GoogleUpdaterTaskUser*", "*\GoogleUpdater\*\updater.exe*",
                      "BrotherSoftwareUpdateNotification", "*\Brother\SoftwareUpdateNotification\*",
                      "CometUpdaterTaskUser*",
+                     # Brave installed for one account only: its updater (Omaha, in AppData\Local\BraveSoftware\Update) starts from
+                     # this Run entry at every sign-in, next to its two \BraveSoftwareUpdateTaskUser* tasks. With the tasks off, the
+                     # updater started this way stays running and checks for updates itself. Brave still updates from About Brave.
+                     "BraveSoftware Update", "*\BraveSoftware\Update\*\BraveUpdateCore.exe*",
                      # Autodesk Access: the tray app that offers Autodesk product updates (Autodesk's component updaters are left alone)
                      "Autodesk Access", "*\AdODIS\V1\Access\AdskAccessCore.exe*",
                      # Java Update Scheduler: checks for Java updates and asks to install them. Java still updates from the Java Control Panel.
@@ -1844,7 +1853,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.2.1"
+$AppVersion             = "1.2.2"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -1868,6 +1877,23 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.2.2"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "Improved" = @(
+                "EVGA Precision X1's Vulkan layer is now blocked, like RivaTuner's (RTSS), so its on-screen display no longer loads into Vulkan games. If you use it, keep the layer with the Exclusions List. Uninstalling Precision X1 can leave the layer's registry entry behind; blocking it then also stops Vulkan games looking for the layer in Precision X1's old folder.",
+                "Block telemetry now also switches off the AMD User Experience Program's install task (\AMDInstallUEP), which AMD's driver installer adds to run at every sign-in. The program's startup entry, task and service were already covered, and neither the driver nor AMD Software needs it.",
+                "Block background updaters now also stops Brave's updater starting with Windows when Brave is installed for your account only (the 'BraveSoftware Update' startup entry). Brave's update tasks were already covered, but this entry still started the updater at every sign-in. You can still update Brave from About Brave."
+            )
+            "Fixed" = @(
+                "Privacy: if Windows' diagnostic data setting was already 0 (off, a level only Enterprise and Education editions support), set by you or by a tool such as AtlasOS, Block Everything and Auto-Run raised it to 1, required data only, and Restore Everything then kept the 1. Microsoft Edge's diagnostic data setting could go from 0 to 1 the same way. ZeroHook now leaves a lower value as it is, as ticking Privacy already did. A 1 that an earlier version wrote stays, because ZeroHook can't tell it from one you set yourself. If you had it at 0, set it back once in a Command Prompt opened as administrator with: reg add HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection /v AllowTelemetry /t REG_DWORD /d 0 /f   For Edge, if you had it at 0 too: reg add HKLM\SOFTWARE\Policies\Microsoft\Edge /v DiagnosticData /t REG_DWORD /d 0 /f",
+                "Scheduled tasks switched off while their program was still open, such as ASUS GearLink's, which start at sign-in, still showed as active and counted as not blocked until the next restart. Every Block switched them off again, and Restore and the Exclusions List couldn't switch them back on. Windows reports such a task as running until its program closes, and ZeroHook went by that. It now goes by the task's own on/off setting. The program itself keeps running until it closes or Windows restarts, and the activity log says so.",
+                "Defender Exclusions: on a PC where Windows Defender's service is disabled, usually by a tweak tool or a custom Windows, the tab said another antivirus was probably active. It now says Defender is turned off. Bug reports and Share System Scan add the service's start type to their Defender line.",
+                "Bug reports and Share System Scan could say 'Antivirus: Windows Defender (on)' while Defender was off. That line comes from Windows Security Center, whose list isn't updated while its service is switched off, so in that case the line now says the antivirus is unknown."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.2.1"
         Date     = "December 2026"
@@ -2653,12 +2679,22 @@ function Get-SystemDetailLines {
         $lines.Add("Motherboard: $($board.Manufacturer) $($board.Product) | BIOS $($bios.SMBIOSBIOSVersion)")
     } catch { $lines.Add("Motherboard: unknown") }
     try {
-        # productState: bits 12-15 are 1 while real-time protection is on
-        $av = @(Get-CimInstance -Namespace "root/SecurityCenter2" -ClassName AntiVirusProduct -ErrorAction Stop | ForEach-Object {
-            $state = [int]$_.productState
-            "$($_.displayName) ($(if ((($state -shr 12) -band 0xF) -eq 1) { 'on' } else { 'off' }))"
-        })
-        $lines.Add("Antivirus: $(if ($av.Count) { $av -join ', ' } else { 'none reported' })")
+        # Windows Security Center keeps this list. While its service isn't running nothing updates the list, which then
+        # still shows how things were before (seen: "Windows Defender (on)" with Defender's service and Security
+        # Center's both disabled), so it isn't repeated then.
+        $wsc = Get-Service -Name "wscsvc" -ErrorAction SilentlyContinue
+        if (-not $wsc) {
+            $lines.Add("Antivirus: unknown, Windows Security Center isn't installed")
+        } elseif ("$($wsc.Status)" -ne "Running") {
+            $lines.Add("Antivirus: unknown, Windows Security Center isn't running (service $($wsc.StartType), $($wsc.Status))")
+        } else {
+            # productState: bits 12-15 are 1 while real-time protection is on
+            $av = @(Get-CimInstance -Namespace "root/SecurityCenter2" -ClassName AntiVirusProduct -ErrorAction Stop | ForEach-Object {
+                $state = [int]$_.productState
+                "$($_.displayName) ($(if ((($state -shr 12) -band 0xF) -eq 1) { 'on' } else { 'off' }))"
+            })
+            $lines.Add("Antivirus: $(if ($av.Count) { $av -join ', ' } else { 'none reported' })")
+        }
     } catch { $lines.Add("Antivirus: unknown") }
     return $lines.ToArray()
 }
@@ -4326,8 +4362,8 @@ function Get-AppGroupName {
     # RTX Dynamic Vibrance copies (driver and game folders) get one group of their own, so the log shows them together
     if ($s -match '\\ngx\\models\\sl_deepdvc_|(^|[\\ ])sl\.deepdvc\.dll') { return "RTX DYNAMIC VIBRANCE" }
     if ($s -match "diagtrack|mapsbroker|downloaded maps manager|(?<![a-z])widgetboard|microsoftstartfeedprovider|compatibility appraiser|programdataupdater|customer experience improvement|\\feedback\\siuf|\\autochk\\proxy|diskdiagnosticdatacollector|\\softlanding\\") { return "WINDOWS" }
-    if ($s -match "googleuserpeh|platform_experience_helper|default browser agent|officetelemetryagent|office performance monitor|operfmon|office clicktorun service monitor|(?<![a-z])nvtmrep|hptouchpointanalytics|autodesk cer|cer_service|consent manager launcher|(?<![a-z])af_(counter|uuid)_|(?<![a-z])auep|startauep") { return "TELEMETRY" }
-    if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|zen background update|vivaldiupdatecheck|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller|nefarius_[a-z0-9]+_updater|hidhide_updater") { return "BACKGROUND UPDATERS" }
+    if ($s -match "googleuserpeh|platform_experience_helper|default browser agent|officetelemetryagent|office performance monitor|operfmon|office clicktorun service monitor|(?<![a-z])nvtmrep|hptouchpointanalytics|autodesk cer|cer_service|consent manager launcher|(?<![a-z])af_(counter|uuid)_|(?<![a-z])auep|startauep|amdinstalluep") { return "TELEMETRY" }
+    if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|zen background update|vivaldiupdatecheck|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|bravesoftware update|braveupdatecore|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller|nefarius_[a-z0-9]+_updater|hidhide_updater") { return "BACKGROUND UPDATERS" }
     if ($s -match "(?<![a-z])gemini(?![a-z])") { return "GEMINI" }
     if ($s -match "microsoft\.copilot_|microsoft copilot \(store app") { return "COPILOT" }
     # Microsoft Teams' startup task. Checked before STEAM, because its package name (MSTeams) contains "steam".
@@ -4355,6 +4391,8 @@ function Get-AppGroupName {
     if ($s -match "overwolf|(?<![a-z])ow(client|explorer|utils|-)[a-z0-9_-]*\.dll") { return "OVERWOLF" }
     if ($s -match "(?<![a-z])obs(?![a-z])|streamlabs|graphics-hook") { return "OBS / STREAMLABS" }
     if ($s -match "rtss|rivatuner") { return "RTSS / RIVATUNER" }
+    # EVGA Precision X1's Vulkan layer: its registry value names the program folder (see $BlockedLayerKeywords)
+    if ($s -match "precision ?x1") { return "EVGA PRECISION X1" }
     if ($s -match "nvidia|nvspcap") { return "NVIDIA" }
     if ($s -match "\\amd\\|amddvr|startdvr|(?<![a-z])startcn|amdihk|ryzen ?master|rsservcmd|radeonsoftware|amdrsserv|amdrssrcext") { return "AMD" }
     if ($s -match "hewlett-packard|hp support assistant|hpapphelpercap|hpdiagscap|hpnetworkcap|hpsysinfocap|hp comm recover|hpprintscandoctor|hpappprintscandoctor|hp print scan doctor|hpprinterhealthmonitor|hpmedianetwork") { return "HP" }
@@ -6062,6 +6100,8 @@ function Get-WindowsPolicyItems {
         [PSCustomObject]@{
             Id = $item.Id; Name = $item.Name; Path = $item.Path; ValueName = $item.ValueName
             Type = $item.Type; Value = $item.Value; IsBlocked = [bool]$blocked
+            # Passed on so Set-WindowsPolicyValue never raises a lower value either
+            AtMost = [bool]($item.PSObject.Properties['AtMost'] -and $item.AtMost)
             # Core items (blocked by Block Everything, no checkbox) have no category
             Category = (Get-PolicyItemCategory $item)
             App = $(if ($item.PSObject.Properties['App'] -and $item.App) { [string]$item.App } else { "WINDOWS" })
@@ -6139,6 +6179,14 @@ function Set-WindowsPolicyBlocked {
 
 function Set-WindowsPolicyValue {
     param($Item)
+    # AtMost: a lower number already there (diagnostic data off, set by the user or a tool such as AtlasOS) is left as
+    # it is. Block Everything and Auto-Run set again items that already count as blocked, so this is checked here,
+    # where the value is written, and not only when the item is read.
+    if ($Item.PSObject.Properties['AtMost'] -and $Item.AtMost) {
+        $cur = $null
+        try { $cur = (Get-ItemProperty -LiteralPath $Item.Path -Name $Item.ValueName -ErrorAction Stop).($Item.ValueName) } catch { }
+        try { if ($null -ne $cur -and [int]$cur -le [int]$Item.Value) { return } } catch { }
+    }
     # Create the key only when missing: New-Item -Force on an existing registry key wipes its contents
     if (-not (Test-Path -LiteralPath $Item.Path)) { New-Item -Path $Item.Path -Force -ErrorAction Stop | Out-Null }
     if ($Item.Type -eq "MultiAdd") {
@@ -6311,6 +6359,34 @@ function Test-WindowsRecurringTask {
     param($Task)
     if ($null -eq $Task) { return $false }
     return ("$($Task.TaskPath)$($Task.TaskName)" -match $WindowsRecurringTaskRegex)
+}
+
+# A scheduled task counts as switched off when its own on/off setting is off. Windows' State only says Disabled while
+# no copy of the task is running: a task switched off while the program it started is still open (an app's agent
+# started at sign-in, such as ASUS GearLink's) says Running until that program ends, at the latest at the next restart.
+# Going by State alone, such a task showed as active, was switched off again at every Block, and Restore and the
+# Exclusions List couldn't switch it back on.
+function Test-TaskDisabled {
+    param($Task)
+    if ($null -eq $Task) { return $false }
+    if ("$($Task.State)" -eq "Disabled") { return $true }
+    try { return ($null -ne $Task.Settings -and $Task.Settings.Enabled -eq $false) } catch { return $false }
+}
+
+# A task's state for lists, logs and scans: "Disabled (still running)" for a switched-off task whose program is still open
+function Get-TaskStateText {
+    param($Task)
+    if ($null -eq $Task) { return "" }
+    $state = "$($Task.State)"
+    if ($state -ne "Disabled" -and (Test-TaskDisabled $Task)) { return "Disabled (still $($state.ToLowerInvariant()))" }
+    return $state
+}
+
+# For the activity log: switching a task off doesn't end the program it already started
+function Get-TaskStillRunningNote {
+    param($Target)
+    if ($Target.Kind -ne "TASK" -or "$($Target.RawObject.State)" -ne "Running") { return "" }
+    return " - its program keeps running until it closes or Windows restarts"
 }
 
 # True for an opt-in item whose checkbox is unticked (listed, but not blocked or counted)
@@ -7657,8 +7733,8 @@ function Get-BlockTargets {
     if ($Kinds -contains "TASK") {
         foreach ($task in @(Get-UtilityScheduledTasks -IncludeOptional:$IncludeOptional)) {
             [void]$list.Add((New-BlockTarget -Id "TASK|$($task.TaskPath)$($task.TaskName)" -Kind "TASK" -App (Get-AppGroupName "$($task.TaskPath)$($task.TaskName)") `
-                -DetailText "[Scheduled Task] $($task.TaskPath)$($task.TaskName) [$($task.State)]" -LogName "$($task.TaskPath)$($task.TaskName)" `
-                -IsBlocked ($task.State -eq "Disabled") -RawObject $task -ExcludedIds $ExcludedIds))
+                -DetailText "[Scheduled Task] $($task.TaskPath)$($task.TaskName) [$(Get-TaskStateText $task)]" -LogName "$($task.TaskPath)$($task.TaskName)" `
+                -IsBlocked (Test-TaskDisabled $task) -RawObject $task -ExcludedIds $ExcludedIds))
         }
     }
     if ($Kinds -contains "REG") {
@@ -8386,7 +8462,7 @@ function Set-TargetBlockedCore {
             }
         }
         "TASK" {
-            if ($o.State -ne "Disabled") { Disable-ScheduledTask -TaskName $o.TaskName -TaskPath $o.TaskPath | Out-Null }
+            if (-not (Test-TaskDisabled $o)) { Disable-ScheduledTask -TaskName $o.TaskName -TaskPath $o.TaskPath | Out-Null }
         }
         "REG" {
             Set-WindowsPolicyBlocked -Item $o
@@ -8474,7 +8550,7 @@ function Set-TargetRestoredCore {
             return $true
         }
         "TASK" {
-            if ($o.State -ne "Disabled") { return $false }
+            if (-not (Test-TaskDisabled $o)) { return $false }
             Enable-ScheduledTask -TaskName $o.TaskName -TaskPath $o.TaskPath | Out-Null
             return $true
         }
@@ -9010,6 +9086,13 @@ function Get-DefenderExclusionState {
     $statusColor  = "Green"
     # For the detailed log, bug reports and system scans ("?" when Windows doesn't say)
     $defMode = "?"; $defRealTime = "?"; $defTamper = "?"
+    # Defender's own service: when another antivirus takes over, Windows stops Defender but leaves its service on
+    # Automatic or Manual. Disabled is a tweak tool's or a custom Windows' doing, so it gets its own label below.
+    $defService = "?"
+    try {
+        $wd = Get-Service -Name "WinDefend" -ErrorAction SilentlyContinue
+        $defService = if ($wd) { "$($wd.StartType)" } else { "missing" }
+    } catch { }
     try {
         if (Get-Command -Name "Get-MpComputerStatus" -ErrorAction SilentlyContinue) {
             $comp = Get-MpComputerStatus -ErrorAction Stop
@@ -9039,6 +9122,14 @@ function Get-DefenderExclusionState {
         }
     } catch {
         Write-DiagnosticSkip -Source "DEFENDER" -Context "Read Defender status" -Target "Get-MpComputerStatus" -ErrorRecord $_
+    }
+    # Its service set to Disabled and Defender not running (or its status unknown): Defender is off, not replaced by
+    # another antivirus (seen on a PC where nothing else was running either). Disabled while Defender still runs only
+    # takes effect at the next restart, so that stays ACTIVE until then.
+    if ($defService -eq "Disabled" -and ($defMode -eq "?" -or $defMode -match 'Not running' -or $defRealTime -ne "on")) {
+        $statusLabel  = "TURNED OFF"
+        $statusDetail = "Windows Defender is turned off on this PC: its service is disabled, usually by a tweak tool or a custom Windows. Exclusions can still be changed here, but they do nothing while Defender is off."
+        $statusColor  = "Yellow"
     }
 
     $pathItems = [System.Collections.Generic.List[object]]::new()
@@ -9110,7 +9201,7 @@ function Get-DefenderExclusionState {
     }
 
     $readMs = [int]$readSw.ElapsedMilliseconds
-    Write-DiagnosticLog -Level "DEBUG" -Source "DEFENDER" -Message "Defender read: $statusLabel | mode=$defMode | real-time=$defRealTime | tamper protection=$defTamper | paths=$($pathItems.Count) processes=$($procItems.Count) | by ZeroHook=$($managedPathCount + $managedProcCount) | $readMs ms"
+    Write-DiagnosticLog -Level "DEBUG" -Source "DEFENDER" -Message "Defender read: $statusLabel | mode=$defMode | service=$defService | real-time=$defRealTime | tamper protection=$defTamper | paths=$($pathItems.Count) processes=$($procItems.Count) | by ZeroHook=$($managedPathCount + $managedProcCount) | $readMs ms"
     return [PSCustomObject]@{
         Available           = $true
         CanModify           = $true
@@ -9126,6 +9217,7 @@ function Get-DefenderExclusionState {
         ManagedProcessCount = $managedProcCount
         ManagedTotalCount   = ($managedPathCount + $managedProcCount)
         Mode                = $defMode
+        Service             = $defService
         RealTime            = $defRealTime
         TamperProtection    = $defTamper
         ReadMs              = $readMs
@@ -9581,6 +9673,7 @@ function Get-DefenderSummaryText {
     $parts = [System.Collections.Generic.List[string]]::new()
     $parts.Add("$($State.StatusLabel)")
     $parts.Add("mode=$($State.Mode)")
+    if ($State.PSObject.Properties['Service']) { $parts.Add("service=$($State.Service)") }
     $parts.Add("real-time=$($State.RealTime)")
     $parts.Add("tamper protection=$($State.TamperProtection)")
     $parts.Add("excluded folders=$(@($State.Paths | Where-Object { $_.Kind -eq 'Folder' }).Count)")
@@ -10146,7 +10239,7 @@ if ($AutoBlock) {
                     Write-DiagnosticLog -Level "DEBUG" -Source "AUTOBLOCK" -Message "[RE-APPLIED] $($t.Kind) | $($t.LogName) (was already blocked)"
                 } else {
                     $newlyBlocked++
-                    Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "[BLOCKED] $($t.Kind) | $($t.App) | $($t.LogName) (was active)"
+                    Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "[BLOCKED] $($t.Kind) | $($t.App) | $($t.LogName) (was active)$(Get-TaskStillRunningNote $t)"
                 }
             } catch {
                 if (Test-ProtectedSettingError $_) {
@@ -14682,7 +14775,7 @@ function Export-SystemScanForGS {
             if ($programs.Count -gt 0) { $file = if ($programs[0].StartsWith("COM: ")) { $programs[0].Substring(5) } else { Get-CommandExePath $programs[0] } }
             $fi = Get-ScanFileInfo $file
             [PSCustomObject]@{
-                Task = Hide-Username $full; State = "$($t.State)"
+                Task = Hide-Username $full; State = Get-TaskStateText $t
                 Triggers = (@($t.Triggers | ForEach-Object { $_.CimClass.CimClassName -replace '^MSFT_Task|Trigger$' }) -join ',')
                 Program = Hide-Username ($programs -join ' | ')
                 Company = $fi.Company; Version = $fi.Version
@@ -16487,14 +16580,14 @@ function Render-PerAppSummary {
                 $scState $scLevel "$($Sc.Name) ($(Hide-Username $Sc.OrigFolder))"
         }
         foreach ($Task in $D.VendorTasks) {
-            $b = ($Task.State -eq "Disabled")
+            $b = Test-TaskDisabled $Task
             $taskState = if ($b) { "DISABLED" } else { "ENABLED" }
             $taskLevel = if ($b) { "Blocked" } else { "Active" }
             if (Test-OptionalItemOff -Kind "TASK" -Item $Task) { $taskState = "$taskState - SETTING OFF"; $taskLevel = "Optional" }
             elseif (-not $b -and (& $isKept "TASK|$($Task.TaskPath)$($Task.TaskName)")) { $taskState = $keptState; $taskLevel = "Kept" }
             elseif (-not $b -and (Test-WindowsRecurringTask $Task)) { $taskState = "ENABLED - WINDOWS TURNS THIS BACK ON"; $taskLevel = "Optional" }
             $Entries += & $newEntry (Get-AppGroupName "$($Task.TaskPath)$($Task.TaskName)") "TASK" ("$($Task.TaskPath)$($Task.TaskName)".TrimStart('\')) "" `
-                $taskState $taskLevel "$($Task.TaskPath)$($Task.TaskName) [$($Task.State)]"
+                $taskState $taskLevel "$($Task.TaskPath)$($Task.TaskName) [$(Get-TaskStateText $Task)]"
         }
     }
     if ($CategoryFilter -in @("ALL", "STARTUP")) {
@@ -16996,13 +17089,13 @@ function Update-Dashboard {
     $VendorTasks = @(Get-UtilityScheduledTasks -AllTasks $AllTasks -IncludeOptional)
     # Opt-in startup entries and tasks only count while their setting is on
     $CountedRun = @($StartupItems | Where-Object { -not [string]::IsNullOrWhiteSpace("$($_.Command)") -and -not (Test-OptionalItemOff -Kind "RUN" -Item $_) })
-    $CountedTasks = @($VendorTasks | Where-Object { -not (Test-OptionalItemOff -Kind "TASK" -Item $_) -and -not ($_.State -ne "Disabled" -and (Test-WindowsRecurringTask $_)) })
+    $CountedTasks = @($VendorTasks | Where-Object { -not (Test-OptionalItemOff -Kind "TASK" -Item $_) -and -not (-not (Test-TaskDisabled $_) -and (Test-WindowsRecurringTask $_)) })
     $DisabledRun = @($CountedRun | Where-Object { $_.IsDisabled }).Count
     $DisabledSc = @($CountedSc | Where-Object { $_.IsDisabled }).Count
-    $DisabledTasks = @($CountedTasks | Where-Object { $_.State -eq "Disabled" }).Count
+    $DisabledTasks = @($CountedTasks | Where-Object { Test-TaskDisabled $_ }).Count
     $KeptStartup = @($CountedRun | Where-Object { -not $_.IsDisabled -and (& $isKept "RUN|$($_.RunPath)|$($_.Name)") }).Count +
                    @($CountedSc | Where-Object { -not $_.IsDisabled -and (& $isKept "SHORTCUT|$($_.OrigFolder)|$($_.Name)") }).Count +
-                   @($CountedTasks | Where-Object { $_.State -ne "Disabled" -and (& $isKept "TASK|$($_.TaskPath)$($_.TaskName)") }).Count
+                   @($CountedTasks | Where-Object { -not (Test-TaskDisabled $_) -and (& $isKept "TASK|$($_.TaskPath)$($_.TaskName)") }).Count
     $TotalStartup = $CountedRun.Count + $CountedSc.Count + $CountedTasks.Count - $KeptStartup
     $TotalDisabledStartup = $DisabledRun + $DisabledSc + $DisabledTasks
     if ($TotalStartup -eq 0) { $TxtCardStartupStatus.Text = "NONE FOUND"; $TxtCardStartupStatus.Foreground = $BrushGreen }
@@ -19544,6 +19637,7 @@ function Invoke-BlockOptionalTargets {
             } elseif (-not $t.IsBlocked) {
                 Set-TargetBlocked -Target $t
             }
+            if ($t.Kind -eq "TASK") { $note = Get-TaskStillRunningNote $t }
             $done++
             Add-Log -Badge "[$(Get-BlockBadge $t)][$($t.App)] " -Message "$($t.LogName)$note" -BadgeColor "Green" -NoScroll
         } catch {
@@ -19825,7 +19919,7 @@ function Invoke-BlockTargets {
         }
         try {
             Set-TargetBlocked -Target $t
-            Add-Log -Badge "[$(Get-BlockBadge $t)] " -Message $t.LogName -BadgeColor "Green" -NoScroll
+            Add-Log -Badge "[$(Get-BlockBadge $t)] " -Message "$($t.LogName)$(Get-TaskStillRunningNote $t)" -BadgeColor "Green" -NoScroll
         } catch {
             if (Test-ProtectedSettingError $_) {
                 Write-DiagnosticLog -Level "INFO" -Source "BLOCK" -Message "[NOT AVAILABLE] $($t.Kind) | $($t.LogName) - $(Get-ProtectedSettingMessage $_)"
