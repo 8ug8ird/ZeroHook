@@ -28,7 +28,8 @@ Every one of them is listed in [What ZeroHook Blocks](#what-zerohook-blocks), wi
 
 **Documentation:** how every block works, every option, tool, file and log, in one PDF: [ZeroHook-Documentation.pdf](docs/ZeroHook-Documentation.pdf).
 
-No tray icon, no background service. Everything is reversible with one click.
+> [!NOTE]
+> **No tray icon, no background service. Everything is reversible with one click.**
 
 ---
 
