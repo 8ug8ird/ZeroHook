@@ -10,7 +10,8 @@ ZeroHook is a free, open-source PowerShell utility for Windows 10 and 11 that fi
 - **Overlays stay out, even the ones that are "off":** Steam, Discord, NVIDIA and other overlays that load into games while switched off in their own settings are blocked at the file level, and Auto-Run blocks again whatever an update puts back. The NVIDIA telemetry that DLSS brings along can be blocked too.
 - **Easy to undo:** no file is deleted or edited, and Restore Everything puts every change back the way it was.
 
-ZeroHook's lists name:
+<details>
+<summary><b>What ZeroHook's lists name</b>: 59 overlay DLLs, the Vulkan layers of 9 overlays, background software from over 40 vendors, 25 settings, 10 game launchers and more</summary>
 
 - **59 overlay and capture DLLs from 11 apps:** Steam, Discord, Epic Games (EOS), EA (Origin), Ubisoft Connect, GOG Galaxy, Overwolf, OBS and Streamlabs, RivaTuner (RTSS), NVIDIA and AMD, plus an FPS counter and DualSense controller tools.
 - **The Vulkan layers of 9 overlays:** Steam, Discord, Epic, OBS, Overwolf, RTSS, Razer, GOG Galaxy and EVGA Precision X1.
@@ -20,6 +21,8 @@ ZeroHook's lists name:
 - **Background software from over 40 vendors:** RGB, peripheral and motherboard apps (MSI Center, ASUS Armoury Crate, Corsair iCUE, Gigabyte Control Center, ASRock Polychrome, Razer Synapse, Logitech G HUB, SteelSeries GG, Kingston FURY CTRL, HyperX NGENUITY, OpenRGB, SignalRGB, and NZXT CAM if you tick it), cloud storage (OneDrive, Dropbox, Google Drive), browsers, Office, Microsoft Teams and the Microsoft Start feed starting at sign-in, Samsung Magician, HP's helper apps, Adobe Creative Cloud and BlueStacks, AI apps (Microsoft Copilot, Gemini, Claude, ChatGPT), telemetry from NVIDIA, Office, Firefox, Autodesk, HP, AMD and Windows itself, and background updaters (Edge, Chrome, Firefox, Brave, NVIDIA App, AMD, Office, Zoom and more) when you tick that option.
 - **25 Windows and browser settings:** Widgets and the news feed, Phone Link, Windows tips and suggested apps, the welcome screens after updates, apps your motherboard's BIOS installs at every start (WPBT), Edge running in the background, diagnostic data, the advertising ID, activity history, Chrome's and Edge's AI model downloads and more.
 - **10 game launchers that start with Windows:** Discord, EA app, Epic Games Launcher, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar Games Launcher, the Xbox app and Playnite. You choose which ones.
+
+</details>
 
 Every one of them is listed in [What ZeroHook Blocks](#what-zerohook-blocks), with what Block Everything blocks and what each option adds.
 
