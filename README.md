@@ -4,9 +4,9 @@
 
 ZeroHook is a free, open-source PowerShell utility for Windows 10 and 11 that finds and blocks third-party overlay DLLs, Vulkan implicit layers, Xbox Game Bar capture, telemetry, and the RGB, motherboard and other vendor software that keeps running in the background while you play. It also shows you, live, which hook DLLs are actually loaded inside a running game or program, explains your PC's crashes and driver errors in plain words, and can add your games to Windows Defender's exclusions.
 
-- **Smoother frame pacing and better 1% lows:** no overlay hooks sitting in your game's frames, and no RGB suite or motherboard app polling your sensors in the background while you play.
-- **More free RAM:** about 1.5-2 GB more after boot on my old 16 GB RAM laptop. How much you get depends on what's installed (RGB suites, motherboard software, launchers, Widgets, Copilot).
-- **Less background work for the CPU and GPU:** fewer programs waking up the CPU, and fewer hidden web apps (Microsoft Edge WebView2) using the GPU next to your game.
+- **Smoother frame pacing and better 1% lows:** no overlay hooks sitting in your game's frames, and no RGB suite or motherboard app polling your sensors in the background while you play. In the [benchmarks](#benchmarks) below, 1% lows went up 4-20% and average FPS 1-10% (34% in one Red Dead Redemption 2 run on the Vulkan API).
+- **More free RAM:** about 1 to 5 GB more at idle on PCs with 16 to 64 GB of RAM. How much you get depends on what's installed (RGB suites, motherboard software, launchers, Widgets, Copilot); see the [benchmarks](#benchmarks).
+- **Less background work for the CPU and GPU:** fewer programs waking up the CPU, and fewer hidden web apps (Microsoft Edge WebView2) using the GPU next to your game. In the [benchmarks](#benchmarks), one PC ran 113 processes at idle instead of 225.
 - **Overlays stay out, even the ones that are "off":** Steam, Discord, NVIDIA and other overlays that load into games while switched off in their own settings are blocked at the file level, and Auto-Run blocks again whatever an update puts back. The NVIDIA telemetry that DLSS brings along can be blocked too.
 - **Easy to undo:** no file is deleted or edited, and Restore Everything puts every change back the way it was.
 
@@ -72,7 +72,185 @@ Prefer a portable app? Download **`ZeroHook.exe`** from the [Releases](../../rel
 3. **Restart Windows** and check that everything still works: RGB lighting, mouse and keyboard software, controllers.
 4. Something stopped working? Open **Restore Selected...** to bring back just that item, and add it to the **Exclusions List** so it stays unblocked. Or click **Restore Everything** to undo it all. Nothing is deleted, so trying costs you nothing.
 
-Prefer a lighter touch? **Block Overlay Hooks Only** blocks just overlays, Vulkan layers and Game Bar, and leaves services, startup apps and tasks alone. The options under the buttons (Steam Fossilize, AI assistant services, telemetry, Windows extras, background updaters, browser AI models, privacy, Game Bar background) are explained in the **Guide** and under [Options](#options) below, and unticking one puts back what it changed. Worth knowing before you tick them all: with **Updaters** ticked, Chrome and Edge no longer update in the background; open their About page to update them.
+Prefer a lighter touch? **Block Overlay Hooks Only** blocks just overlays, Vulkan layers and Game Bar, and leaves services, startup apps and tasks alone. The options under the buttons (Steam Fossilize, AI services, telemetry, Windows extras, background updaters, browser AI models, privacy, Game Bar background) are explained in the **Guide** and under [Options](#options) below, and unticking one puts back what it changed. Worth knowing before you tick them all: with **Updaters** ticked, Chrome and Edge no longer update in the background; open their About page to update them.
+
+---
+
+## Benchmarks
+
+Each test was run without ZeroHook and with it: built-in game benchmarks, a CapFrameX capture and Task Manager at idle, from my own PCs and from ZeroHook users. One run each.
+
+| Benchmark | With ZeroHook | By |
+|:--|:--|:--|
+| Assassin's Creed Shadows (4K, RTX 4090) | +8.3% average FPS, +8.1% 1% lows | Reknok |
+| Assassin's Creed Valhalla (4K, RTX 5080) | +7.2% average FPS, +8.2% 1% lows | GS |
+| Assassin's Creed Valhalla (4K, RTX 4090) | +10.1% average FPS, +19.7% 1% lows | Reknok |
+| Avowed (CapFrameX capture) | +4.6% average FPS, +8.3% 1% lows | GS |
+| Red Dead Redemption 2 (Vulkan, Block Everything only) | +33.7% average FPS | Sofyan |
+| Assassin's Creed Shadows (1440p, RTX 4080, only a few blocks on) | +0.8% average FPS, +4.1% 1% lows | bubthebozo |
+| Windows at idle (16 GB laptop) | 2.4 GB less memory in use (-23.8%) | GS |
+| Windows at idle (32 GB PC) | 5.2 GB less memory in use (-44.8%) | a ZeroHook user |
+| Windows at idle (Ryzen 7 9800X3D, 64 GB) | 6.2 GB less memory in use (-55.9%), 112 fewer processes | GS |
+
+<details>
+<summary><b>All benchmarks</b>: the screenshots and a full table for each one (click to show)</summary>
+
+Each image shows the same test without ZeroHook (Vanilla, left) and with ZeroHook (right).
+
+### Assassin's Creed Shadows
+
+#### Ryzen 7 9800X3D + RTX 4090, 4K
+
+![Vanilla vs ZeroHook: Assassin's Creed Shadows, Ryzen 7 9800X3D + RTX 4090, 4K](assets/benchmarks/assassins-creed-shadows-9800x3d-rtx4090-2160p.jpg)
+
+Benchmark by Reknok. 3840x2160, Ultra High preset, DLSS Quality, borderless window, VSync off. Ryzen 7 9800X3D, RTX 4090 (driver 621.47), Windows 11.
+
+|                                  |         Vanilla |        ZeroHook |                      Difference |
+|:---------------------------------|----------------:|----------------:|--------------------------------:|
+| Average FPS                      |              96 |             104 |                      +8 (+8.3%) |
+| 1% low FPS                       |              86 |              93 |                      +7 (+8.1%) |
+| 0.1% low FPS                     |              82 |              88 |                      +6 (+7.3%) |
+| Min FPS                          |              78 |              82 |                      +4 (+5.1%) |
+| Max FPS                          |             109 |             116 |                      +7 (+6.4%) |
+| Stutter count                    |               0 |               0 |                            same |
+| CPU frame time (avg / min / max) | 20 / 18 / 25 ms | 19 / 17 / 24 ms | avg -1 ms, min -1 ms, max -1 ms |
+| GPU frame time (avg / min / max) | 18 / 15 / 23 ms | 17 / 15 / 26 ms |            avg -1 ms, max +3 ms |
+| VRAM budget                      |        7,743 MB |        7,743 MB |                            same |
+
+### Assassin's Creed Valhalla
+
+#### Ryzen 7 9800X3D + RTX 5080, 4K
+
+![Vanilla vs ZeroHook: Assassin's Creed Valhalla, Ryzen 7 9800X3D + RTX 5080, 4K](assets/benchmarks/assassins-creed-valhalla-9800x3d-rtx5080-2160p.jpg)
+
+Benchmark by GS. 3840x2160, Ultra High, borderless, VSync off. Ryzen 7 9800X3D, RTX 5080 (driver 621.35), Windows 11.
+
+|                                  |       Vanilla |      ZeroHook |  Difference |
+|:---------------------------------|--------------:|--------------:|------------:|
+| Average FPS                      |           125 |           134 |  +9 (+7.2%) |
+| 1% low FPS                       |            97 |           105 |  +8 (+8.2%) |
+| 0.1% low FPS                     |            83 |            89 |  +6 (+7.2%) |
+| Min FPS                          |            65 |            69 |  +4 (+6.2%) |
+| Max FPS                          |           345 |           329 | -16 (-4.6%) |
+| CPU frame time (avg / min / max) | 8 / 3 / 15 ms | 8 / 3 / 15 ms |        same |
+| GPU frame time (avg / min / max) | 8 / 7 / 10 ms | 7 / 7 / 10 ms |   avg -1 ms |
+| VRAM used                        |      6,684 MB |      6,684 MB |        same |
+
+#### Ryzen 7 9800X3D + RTX 4090, 4K
+
+![Vanilla vs ZeroHook: Assassin's Creed Valhalla, Ryzen 7 9800X3D + RTX 4090, 4K](assets/benchmarks/assassins-creed-valhalla-9800x3d-rtx4090-2160p.jpg)
+
+Benchmark by Reknok. 3840x2160, Ultra High, borderless, VSync off. Ryzen 7 9800X3D, RTX 4090 (driver 621.47), Windows 11.
+
+|                                  |        Vanilla |      ZeroHook |            Difference |
+|:---------------------------------|---------------:|--------------:|----------------------:|
+| Average FPS                      |             99 |           109 |          +10 (+10.1%) |
+| 1% low FPS                       |             71 |            85 |          +14 (+19.7%) |
+| 0.1% low FPS                     |             47 |            68 |          +21 (+44.7%) |
+| Min FPS                          |             21 |            53 |         +32 (+152.4%) |
+| Max FPS                          |            246 |           279 |          +33 (+13.4%) |
+| CPU frame time (avg / min / max) | 10 / 4 / 48 ms | 9 / 4 / 19 ms | avg -1 ms, max -29 ms |
+| GPU frame time (avg / min / max) |  9 / 6 / 13 ms |  8 / 6 / 9 ms |  avg -1 ms, max -4 ms |
+| VRAM used                        |       6,955 MB |      6,955 MB |                  same |
+
+### Avowed
+
+#### CapFrameX capture, 60 seconds
+
+![Vanilla vs ZeroHook: Avowed, CapFrameX capture, 60 seconds](assets/benchmarks/avowed.jpg)
+
+Benchmark by GS. Captured with CapFrameX, 60 seconds each. The screenshots don't show the PC or the game's settings. Resizable BAR, Windows Game Mode and HAGS on in both runs.
+
+|                            |  Vanilla | ZeroHook |       Difference |
+|:---------------------------|---------:|---------:|-----------------:|
+| Average FPS                |    168.4 |    176.2 |     +7.8 (+4.6%) |
+| 1% low average FPS         |    133.1 |    144.2 |    +11.1 (+8.3%) |
+| 0.1% low average FPS       |     99.9 |    115.5 |   +15.6 (+15.6%) |
+| P1 FPS (1% percentile)     |    146.5 |    155.1 |     +8.6 (+5.9%) |
+| P0.1 FPS (0.1% percentile) |    116.9 |    131.6 |   +14.7 (+12.6%) |
+| Stuttering                 |      0 s |      0 s |             same |
+| PC latency                 |  43.7 ms |  41.6 ms |  -2.1 ms (-4.8%) |
+| VRAM used (average)        | 11.35 GB | 10.78 GB | -0.57 GB (-5.0%) |
+
+### Red Dead Redemption 2
+
+#### Vulkan, Block Everything only
+
+![Vanilla vs ZeroHook: Red Dead Redemption 2, Vulkan, Block Everything only](assets/benchmarks/red-dead-redemption-2.jpg)
+
+Benchmark by Sofyan. ZeroHook with Block Everything only, on the Vulkan API. The screenshots don't show the PC or the settings. The minimum FPS comes from the loading between the benchmark's scenes. The NVIDIA overlay's readouts (top right) show N/A in the ZeroHook run: ZeroHook blocks its hook into the game.
+
+|             | Vanilla | ZeroHook |          Difference |
+|:------------|--------:|---------:|--------------------:|
+| Average FPS |   102.5 |    137.0 |      +34.5 (+33.7%) |
+| Min FPS     |     1.8 |      3.6 | n/a (scene loading) |
+| Max FPS     |   168.9 |    192.6 |      +23.7 (+14.0%) |
+
+### Assassin's Creed Shadows, with only a few of ZeroHook's blocks on
+
+#### Ryzen 7 5800X3D + RTX 4080, 1440p
+
+![Vanilla vs ZeroHook: Assassin's Creed Shadows, with only a few of ZeroHook's blocks on, Ryzen 7 5800X3D + RTX 4080, 1440p](assets/benchmarks/assassins-creed-shadows-5800x3d-rtx4080-1440p.jpg)
+
+Benchmark by bubthebozo, who had only a few of ZeroHook's blocks on. 2560x1440, custom preset, DLSS Performance, frame generation off, borderless, VSync off. Ryzen 7 5800X3D, RTX 4080 (driver 621.01), Windows 11. In the ZeroHook screenshot, the brown graph is the game's own overlay of the Vanilla run.
+
+|                                  |       Vanilla |      ZeroHook |      Difference |
+|:---------------------------------|--------------:|--------------:|----------------:|
+| Average FPS                      |           119 |           120 |      +1 (+0.8%) |
+| 1% low FPS                       |            73 |            76 |      +3 (+4.1%) |
+| 0.1% low FPS                     |            63 |            68 |      +5 (+7.9%) |
+| Min FPS                          |            54 |            60 |     +6 (+11.1%) |
+| Max FPS                          |           161 |           157 |      -4 (-2.5%) |
+| Stutter count                    |             0 |             0 |            same |
+| CPU frame time (avg / min / max) | 8 / 6 / 18 ms | 8 / 6 / 16 ms |       max -2 ms |
+| GPU frame time (avg / min / max) | 7 / 6 / 15 ms | 7 / 6 / 15 ms |            same |
+| VRAM used                        |      7,246 MB |      6,705 MB | -541 MB (-7.5%) |
+
+### Windows at idle (Task Manager)
+
+#### Laptop, 16 GB DDR4-3200, AMD Radeon graphics
+
+![Vanilla vs ZeroHook: Windows at idle (Task Manager), Laptop, 16 GB DDR4-3200, AMD Radeon graphics](assets/benchmarks/windows-idle-laptop-16gb.jpg)
+
+Benchmark by GS. Task Manager's Memory page. Cached memory fills up the longer Windows runs, so it depends on when each screenshot was taken.
+
+|                                           | Vanilla | ZeroHook |        Difference |
+|:------------------------------------------|--------:|---------:|------------------:|
+| Memory in use (of 15.3 GB)                | 10.1 GB |   7.7 GB |  -2.4 GB (-23.8%) |
+| Available                                 |  5.3 GB |   7.7 GB |  +2.4 GB (+45.3%) |
+| Committed                                 | 12.0 GB |   8.7 GB |  -3.3 GB (-27.5%) |
+| Paged pool                                |  453 MB |   364 MB |   -89 MB (-19.6%) |
+| Non-paged pool                            |  437 MB |   401 MB |    -36 MB (-8.2%) |
+| Cached                                    |  2.1 GB |   332 MB | depends on uptime |
+| CPU use (at the moment of the screenshot) |     10% |       3% |         -7 points |
+
+#### PC with 32 GB of RAM
+
+![Vanilla vs ZeroHook: Windows at idle (Task Manager), PC with 32 GB of RAM](assets/benchmarks/windows-idle-32gb.jpg)
+
+Benchmark by a ZeroHook user. Task Manager's CPU and Memory readings.
+
+|                                           | Vanilla | ZeroHook |       Difference |
+|:------------------------------------------|--------:|---------:|-----------------:|
+| Memory in use (of 31.6 GB)                | 11.6 GB |   6.4 GB | -5.2 GB (-44.8%) |
+| CPU use (at the moment of the screenshot) |      7% |       1% |        -6 points |
+
+#### Ryzen 7 9800X3D + NVIDIA GeForce RTX, 64 GB of RAM
+
+![Vanilla vs ZeroHook: Windows at idle (Task Manager), Ryzen 7 9800X3D + NVIDIA GeForce RTX, 64 GB of RAM](assets/benchmarks/windows-idle-9800x3d-64gb.jpg)
+
+Benchmark by GS. Task Manager's CPU page, both taken within 3 minutes of Windows starting.
+
+|                                           | Vanilla | ZeroHook |       Difference |
+|:------------------------------------------|--------:|---------:|-----------------:|
+| Memory in use (of 63.4 GB)                | 11.1 GB |   4.9 GB | -6.2 GB (-55.9%) |
+| Processes                                 |     225 |      113 |    -112 (-49.8%) |
+| Threads                                   |   5,027 |    2,048 |  -2,979 (-59.3%) |
+| Handles                                   | 119,218 |   59,912 | -59,306 (-49.7%) |
+| CPU use (at the moment of the screenshot) |      5% |       0% |        -5 points |
+| Up time                                   | 0:02:28 |  0:02:50 |   about the same |
+
+</details>
 
 ---
 
@@ -120,7 +298,7 @@ On my old laptop, blocking them left **about 1.5-2 GB more RAM free** after boot
 |---|---|---|
 | **Overlay & hook DLLs**: Steam, Discord, Epic (EOS), EA, Ubisoft, GOG, Overwolf, OBS/Streamlabs, RTSS, NVIDIA and AMD capture, and more | Adds a *Deny Read & Execute* permission. No file is deleted or edited. | Permission removed |
 | **Vulkan implicit layers** (machine-wide and per-user) | Layer marked as disabled in the registry | Enabled |
-| **Xbox Game Bar / Game DVR** background capture | Capture settings turned off, and the controller's Xbox button no longer opens Game Bar over the game. **Windows Game Mode is never touched.** | The values from before |
+| **Xbox Game Bar / Game DVR** background capture | Capture settings turned off, and the controller's Xbox button no longer opens Game Bar over the game. **Windows Game Mode's switch is never touched**, and its list of games changes only when you click **Add** in the **Game Mode list** window. | The values from before |
 | **Vendor services**: MSI, ASUS, Corsair, Razer, Logitech, SteelSeries, Gigabyte, SignalRGB, HP, Samsung, OneDrive, Dropbox, Adobe... (NZXT CAM only if you tick it, since it also runs fan and pump curves) | Set to *Manual* and stopped | The start type it had before |
 | **Startup entries & shortcuts** (RGB and peripheral apps, Logitech Download Assistant, LG Monitor App Installer, XboxStat from the old Xbox 360 Accessories, Overwolf, Adobe, OneDrive, Google Drive, Edge, Chrome and Opera GX auto-launch, Send to OneNote, Office Startup Boost...) | Disabled the same way Task Manager does; shortcuts moved to a backup folder | Enabled / moved back |
 | **Vendor scheduled tasks** | Disabled | Enabled |
@@ -134,7 +312,7 @@ Each option applies straight away when you tick or untick it, and Block Everythi
 | Option | Default | What it does |
 |---|---|---|
 | **Block Steam Fossilize** | On | Blocks Steam's shader-recording Vulkan layer. Steam still downloads its shader pre-caches. |
-| **Block AI assistant services** | On | Sets the Claude and ChatGPT desktop apps' background services and Windows AI Components Host (Recall, Click to Do) to Manual, stops Claude, Gemini and the Microsoft Copilot app (when its *Auto start on login* setting is on) starting with Windows, and turns off Office Actions Server, which Office starts at every sign-in. Chat and Office keep working. |
+| **Block AI services** | On | Sets the Claude and ChatGPT desktop apps' background services and Windows AI Components Host (Recall, Click to Do) to Manual, stops Claude, Gemini and the Microsoft Copilot app (when its *Auto start on login* setting is on) starting with Windows, and turns off Office Actions Server, which Office starts at every sign-in. Chat and Office keep working. |
 | **Block telemetry** | On | Turns off tasks that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry, HP Insights Analytics, Autodesk's crash reporter, Lenovo's Universal Device Client (set to Manual), the AMD User Experience Program, AppsFlyer tracking IDs, and Windows' own feedback, Customer Experience Improvement Program and tips/promotions tasks. For your account it also stops Windows installing suggested Store apps by itself and turns off the *Let's finish setting up your device* and welcome screens after updates. |
 | **Block Windows extras** | On | Turns off the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, Widgets / news feed, Downloaded Maps Manager starting by itself (set to Manual), Phone Link in the background, Microsoft Teams and the Microsoft Start feed app starting with Windows, and Windows Search's WebView2 background processes (Windows 11). |
 | **Block background updaters** | Off | Turns off Edge, Google, Brave, Opera, Vivaldi, Firefox, Zen Browser, Ubisoft, NVIDIA App, AMD, Zoom, Overwolf, Foxit, K-Lite, Ryzen Master, Microsoft Office, OneDrive, Plex, MEGA, Autodesk Access, Java, HidHide, FxSound, Gyazo, Cloudflare WARP, GIGABYTE's OnFly X3D installer and other background updaters. Office still updates from File > Account. Also stops the motherboard's BIOS installing apps at every start (WPBT), such as GIGABYTE Update Service or Armoury Crate, and stops Windows installing companion apps by itself when you plug in a device (such as LG's monitor app with its McAfee ads). Drivers still install. |
@@ -145,30 +323,33 @@ Each option applies straight away when you tick or untick it, and Block Everythi
 | **Block RTX Dynamic Vibrance** *(NVIDIA only)* | Off | Blocks NVIDIA's AI colour filter plugin (DeepDVC), which your driver downloads to `ProgramData\NVIDIA\NGX\models\sl_deepdvc_0` and games load together with DLSS even when the effect is off. DLSS, Frame Generation and Reflex keep working; RTX Dynamic Vibrance stops working in games. It also helps when Windows Errors shows games crashing in the plugin: a broken NVIDIA update of it can crash games that never use the effect. |
 | **Block AMD overlay** *(AMD graphics only, not tested yet)* | Off (on for some PCs, see the next column) | Blocks AMD's overlay hook (`amdihk64.dll` / `amdihk32.dll`) the same way as NVIDIA's capture DLL, so it can't load into your games. AMD Software keeps running; its in-game overlay, metrics overlay and recording stop working. Shown when ZeroHook finds AMD Software or the hook itself, which AMD's display driver also keeps in its own folder: games can load it from there too. While it's off, Live DLL Hooks shows a loaded AMD hook as `KEPT`, with **[Turn on]** to turn this on from there. On by default on a PC whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, also without AMD Software, after an update too unless you ticked or unticked it yourself or unticked AMD Software. |
 | **Block AMD Software** *(AMD Software only, not tested yet)* | Off (on for some PCs, see the next column) | Stops AMD Software (Adrenalin) starting with Windows, so its background programs (RadeonSoftware, AMDRSServ, AMDRSSrcExt, amdow) don't run. The graphics driver keeps working; open AMD Software yourself for its metrics, recording or per-game controls. Leave it off if you undervolt or overclock your graphics card in AMD Software. On by default on a PC whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, after an update too unless you ticked or unticked it yourself: your games run on that card, so AMD Software would only put its overlay hook into them. AMD overlay is ticked with it. |
-| **Block AMD External Events** *(desktops with built-in AMD graphics, not tested yet)* | Off (on where it's shown, see the next column) | Sets AMD External Events Utility, a service of AMD's display driver, to Manual and stops it, with the client it starts in your account (`atieclxx.exe`), which reads your mouse input in the background. Shown only on a desktop whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, while no screen is connected to the AMD graphics: your screens' FreeSync or G-SYNC is then run by that card. ZeroHook looks at your screens at every launch and sign-in, and sets the service back to Automatic as soon as one is connected to the AMD graphics, where FreeSync in borderless windowed games needs it. A screen on the motherboard that's switched off or unplugged when ZeroHook looks is only seen at the next launch or sign-in. Never on laptops, handhelds or all-in-ones, whose own screen can be switched between the two graphics while they run. Restart Windows afterwards. On by default where it's shown, after an update too unless you ticked or unticked it yourself. |
+| **Block AMD External Events** *(desktops with built-in AMD graphics)* | Off (on where it's shown, see the next column) | Sets AMD External Events Utility, a service of AMD's display driver, to Manual and stops it, with the client it starts in your account (`atieclxx.exe`), which reads your mouse input in the background. Shown only on a desktop whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, while no screen is connected to the AMD graphics: your screens' FreeSync or G-SYNC is then run by that card. ZeroHook looks at your screens at every launch and sign-in, and sets the service back to Automatic as soon as one is connected to the AMD graphics, where FreeSync in borderless windowed games needs it. A screen on the motherboard that's switched off or unplugged when ZeroHook looks is only seen at the next launch or sign-in. Never on laptops, handhelds or all-in-ones, whose own screen can be switched between the two graphics while they run. Restart Windows afterwards. On by default where it's shown, after an update too unless you ticked or unticked it yourself. |
+| **Block Bonjour** *(PCs with Apple's Bonjour)* | Off | Blocks Bonjour's network name lookup add-on (`mdnsNSP.dll`). Bonjour, which iTunes, iCloud, some Adobe apps and printer software install, has Windows load it into every program that looks up a network name, your games included. It only answers names that end in `.local`, so it costs games nothing: tick this if you want it out of them anyway. iTunes, iCloud and Bonjour printing keep working, because they talk to the Bonjour service directly, and other programs look up `.local` names with Windows' own resolver. Restart your games afterwards. |
 | **Game launchers** *(button)* | None | Choose which launchers may not start with Windows: Discord, EA app, Epic Games Launcher, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar Games Launcher, Xbox app, Playnite. Each shows whether it starts with Windows now, and if it doesn't, whether it has no startup entry or one that is switched off. **Save** also switches off a ticked launcher that started with Windows again. Games still open their launcher when needed. Steam is never listed, because Auto-Run relies on it to keep Steam's Vulkan layers blocked. |
 | **Game Mode list** *(button)* | Nothing added | Windows turns Game Mode on only for the games on its own list, so a game it doesn't recognise never gets it. The window shows which of your detected games are on Windows' list, and **Add** puts one on it the same way as *Remember this is a game* in Game Bar: it takes the game's program that is running, otherwise its most likely .exe (a launcher only when the game's folder has nothing else), and shows it before anything is added. **Add all** does the same for every game that isn't listed, and shows all the programs first. **Add a program (.exe)...** is for any other game, **Remove** takes a game off again, and **Remove all added** every game ZeroHook added. A game Windows knows gets on the list by itself the first time you play it, so adding matters for the games it doesn't recognise; adding the others too gives them Game Mode the same way. **When it helps:** worth it most on a Ryzen 9 with two CCDs (7900X3D, 7950X3D, 9900X, 9950X, 9900X3D, 9950X3D, 9950X3D2, 7945HX3D): AMD's driver keeps a game on one CCD only while Game Mode is on for it, so add all your games. On other CPUs the gain is small: steadier 1% lows when Discord or a browser runs beside the game, and no driver installs or restart prompts mid-game. A few CPU-heavy games lose a little with it, so remove one that feels slower. Add games only, not tools or launchers: Game Mode follows the window in front. Windows keeps this list per account, and ZeroHook changes the one of the account that is signed in. Game Mode's own switch in Windows Settings isn't changed. |
-| **RGB protector** *(experimental)* | Off | Your RGB apps stay blocked, but Auto-Run starts the ones you choose at sign-in, lets them set your lighting, then closes them again. Works with SignalRGB and MSI Mystic Light (both tested), plus Corsair iCUE, ASUS Armoury Crate / Aura, OpenRGB and Gigabyte RGB Fusion / Control Center, with a **Test now** button. The window also explains why other RGB apps aren't started: ASRock Polychrome Sync, Logitech G HUB (On-Board Memory Mode), Kingston FURY CTRL and G.SKILL Trident Z Lighting Control don't need it, Razer Synapse and SteelSeries GG devices only show custom lighting while their app runs, and Lian Li L-Connect 3 and NZXT CAM also control fans (ZeroHook leaves both running; tick **Block NZXT CAM** in the RGB protector window if you only use CAM for lighting). The apps start without admin rights, as they would at a normal sign-in; only a program installed in Program Files (such as OpenRGB, which needs it for RAM and motherboard lighting) starts as admin. MSI's LEDKeeper2 is handled the same way: Block Everything turns off its sign-in task, and RGB protector starts and closes it. |
+| **RGB protector** *(experimental)* | Off | Your RGB apps stay blocked, but Auto-Run starts the ones you choose at sign-in, lets them set your lighting, then closes them again. A blocked service that an app switches back on or starts meanwhile (ASUS Armoury Crate does) is blocked again once the apps are closed. Works with SignalRGB, MSI Mystic Light and ASUS Armoury Crate / Aura (all three tested), plus Corsair iCUE, OpenRGB and Gigabyte RGB Fusion / Control Center, with a **Test now** button. The window also explains why other RGB apps aren't started: ASRock Polychrome Sync, Logitech G HUB (On-Board Memory Mode), Kingston FURY CTRL and G.SKILL Trident Z Lighting Control don't need it, Razer Synapse and SteelSeries GG devices only show custom lighting while their app runs, and Lian Li L-Connect 3 and NZXT CAM also control fans (ZeroHook leaves both running; tick **Block NZXT CAM** in the RGB protector window if you only use CAM for lighting). The apps start without admin rights, as they would at a normal sign-in; only a program installed in Program Files (such as OpenRGB, which needs it for RAM and motherboard lighting) starts as admin. MSI's LEDKeeper2 is handled the same way: Block Everything turns off its sign-in task, and RGB protector starts and closes it. |
 
-- **Exclusions List:** items you tick are never blocked. Keeping an app's startup entry also keeps that app's services, so it doesn't ask for admin permission at every start. Quick selects for RGB & peripherals, controllers, Steam and Discord overlays, recording & streaming, FPS counters, cloud storage, AI assistants and background updaters, each showing how many items it covers.
+- **Exclusions List:** items you tick are never blocked. Keeping an app's startup entry also keeps that app's services, so it doesn't ask for admin permission at every start, and keeping RivaTuner's (RTSS) hook DLLs keeps its start with Windows. Quick selects for RGB & peripherals, controllers, Steam and Discord overlays, recording & streaming, FPS counters, cloud storage, AI assistants and background updaters, each showing how many items it covers.
 - **Block Selected:** block only the items you tick, out of the ones that are still active, with the same quick selects. Items on your Exclusions List and the items of options you haven't ticked aren't listed, and it doesn't turn Auto-Run on.
 - **Restore Selected / Restore Everything:** put single items or everything ZeroHook blocked back the way it was before, with the same quick selects. What was already off before ZeroHook is left alone.
 - **Total line:** above the status cards, everything ZeroHook blocks on your PC as one number (for example **125 / 125 BLOCKED**), with how much of it is hooks, Vulkan layers, services, startup apps and tasks, and Windows and browser settings. Items on your Exclusions List and options you haven't ticked aren't counted.
+- **Activity log:** click a status card to see only its items, or pick an app in **App filter**. **Reset View** sets both back to All. **Full Rescan** scans everything again, your game libraries and the programs running now included.
 - **Overlay status:** shows, per app, which overlay DLLs were found, blocked or excluded, and an Xbox Game Bar card: whether its recording is off, whether it may run in the background, and whether it's running now.
-- **Running in Background:** lists overlay, RGB and cloud programs that are running right now (Steam, Discord, NVIDIA Overlay, NZXT CAM, SteelSeries GG, AMD Ryzen Master, the Xbox app, HP's ad notifications ...), with a tip on how to stop each one. ZeroHook never closes these programs itself. When two or more copies of Snipping Tool are left running in the background, it says so, with a link that closes them.
+- **Running in Background:** lists overlay, RGB and cloud programs that are running right now (Steam, Discord, NVIDIA Overlay, NZXT CAM, SteelSeries GG, AMD Ryzen Master, the Xbox app, HP's ad notifications ...), with a tip on how to stop each one. ZeroHook doesn't close these programs on its own.
 - **Game library detection:** finds Steam libraries on any drive, plus Epic, GOG, EA, Ubisoft, Battle.net, Rockstar and Xbox games. Steam tools that aren't games, such as 3DMark, Borderless Gaming, Lossless Scaling and Wallpaper Engine, are left out. The list is remembered between launches, so ZeroHook opens about twice as fast.
 
 ### Live DLL Hooks
 Reads the actual list of DLLs loaded inside a running game or program, so you can confirm a block really worked.
 
 - **A plain verdict first:** "Nothing to worry about", or which overlays are loaded and not blocked, with **[Block all]** to block them in one click.
-- **Choose a process, use *Pick game window (3s)*, or tick *Auto-attach to games*** to start watching automatically when a game opens. **32-bit and 64-bit** are both supported.
-- **Disk state for every hook:** `NOT BLOCKED` (with **[Block]** and **[Exclude]** links), `BLOCKED ON DISK` (loaded before the block, so restart the game), `EXCLUDED`, or `KEPT` when the option that blocks it (**Steam Fossilize** or **AMD overlay**) is off. AMD's has **[Turn on]**, which turns **AMD overlay** on after asking.
-- **Colour-coded groups:** red for overlays and capture, yellow for mods and third-party DLLs, grey for the game's own components (DLSS, FSR, XeSS, DirectX 12 runtime) and NVIDIA's DLSS updates from your driver, which start collapsed.
-- **Start watching** catches hooks that load mid-game, even ones that load and unload quickly, and keeps a timestamped **While watching** timeline.
+- **Choose a process, use *Pick game window (3s)*, or tick *Auto-attach to games*** to start watching automatically when a game opens. **32-bit and 64-bit** are both supported. In the list of programs, a detected game shows its name from your game library, not its window's title, which many games show in the language they run in.
+- **Disk state for every hook:** `NOT BLOCKED` (with **[Block]** and **[Exclude]** links), `BLOCKED ON DISK` (loaded before the block, so restart the game), `EXCLUDED`, or `KEPT` when the option that blocks it (**Steam Fossilize**, **AMD overlay** or **Bonjour**) is off. AMD's and Bonjour's have **[Turn on]**, which turns that option on after asking.
+- **Colour-coded groups:** red for overlays and capture, yellow for mods and third-party DLLs, grey for the game's own components (DLSS, FSR, XeSS, DirectX 12 runtime, including the copies that come with your graphics driver) and NVIDIA's DLSS updates from your driver, which start collapsed.
+- **Start watching** catches hooks that load mid-game, even ones that load and unload quickly, and keeps a timestamped **While watching** timeline. **Clear Hook Log** empties the log.
 - **Game Mode:** a card and a `[GAME MODE]` line say whether the program is on Windows' game list, with **[Add]** if it isn't. While **Start watching** runs and you are in the game, they also say whether Windows really turned Game Mode on: `ON` with the time it was last seen, or `NOT ON` after the game was in front for 10 seconds without it. Windows turns Game Mode on only while the game is the window in front, so **Scan once** can't see that part. It also works for games whose DLL list anti-cheat hides.
 - **Mods recognised:** ReShade, ReLimiter, OptiScaler, DXVK, ASI Loader (with its plugin count), Luma and more. These are shown for information only and never blocked.
 - **Other Third-Party DLLs:** flags DLLs from outside the program's own folder and Windows that aren't signed by Microsoft or the program's publisher, such as antivirus or recording tools.
+- **Network add-ons:** Bonjour's name lookup add-on, and other programs' network add-ons (Winsock providers), which Windows loads into every program that uses the network, get groups of their own that say what they are. **Block Bonjour** can keep Bonjour's out; ZeroHook never blocks the others, because a program can lose its network when one can't load.
 - **Anti-cheat aware:** games protected by Easy Anti-Cheat, BattlEye, Vanguard and similar usually hide their DLL list. ZeroHook detects this and tells you, instead of showing an error.
 - **Defender Exclude...** adds the selected game's folder or executable to Windows Defender's exclusions (see below), with a warning when the selected program isn't one of your detected games.
 
@@ -177,7 +358,7 @@ Adds your games to Windows Defender's exclusions, so Defender doesn't scan game 
 
 - **Detected games and libraries:** exclude a whole game library (a Steam library's `steamapps\common`, for example), a single game's folder, or a game's executables, picked from a list of the `.exe` files in its folder. **Exclude Game Executables...** lists every game with its most likely `.exe` (a launcher only when the game's folder has nothing else), for you to tick the ones to exclude.
 - **Folder and executables at once:** **Excluding a folder also excludes its game executables** is on by default, so **+ Exclude Folder** on a library, **Exclude All Libraries** and **+ Folder** on a game also exclude every `.exe` of each detected game in that folder, the files the game's **Executables** window lists. While it is ticked, removing a folder's exclusion also removes the `.exe` exclusions ZeroHook added for the games in that folder. Untick it to exclude only folders; **+ Add Folder...** always adds only the folder.
-- **Running games:** **+ Pick Running Game...** lists the detected games that are running now.
+- **Running games:** **+ Pick Running Game...** lists the detected games that are running now, under their names in your game library.
 - **Anything else:** **+ Add Folder...** and **+ Add Executable (.exe)...** cover games ZeroHook didn't detect.
 - **Folder or executable:** a folder exclusion skips every file in that folder. An executable (process) exclusion skips the files that game opens while it runs, wherever they are. Excluding both covers the most, and the tab says so at the top: with the folder excluded, the executable adds what the game opens outside it, such as shader caches and DLSS files the NVIDIA driver keeps elsewhere. The Executables window says so too when a game's folder is already excluded.
 - **Every exclusion Windows Defender has** is listed, with a **Remove** button, and **Remove Selected...** removes the ones you tick. The ones added through ZeroHook get a **ZeroHook** badge, the tab's title shows how many there are (**Defender Exclusions (3)**), and **Remove ZeroHook Exclusions** removes only those. A bar in the tab's message bar shows how far it has got when many exclusions are added or removed at once. Tick **Restore Everything also removes the exclusions ZeroHook added** if Restore Everything should remove them too.
@@ -192,7 +373,7 @@ Crashes, freezes, graphics driver resets, blue screens, bad shutdowns, hardware 
 - Click a type (crashes, freezes ...) to show only that type.
 - **Hide this app** for programs you don't care about; **NEW** marks problems since you last looked.
 - **Mod logs:** when a modded game crashes or freezes, ZeroHook reads the **ReLimiter**, **UE4SS** and **ReShade** logs in the game's folder (Xbox app / Game Pass games included) and shows the warnings and errors from the session that crashed, the mods and add-ons that were loaded, and the crash dump UE4SS saved, if any.
-- **Snipping Tool:** its crashes and freezes are explained, and its card can close the copies Snipping Tool leaves running in the background. A Snipping Tool window you have open is left alone.
+- **Snipping Tool:** its crashes and freezes are explained.
 - **NVIDIA's RTX Dynamic Vibrance plugin:** a crash in it, in the copy NVIDIA's driver downloads or in a game's own `sl.deepdvc.dll`, is named and points to the **Block: RTX Dynamic Vibrance** option.
 - **The NVIDIA driver's own DLSS:** a crash in `160_E658700.bin`, the copy of DLSS the NVIDIA driver downloads to `ProgramData\NVIDIA\NGX\models`, is named. Games run it in place of their own DLSS, mostly when the NVIDIA app's DLSS override is on for them; turning the override off for that game, or a driver update, is what helps.
 - **Microsoft GameInput and Xbox Service:** their crashes and service errors get a note saying what they are, which versions are installed, and what helps (a newer version, not uninstalling). Crashes of **XBoxStat.exe**, old Xbox 360 controller software, are explained too.
@@ -257,7 +438,7 @@ Each layer is marked as disabled in its registry entry; the manifest file stays 
 - Background recording (`AppCaptureEnabled`, `GameDVR_Enabled`), so Windows doesn't record your gameplay in the background.
 - The controller's Xbox button opening Game Bar over your game (`UseNexusForGameBarEnabled`). Steam can use the button instead.
 - Game Bar itself stays: Win+G still opens it, but it doesn't record while the block is on. The **Game Bar background** option (off by default) also keeps it from running in the background.
-- **Windows Game Mode is never touched.**
+- **Windows Game Mode's switch is never touched.** Its list of games changes only when you click **Add** in the **Game Mode list** window.
 
 </details>
 
@@ -287,7 +468,7 @@ Set to *Manual* and stopped, so they no longer start with Windows; the app can s
 </details>
 
 <details>
-<summary><b>Startup apps, startup shortcuts and vendor scheduled tasks</b>: 70 names from 23 vendors and apps</summary>
+<summary><b>Startup apps, startup shortcuts and vendor scheduled tasks</b>: 72 names from 24 vendors and apps</summary>
 
 Startup entries, Startup-folder shortcuts and non-Microsoft scheduled tasks whose name or program contains one of these words:
 
@@ -306,6 +487,7 @@ Startup entries, Startup-folder shortcuts and non-Microsoft scheduled tasks whos
 | SteelSeries | `steelseries` |
 | HyperX (NGENUITY) | `ngenuity` |
 | OpenRGB, SignalRGB | `openrgb`, `signalrgb` |
+| RivaTuner (RTSS): its own start with Windows, turned off with its hook DLLs and kept while they are on your Exclusions List | `rtss`, `rivatuner` |
 | ATK HUB, VGN HUB | `vgn hub`, `vgnhub`, `atk hub`, `atkhub` |
 | Cloud storage (OneDrive, Dropbox, Google Drive) and Adobe | `onedrive`, `dropbox`, `googledrivefs`, `drive file stream`, `adobe`, `creative cloud` |
 | Browsers starting at sign-in (Edge, Chrome, Opera GX) | `microsoftedgeautolaunch`, `googlechromeautolaunch`, `opera gx stable`, `opera gx browser assistant`, `browser_assistant.exe` |
@@ -317,7 +499,7 @@ Startup entries, Startup-folder shortcuts and non-Microsoft scheduled tasks whos
 | LG Monitor App Installer | `lg monitor app installer` |
 | XboxStat (Xbox 360 Accessories, 2009) | `xboxstat` |
 
-Short words (`cam`, `gcc`, `aura`) only match as whole words, so *cam* doesn't catch *Camera*, and `asus` only at the start of a word (*AsusUpdateCheck*, not *AtlasUserUpgrade*). Startup entries are switched off the way Task Manager does it, shortcuts are moved to a backup folder, and tasks are disabled. NZXT CAM's entries (`nzxt`, `cam`) follow **Block NZXT CAM**. A OneDrive or Dropbox folder in a program's path doesn't count, so a program kept in your OneDrive Documents isn't taken for OneDrive. The Microsoft Store version of MSI Center is stopped from starting with Windows too (its Store startup task, matched by its name).
+Short words (`cam`, `gcc`, `aura`, `rtss`) only match as whole words, so *cam* doesn't catch *Camera*, and `asus` only at the start of a word (*AsusUpdateCheck*, not *AtlasUserUpgrade*). Startup entries are switched off the way Task Manager does it, shortcuts are moved to a backup folder, and tasks are disabled. NZXT CAM's entries (`nzxt`, `cam`) follow **Block NZXT CAM**. A OneDrive or Dropbox folder in a program's path doesn't count, so a program kept in your OneDrive Documents isn't taken for OneDrive. The Microsoft Store version of MSI Center is stopped from starting with Windows too (its Store startup task, matched by its name).
 
 </details>
 
@@ -344,7 +526,7 @@ In some launches Steam makes Fossilize run thousands of times every frame, which
 </details>
 
 <details>
-<summary><b>AI assistant services</b> (on): AI apps and services that run in the background</summary>
+<summary><b>AI services</b> (on): AI apps and services that run in the background</summary>
 
 - **Services (Manual):** `CoworkVMService*`, `CodexSandboxService*`, `WSAIFabricSvc` (Claude, ChatGPT, Windows AI Components Host)
 - **Startup:** `Gemini`, `*\Google\Gemini\GeminiAppLauncher.exe*`, `Microsoft.Copilot_*`, `Claude`, `*\AnthropicClaude\*`, `Claude_*`, `AnthropicPBC.Claude_*` (Gemini app, Microsoft Copilot app, Claude app and its Microsoft Store versions)
@@ -462,6 +644,15 @@ Shown only on a desktop whose only AMD graphics is the one built into the CPU, n
 </details>
 
 <details>
+<summary><b>Bonjour</b> (off, PCs with Apple's Bonjour): Bonjour's network name lookup add-on</summary>
+
+- **Files:** `mdnsNSP.dll` (`Program Files\Bonjour` and `Program Files (x86)\Bonjour`)
+
+Windows loads it into every program that looks up a network name; it only answers names that end in `.local`. iTunes, iCloud and Bonjour printing keep working. Shown only when Bonjour is installed. While it's off, Live DLL Hooks shows the add-on as `KEPT`, with **[Turn on]**.
+
+</details>
+
+<details>
 <summary><b>NZXT CAM</b> (off, in the RGB protector window): NZXT CAM, only if you use it just for lighting</summary>
 
 - **Services:** `NZXT*`, `CAMHelper*`, `CAMService`
@@ -496,8 +687,8 @@ Games still open their launcher when you start them. Steam is never listed: Auto
 
 - Windows Game Mode's switch, and your graphics driver's settings and performance features (DLSS, Reflex, G-Sync / FreeSync). The **Game Mode list** window puts a game on Windows' own list of games only when you click **Add**.
 - Files: nothing is deleted or edited. DLLs are blocked with a permission, and startup shortcuts are moved to `%ProgramData%\ZeroHook_StartupBackup`.
-- Running programs: ZeroHook doesn't close them, apart from the RGB apps that RGB protector starts itself and Snipping Tool copies when you click Close. Blocked services are asked to stop; everything else just doesn't start again.
-- MSI OLED Care, Steam starting with Windows, and anything on your Exclusions List.
+- Running programs: ZeroHook doesn't close them on its own, apart from the RGB apps that RGB protector starts itself. Blocked services are asked to stop; everything else just doesn't start again.
+- MSI OLED Care, Armoury Crate SE on a ROG Ally, Steam starting with Windows, and anything on your Exclusions List.
 
 
 ---
