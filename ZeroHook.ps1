@@ -24,6 +24,9 @@ param(
     [switch]$RgbTest,
     # Testing only: shows the first-launch welcome window even if ZeroHook was used before
     [switch]$ShowWelcome,
+    # Testing only: shows the options, quick selects and keep-window groups of programs this PC doesn't have
+    # (see SHOW ALL APPS)
+    [switch]$ShowAllApps,
     # Set by Auto-Run when it has just updated its own copy: applies the new version's blocks, without the
     # RGB protector (already done by the run before) and without another update check
     [switch]$AfterUpdate,
@@ -423,6 +426,41 @@ function Set-AutoRunOffByUser {
     }
 }
 
+# --- AUTO-RUN SCOPE ---
+# What Auto-Run re-applies follows the Block button used last in the account ZeroHook works for: after Block
+# Everything every block, after Block Overlay Hooks Only only what that button blocks (Test-OverlayHooksTarget), so
+# services, startup apps, tasks and Windows and browser settings stay as they are. Before 1.2.4 Auto-Run always
+# re-applied every block, also after Block Overlay Hooks Only. Both buttons save it (Enable-AutoRunAfterBlock), also
+# while Auto-Run is off, so the Auto-Run button follows it as well; Block Selected, Reapply and Restore leave it as it
+# is. A run after Block Overlay Hooks Only still puts back kept items and the items of unticked options: that undoes
+# earlier blocks and blocks nothing. Kept per Windows account, like the Auto-Run choice above: "AutoRunScope_" and the
+# SID of the account ZeroHook works for, "OverlaysOnly" or "Everything". Not set counts as Everything, as before 1.2.4.
+function Get-AutoRunScopeSettingName {
+    $sid = if ($Script:UserContext) { [string]$Script:UserContext.Sid } else { "" }
+    if ($sid -match '^S-1-(5-21|12-1)(-\d+)+$') { return "AutoRunScope_$sid" }
+    return "AutoRunScope"
+}
+
+# "OverlaysOnly" after Block Overlay Hooks Only, otherwise "Everything"
+function Get-AutoRunScope {
+    try {
+        $s = Read-ZeroHookSettings
+        $p = if ($s) { $s.PSObject.Properties[(Get-AutoRunScopeSettingName)] } else { $null }
+        if ($p -and "$($p.Value)" -eq "OverlaysOnly") { return "OverlaysOnly" }
+    } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Read what Auto-Run re-applies" -Target $SettingsFile -ErrorRecord $_ }
+    return "Everything"
+}
+
+# Saves it only when it changes, so settings.json isn't written at every Block
+function Set-AutoRunScope {
+    param([ValidateSet("Everything", "OverlaysOnly")][string]$Scope)
+    $name = Get-AutoRunScopeSettingName
+    $s = Read-ZeroHookSettings
+    $p = if ($s) { $s.PSObject.Properties[$name] } else { $null }
+    if ($p -and "$($p.Value)" -eq $Scope) { return }
+    Save-ZeroHookSetting -Name $name -Value $Scope
+}
+
 $EveryoneSID = New-Object System.Security.Principal.SecurityIdentifier("S-1-1-0")
 # INTERACTIVE: programs started from the signed-in desktop (games, launchers). Windows services running as
 # SYSTEM don't have it, so a deny for INTERACTIVE keeps a DLL out of games but lets services load it.
@@ -698,6 +736,7 @@ $LiveHookMap = @{
     "overlay.dll"                              = "GenericOverlay"
     "dualsensewirelesscontroller.dll"          = "ControllerHook"
     "ps5controller.dll"                        = "ControllerHook"
+    "mdnsnsp.dll"                              = "Bonjour"
 }
 
 $OverlayHookCategories = @(
@@ -735,6 +774,8 @@ $CollapsibleHookCategories = @(
     "LocalProxy",
     "NvidiaNgx",
     "NvidiaTelemetry",
+    "Bonjour",
+    "NetworkAddon",
     "Unrecognised"
 )
 
@@ -826,6 +867,7 @@ $LiveHookDllDescriptions = @{
     "xefg_kernels.dll"                         = "DLSSG 2.0-3.0 XeFG kernels DLL"
     "bfipresentervk.dll"                       = "BFI Presenter 64-bit Vulkan layer DLL"
     "bfipresentervk32.dll"                     = "BFI Presenter 32-bit Vulkan layer DLL"
+    "mdnsnsp.dll"                              = "Bonjour's network name lookup add-on (Apple). Windows loads it into every program that looks up a network name; it only answers names that end in .local"
 }
 
 # Short descriptions for the Live DLL Hooks log. The full text above (with mod and build notes)
@@ -888,10 +930,12 @@ $LiveHookDllShortDescriptions = @{
     "nvtelemetryapi32.dll"                     = "NVIDIA Telemetry API, loaded by the game's DLSS runtime"
     "nvtelemetrybridge64.dll"                  = "NVIDIA Telemetry Bridge, loaded with NVIDIA's telemetry API"
     "nvtelemetrybridge32.dll"                  = "NVIDIA Telemetry Bridge, loaded with NVIDIA's telemetry API"
+    "mdnsnsp.dll"                              = "Bonjour's name lookup add-on (Apple), loaded by Windows - only answers .local names"
 }
 
 # Groups whose DLLs games ship themselves (upscalers, frame generation, the DirectX 12 runtime).
-# Found inside the game folder and not in a mod folder, they are listed as game components.
+# Found inside the game folder and not in a mod folder, they are listed as game components; so are the copies a
+# graphics driver keeps in its own folder (Test-IsDriverStorePath).
 $GameComponentHookCategories = @("DLSSStreamline", "FSR", "XeSS", "D3D12Runtime")
 # The NVIDIA driver's own DLSS / Streamline updates, loaded from %ProgramData%\NVIDIA\NGX. Shown with the
 # game's components (grey) and not counted as outside hooks.
@@ -920,11 +964,22 @@ function Get-LiveHookDllShortDescription {
     return ($FullDescription -replace '\s*\((or|also|kept|32-bit or|64-bit)\b[^)]*\)\s*$', '').Trim()
 }
 
+# A file in a driver's folder in the Windows DriverStore, which only driver installs change. Games can load DLSS from
+# there: the NVIDIA driver keeps its own nvngx_dlssd.dll (Ray Reconstruction) in ngx-builtins, and Mafia: The Old
+# Country loaded that copy (GS 2026-12-04).
+function Test-IsDriverStorePath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or [string]::IsNullOrWhiteSpace($env:SystemRoot)) { return $false }
+    return $Path.StartsWith("$env:SystemRoot".TrimEnd('\') + '\System32\DriverStore\', [System.StringComparison]::OrdinalIgnoreCase)
+}
+
 # Where a loaded DLL comes from: Overlay, Game (a component the game ships) or Mod (mods and other injected DLLs)
 function Get-HookModuleOrigin {
     param([string]$CategoryId, [string]$Path, [string]$GameRoot)
     if ($CategoryId -eq "WindowsCapture" -or $OverlayHookCategories -contains $CategoryId) { return "Overlay" }
     if ($DriverComponentHookCategories -contains $CategoryId) { return "Game" }
+    # The graphics driver's own copy: part of the driver, so the group stays with the game's components
+    if ($GameComponentHookCategories -contains $CategoryId -and (Test-IsDriverStorePath $Path)) { return "Game" }
     if ($GameComponentHookCategories -contains $CategoryId -and $GameRoot -and $Path -and
         $Path.StartsWith($GameRoot.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
         $rel = $Path.Substring($GameRoot.TrimEnd('\').Length)
@@ -1189,6 +1244,18 @@ $LiveHookFeatures = [ordered]@{
         Cost    = "Removing a native/local game DLL or a required mod proxy can prevent launch or disable mods/features."
         Restart = "Restart the game after changing game-folder files."
     }
+    Bonjour = @{
+        Label   = "Bonjour network name lookup (Apple)"
+        Off     = "Not injected: Apple's Bonjour registered it as a network name lookup add-on, so Windows loads it into every program that looks up a network name. It only answers .local names. To keep it out anyway, tick Block: Bonjour in ZeroHook, or uninstall Bonjour if nothing of yours needs it (iTunes, iCloud, Bonjour printing)."
+        Cost    = "None for games. Other programs look up .local names with Windows' own resolver; iTunes, iCloud and Bonjour printing keep working."
+        Restart = "Restart the game after ticking Bonjour."
+    }
+    NetworkAddon = @{
+        Label   = "Network add-ons (loaded by Windows)"
+        Off     = "Not injected: a program you installed registered these as network add-ons (Winsock providers), so Windows loads them into every program that uses the network. ZeroHook doesn't block them, because a program can lose its network when one can't load. Uninstall the program one belongs to, to remove it."
+        Cost    = "Depends on the program: VPNs, proxies, parental controls and older antivirus web protection add these."
+        Restart = "Restart the game after uninstalling the program."
+    }
     Unrecognised = @{
         Label   = "Other Third-Party DLLs"
         Off     = "Not on ZeroHook's list. Check the publisher and folder shown: antivirus, mouse/RGB software, screen recorders and mods often inject DLLs. Disable or uninstall the program that owns it if you do not want it in games."
@@ -1355,6 +1422,17 @@ $DefaultBlockNvTelemetry = $false
 # with it blocked. Still off by default: RTX Dynamic Vibrance itself stops working in games, and a game that turns
 # the effect on may fall back to its own copy or show an error.
 $DefaultBlockDeepDvc = $false
+
+# --- BONJOUR NAME LOOKUP (OPT-IN) ---
+# Apple's Bonjour (installed with iTunes, iCloud, some Adobe apps and printer software) registers mdnsNSP.dll as a
+# Winsock name lookup add-on (namespace provider), so Windows loads it into every program that looks up a network
+# name, games included. It only answers names that end in .local and steps aside for the rest, so it costs games
+# nothing; users still see it in Live DLL Hooks and ask how to get rid of it (GS 2026-12-04). Ticking "Bonjour"
+# blocks the file the way an overlay DLL is blocked, and Windows' name lookup skips a provider it can't load:
+# Windows 11's LSA protection already refuses this file in LSASS, and lookups go on. Windows' provider list itself
+# is left alone, since a wrong change there breaks name lookups on the whole PC. Bonjour's own apps talk to its
+# service directly; other programs resolve .local names with Windows' own mDNS (Windows 10 1703 and later).
+$DefaultBlockBonjour = $false
 $AmdSoftwarePackagePrefix = "AdvancedMicroDevicesInc-2.AMDRadeonSoftware_"
 # Store apps whose startup task ZeroHook lists as a startup entry (see Get-PackagedStartupItems). Their option's Run
 # patterns match the package name: AMD Software (Block AMD Software at startup), the Microsoft Copilot app, whose
@@ -1381,11 +1459,11 @@ $PackagedStartupApps = @(
 # Windows to keep its Vulkan layers blocked. Keys from $GameLauncherProfiles blocked by default (none).
 $DefaultBlockedGameLaunchers = @()
 
-# --- WINDOWS EXTRAS (OPT-IN) ---
+# --- WINDOWS EXTRAS ---
 # Windows' own telemetry service and tasks, Widgets / news feed, Phone Link and Search's WebView2 processes in the
-# background, Downloaded Maps Manager, and Microsoft Teams and the Microsoft Start feed app starting with Windows. These
-# change Windows itself, so they are off by default.
-# Change this to $true to block them by default.
+# background, Bing web results in Windows Search, Downloaded Maps Manager, and Microsoft Teams and the Microsoft Start
+# feed app starting with Windows. These change Windows itself. On by default for new installs since 1.2.1 (settings
+# from an earlier version keep their choice). Change this to $false to leave them alone by default.
 $DefaultBlockWindowsExtras = $true
 
 # --- BROWSER AI MODELS (OPT-IN) ---
@@ -1434,7 +1512,7 @@ $RgbProtectorProfiles = [ordered]@{
                      Exes = @("$env:ProgramFiles\Corsair\Corsair iCUE5 Software\iCUE.exe", "$env:ProgramFiles\Corsair\CORSAIR iCUE 4 Software\iCUE.exe",
                               "${env:ProgramFiles(x86)}\Corsair\CORSAIR iCUE Software\iCUE.exe"); Args = ""; Wait = 45; NoLaunch = $false }
     "ARMOURY"   = @{ Name = "ASUS Armoury Crate / Aura"; Match = "armourycrate|armoury crate|lightingservice|aac3572|(?<![a-z])aura(?![a-z])";
-                     Processes = @("ArmouryCrate"); Exes = @(); Args = ""; Wait = 30; NoLaunch = $true }
+                     Processes = @("ArmouryCrate"); Exes = @(); Args = ""; Wait = 30; NoLaunch = $true; Tested = $true }
     "OPENRGB"   = @{ Name = "OpenRGB"; Match = "openrgb"; Processes = @("OpenRGB");
                      Exes = @("$env:ProgramFiles\OpenRGB\OpenRGB.exe", "${env:ProgramFiles(x86)}\OpenRGB\OpenRGB.exe", "$UserLocalAppData\Programs\OpenRGB\OpenRGB.exe");
                      Args = "--startminimized"; Wait = 20; NoLaunch = $false }
@@ -1531,6 +1609,13 @@ $WindowsPolicyItems = @(
     # working. Undocumented, so a Windows update may ignore it. Takes effect after a restart. Windows 11 only.
     [PSCustomObject]@{ Id = "SearchWebView2"; Name = "Windows Search's WebView2 background processes (Windows 11)"; MinBuild = 22000
         Path = "HKLM:\SYSTEM\CurrentControlSet\Control\FeatureManagement\Overrides\8\1694661260"; ValueName = "EnabledState"; Type = "DWord"; Value = 1 }
+    # Bing web results and suggestions in Windows Search (Start and the taskbar search box), for which Windows sends
+    # what you type to Bing. Group Policy calls this per-account setting 'Turn off display of recent search entries in
+    # the File Explorer search box': from Windows 10 version 2004 (build 19041) on it also turns off web results in
+    # Windows Search, and File Explorer's search box stops listing recent searches. Searching apps, files and settings
+    # keeps working. Takes effect after the account signs out or Windows restarts.
+    [PSCustomObject]@{ Id = "SearchWebResults"; Name = "Bing web results in Windows Search"; MinBuild = 19041
+        Path = "$UserRegRoot\Software\Policies\Microsoft\Windows\Explorer"; ValueName = "DisableSearchBoxSuggestions"; Type = "DWord"; Value = 1 }
     # Microsoft Edge keeping its processes running after its last window is closed (background mode), and
     # starting them at sign-in so it opens faster (startup boost). Blocked by default, like Edge's startup entry.
     # Set as Microsoft's 'Recommended' policies, so they can still be turned back on in edge://settings/system.
@@ -1646,7 +1731,12 @@ $OptionalBlockCategories = [ordered]@{
                      # Cloudflare One Client (WARP) 2026.6 and later: a second service that only installs client updates
                      # (warp-updater-armed.exe). WARP itself runs from CloudflareWARP, which stays; a new version can still be
                      # installed by hand. On a PC an organisation manages, the versions its IT assigns stop arriving too.
-                     "CloudflareWARPUpdater")
+                     "CloudflareWARPUpdater",
+                     # Dell Client Management Service (ServiceShell.exe in Dell\UpdateService): the service Dell Update, Dell
+                     # Command | Update and SupportAssist share, which checks for and installs Dell's driver, BIOS and app
+                     # updates in the background (about 60 MB while it runs). Those apps need it running, so the Updaters
+                     # note says to untick the option before using them.
+                     "DellClientManagementService")
         Run      = @("GoogleUpdaterTaskUser*", "*\GoogleUpdater\*\updater.exe*",
                      "BrotherSoftwareUpdateNotification", "*\Brother\SoftwareUpdateNotification\*",
                      "CometUpdaterTaskUser*",
@@ -1690,7 +1780,10 @@ $OptionalBlockCategories = [ordered]@{
                      # FxSound's daily update check (updater.exe /silent; its path isn't quoted, so it fails on many PCs) and
                      # Gyazo's updater (GyazoUpdate.exe at sign-in and daily). FxSound and Gyazo keep working and can be
                      # updated by hand.
-                     "\FxSound\Update", "\GyazoUpdateTask*")
+                     "\FxSound\Update", "\GyazoUpdateTask*",
+                     # Alienware Command Center's weekly automatic update (InstallShield's IMSilentUpdate.exe for its Install
+                     # Manager). AWCC still updates from its settings page, Alienware Update / SupportAssist or Dell's installer.
+                     "\AWCC\Update")
     }
     WINDOWS = @{
         Label    = "Block Windows extras"
@@ -1699,9 +1792,11 @@ $OptionalBlockCategories = [ordered]@{
         Services = @("DiagTrack", "MapsBroker")
         # MSTeams_*: Microsoft Teams' startup task (TeamsTfwStartupTask, see Get-PackagedStartupItems). Teams still opens
         # normally when started; people who need it running for work calls and chats can leave this unticked.
+        # *\WindowsApps\MSTeams_*\ms-teams.exe*: a Run entry (named Teams) that starts the new Teams through its app
+        # alias in %LOCALAPPDATA%\Microsoft\WindowsApps, which some PCs have next to the startup task.
         # Microsoft.StartExperiencesApp_*: the Microsoft Start app's feed provider (MicrosoftStartFeedProvider), which
         # starts at every sign-in to fetch news for Widgets.
-        Run      = @("MSTeams_*", "Microsoft.StartExperiencesApp_*")
+        Run      = @("MSTeams_*", "*\WindowsApps\MSTeams_*\ms-teams.exe*", "Microsoft.StartExperiencesApp_*")
         # Windows telemetry tasks that other parts of Windows use (the Compatibility Appraiser is part of
         # checking a PC for big Windows updates), so they stay opt-in. Widgets / news feed and Phone Link are
         # Windows policy settings ($WindowsPolicyItems).
@@ -1807,11 +1902,18 @@ $StartupUtilityKeywords = @(
     # HyperX NGENUITY (HyperX keyboards, mice and headsets)
     "ngenuity",
     "openrgb", "signalrgb",
+    # RivaTuner Statistics Server's own start with Windows (the task RTSS its option makes): blocked with its hook DLLs
+    # and kept while they are on the Exclusions List (Test-RtssHookExcluded)
+    "rtss", "rivatuner",
     "onedrive", "dropbox", "adobe", "creative cloud",
     # Google Drive for desktop: its startup entry GoogleDriveFS, in Program Files\Google\Drive File Stream
     "googledrivefs", "drive file stream",
     "vgn hub", "vgnhub", "atk hub", "atkhub",
     "bluestacks services", "bluestacksservices",
+    # MuseHub (Muse Group's store for Muse Sounds, MuseScore and Audacity add-ons): its tray app starts with Windows from
+    # the all-users Run key and stays in memory (about 110 MB). It only needs to run to install or update; installed
+    # sounds work without it. Its services are left alone.
+    "musehub",
     "opera gx browser assistant", "browser_assistant.exe",
     "overwolf",
     "hp support assistant", "mcafeetsk\oobeupgrader",
@@ -1835,7 +1937,7 @@ $StartupUtilityKeywords = @(
 )
 
 # Short keywords must stand alone, otherwise "cam" also matches "Camera", "Camtasia" or a user named "Cameron".
-$WholeWordStartupKeywords = @("cam", "gcc", "aura")
+$WholeWordStartupKeywords = @("cam", "gcc", "aura", "rtss")
 # These must start a word, where a capital after a small letter also counts (MyASUS): "asus" still matches
 # AsusUpdateCheck and ASUS Update Checker, but not AtlasOS's AtlasUserUpgrade (Atl-asus-erUpgrade) or Pegasus.
 $WordStartStartupKeywords = @("asus")
@@ -1919,7 +2021,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.2.3"
+$AppVersion             = "1.2.4"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -1943,6 +2045,47 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.2.4"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "New option, Block: Bonjour (shown only on PCs with Apple's Bonjour, off by default). Bonjour, which iTunes, iCloud, some Adobe apps and printer software install, has Windows load its network name lookup add-on (mdnsNSP.dll) into every program that looks up a network name, your games included. The add-on only answers names that end in .local, so it costs games nothing; tick this if you want it out of them anyway. iTunes, iCloud and Bonjour printing keep working, and other programs look up .local names with Windows' own resolver. While it's off, Live DLL Hooks shows the add-on as KEPT, with [Turn on], and Windows Errors points to the option when a program crashes inside it.",
+                "Windows Errors: a blue screen now shows what its crash file says: the program Windows was working for and the drivers in the crash. A driver from another company is named with its maker, since one of them is often the cause; when only Windows' own drivers were there, it says what that often points to. Copy crash file to Desktop, a new button on a blue screen, puts the file on your Desktop for whoever is helping you, as Windows keeps crash files in a folder only admins can open. Share System Scan adds the same facts for the blue screens of the last 30 days (bluescreens.csv); the crash files themselves stay on your PC.",
+                "First Block Everything: before anything is blocked, a window asks which overlays and apps you want to keep, out of the ones on your PC: the Steam and Discord overlays, the NVIDIA app and its overlay, the AMD overlay, RivaTuner (RTSS), recording, Overwolf, RGB and peripheral software, controller software and cloud storage. In a group with several apps, such as RGB and peripheral software, you can keep just the ones you use. What you tick goes on your Exclusions List. The window says that everything you keep costs 1% lows. It shows once, on a PC where ZeroHook hasn't blocked anything yet, or only the overlay hooks with Block Overlay Hooks Only. When it has stopped RGB apps from starting with Windows, it then offers RGB protector, which sets your lighting after every sign-in."
+            )
+            "Improved" = @(
+                "RGB protector: ASUS Armoury Crate / Aura is now marked as tested, after a user confirmed it works.",
+                "Block: AMD External Events is no longer marked as not tested: a user's report shows it working as designed on a desktop with the CPU's built-in AMD graphics and its screens on an NVIDIA card.",
+                "Running in Background: when RivaTuner (RTSS) runs while its hook DLLs are blocked, a tip explains its 'Cannot load RTSSHooks.dll library!' message and how to keep RTSS or stop it.",
+                "Running in Background: Adobe's apps leave helpers running after they close: Acrobat's acrotray, which converts files to PDF, and AdobeCollabSync, which syncs documents and can keep a PDF locked, plus AdobeIPCBroker and CCXProcess, which pass messages between Adobe apps and fetch tutorials and templates for them. A tip under ADOBE says what they are, with a link that closes the ones no open Adobe program or Creative Cloud may be using; the log and the Running in Background card update straight away. Adobe apps start them again when they need them.",
+                "Live DLL Hooks shows Bonjour's add-on in a group of its own, and other programs' network add-ons (Winsock providers), which Windows also loads into every program that uses the network, as Network add-ons instead of Other Third-Party DLLs. ZeroHook never blocks those: a program can lose its network when one can't load, so remove one by uninstalling its program.",
+                "Live DLL Hooks' list of programs and Pick Running Game on the Defender Exclusions tab now show a detected game under its name in your game library, as ZeroHook's game lists do, instead of its window's title, which many games show in the language they run in. Other programs still show their window's title.",
+                "Windows Errors: blue screens with the stop codes 0x153, 0x162 and 0x192 are named and explained (a kernel lock handled wrongly, usually by a driver), every blue screen says where Windows keeps its crash file, and a note says so when Intel XTU or ThrottleStop runs on the PC, since an unstable undervolt or overclock is a common cause.",
+                "Game Mode list: a program that is still on Windows' game list but no longer on your PC is marked NOT INSTALLED. Windows keeps a game on its list after the game is uninstalled, so games you no longer have could show up there as added by hand. Those entries do nothing; Remove not installed, a new button shown when there are some, takes them all off after showing them. The log and bug reports count them too.",
+                "Block Windows extras now also turns off Bing web results in Windows Search (Windows 10 version 2004 and later, and Windows 11), after you sign out or restart. Searching your apps, files and settings keeps working; File Explorer's search box no longer lists your recent searches.",
+                "The Steam client tip now says what GPU accelerated rendering in web views costs: in a test, Steam's web helper did GPU work for every frame the game showed, about 0.24 ms each, 2.55% of the GPU's time at 104 FPS.",
+                "First launch: the welcome window recommends RGB protector when your lighting needs its app, since an RGB app that isn't running can't poll your hardware while you play, and says ZeroHook doesn't need to stay open: Auto-Run does its work at sign-in, and with Install updates automatically ticked it also updates ZeroHook there and applies new blocks. It also says that NVIDIA telemetry is fine to tick as long as you don't need to open the NVIDIA app, and that unticking it opens the app again.",
+                "Hover tips open a little sooner, 0.3 seconds after the pointer stops, and tips on the links in the activity log stay up for 30 seconds now, like the others.",
+                "Block background updaters now also sets Dell Client Management Service to Manual: the service Dell Update, Dell Command | Update and SupportAssist share, which checks for and installs Dell's updates in the background. Those apps need it running, so untick Updaters before you use them.",
+                "Block Windows extras now also stops Microsoft Teams starting with Windows through a Run entry, which some PCs have next to Teams' startup task.",
+                "Block background updaters now also switches off Alienware Command Center's weekly update task. AWCC still updates from its settings page, Alienware Update or Dell's installer.",
+                "Block Everything now also stops MuseHub starting with Windows. It only needs to run to install or update Muse Sounds, MuseScore and their add-ons; installed sounds work without it.",
+                "Exclusions List, Restore Selected and Block Selected: the Discord overlay quick select now also picks Discord's Vulkan layer, so the overlay keeps working in Vulkan games too.",
+                "Controllers: while a PlayStation, Switch or other non-Xbox controller is connected and the Steam overlay is blocked, the activity log says that Steam Input needs the overlay in games that only support Xbox controllers, and how to keep it. The welcome window and the Steam overlay quick select say so too.",
+                "Diagnostics menu: Copy Log for Dev is gone, as Discord cut its pastes short. Save Report makes the same report as a file to attach."
+            )
+            "Fixed" = @(
+                "The [Close them] link for the copies Snipping Tool leaves running in the background did nothing when clicked in the activity log. It closes them now.",
+                "Live DLL Hooks: a DLSS, FSR, XeSS or DirectX 12 file that the graphics driver loads from its own folder (some games take DLSS Ray Reconstruction from the NVIDIA driver) counted as a mod, which moved the game's whole NVIDIA DLSS / Streamline group under Mods & third-party DLLs. These files now count as game components, marked 'from your graphics driver', and Windows Errors says a crash in one comes with the graphics driver.",
+                "RivaTuner (RTSS): with its hook DLLs blocked, RTSS showed 'Cannot load RTSSHooks.dll library!' at every sign-in, because it still started with Windows. Block Everything, Block Overlay Hooks Only and Auto-Run now turn off its start with Windows too, and keep it while RTSS's hook DLLs are on your Exclusions List (the FPS counter quick select keeps all of RTSS).",
+                "RGB protector: Test now said your lights show what you will get after sign-in even when it couldn't test an app, for example because the app was open. It now says nothing was tested and why.",
+                "Game Mode list: a game counted as on Windows' list when only its launcher was, a small program that starts the game: Unreal Engine games have one (RSDragonwilds.exe starts RSDragonwilds-Win64-Shipping.exe), and so has Phantom Blade Zero (PBZ.exe starts platform\steam\PBZ.exe). Windows turns Game Mode on per program, so such a game now shows NOT ON THE LIST and LAUNCHER LISTED, and Add puts the game's own program on the list. Add, Add all and Exclude Game Executables... no longer take a launcher for the game.",
+                "RGB protector: an RGB app could switch a blocked service back to Automatic, or leave one running, while it set the lighting (ASUS Armoury Crate did both). Once the apps are closed, those services are blocked again, and the log names them.",
+                "Auto-Run blocked everything at every sign-in, also after Block Overlay Hooks Only, so services, startup apps and tasks were blocked too, RGB apps included. It now re-applies the Block you used last: after Block Overlay Hooks Only only the overlay hooks, after Block Everything everything. The activity log says when that changes, and the Auto-Run button's tip and its card say which one it re-applies."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.2.3"
         Date     = "December 2026"
@@ -2954,6 +3097,7 @@ if (-not $initEnv.IsAdmin) {
         $extraArgs = @()
         if ($DebugLog) { $extraArgs += "-DebugLog" }
         if ($ShowWelcome) { $extraArgs += "-ShowWelcome" }
+        if ($ShowAllApps) { $extraArgs += "-ShowAllApps" }
         if ($selfExe -notmatch '(?i)\\(powershell|pwsh|powershell_ise)\.exe$') {
             if ($extraArgs.Count -gt 0) { Start-Process -FilePath $selfExe -ArgumentList $extraArgs -Verb RunAs }
             else { Start-Process -FilePath $selfExe -Verb RunAs }
@@ -3967,11 +4111,13 @@ function Rebuild-StorePathIndex {
                     Exact  = $norm
                     Prefix = ($norm.TrimEnd('\') + '\')
                     Length = $norm.Length
+                    Game   = $g
                 })
             }
         }
     }
     $Script:StorePrefixEntries = @($entries | Sort-Object Length -Descending)
+    $Script:StoreGameForPathCache = @{}
 }
 
 # 3: EA games are listed under their English title
@@ -4486,15 +4632,40 @@ function Get-StoreForPath {
     return $matchedStore
 }
 
+# The detected game a program belongs to, $null when there is none: the game whose folder holds it (the deepest one),
+# or for an Xbox app / Game Pass game that runs from WindowsApps, the one with the same package. Looked up only once
+# the game library is there; nothing is scanned for it.
+$Script:StoreGameForPathCache = @{}
+function Get-DetectedGameForPath {
+    param([string]$FilePath)
+    if (-not $Script:StoreScanCompleted) { return $null }
+    $normFile = Normalize-StorePath $FilePath
+    if ([string]::IsNullOrWhiteSpace($normFile)) { return $null }
+    if ($Script:StoreGameForPathCache.ContainsKey($normFile)) { return $Script:StoreGameForPathCache[$normFile] }
+    $game = $null
+    foreach ($entry in @($Script:StorePrefixEntries)) {
+        if ($normFile.StartsWith($entry.Prefix, [System.StringComparison]::OrdinalIgnoreCase) -or
+            $normFile.Equals($entry.Exact, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $game = $entry.Game
+            break
+        }
+    }
+    if (-not $game) { $game = Get-DefenderXboxGameForPath -ExePath $FilePath }
+    $Script:StoreGameForPathCache[$normFile] = $game
+    return $game
+}
+
 function Get-AppGroupName {
     param([string]$Text)
     if ([string]::IsNullOrWhiteSpace($Text)) { return "OTHER" }
     $s = $Text.ToLowerInvariant()
     # RTX Dynamic Vibrance copies (driver and game folders) get one group of their own, so the log shows them together
     if ($s -match '\\ngx\\models\\sl_deepdvc_|(^|[\\ ])sl\.deepdvc\.dll') { return "RTX DYNAMIC VIBRANCE" }
+    # Bonjour's name lookup add-on (option 'Bonjour')
+    if ($s -match '(^|[\\ ])mdnsnsp\.dll') { return "BONJOUR" }
     if ($s -match "diagtrack|mapsbroker|downloaded maps manager|(?<![a-z])widgetboard|microsoftstartfeedprovider|compatibility appraiser|programdataupdater|customer experience improvement|\\feedback\\siuf|\\autochk\\proxy|diskdiagnosticdatacollector|\\softlanding\\") { return "WINDOWS" }
     if ($s -match "googleuserpeh|platform_experience_helper|default browser agent|officetelemetryagent|office performance monitor|operfmon|office clicktorun service monitor|(?<![a-z])nvtmrep|hptouchpointanalytics|autodesk cer|cer_service|consent manager launcher|(?<![a-z])af_(counter|uuid)_|(?<![a-z])auep|startauep|amdinstalluep|udcservice|universal device client|\\lenovo\\udc\\") { return "TELEMETRY" }
-    if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|zen background update|vivaldiupdatecheck|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|bravesoftware update|braveupdatecore|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller|nefarius_[a-z0-9]+_updater|hidhide_updater|fxsound\\update|gyazoupdatetask|cloudflarewarpupdater|warp-updater") { return "BACKGROUND UPDATERS" }
+    if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|zen background update|vivaldiupdatecheck|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|bravesoftware update|braveupdatecore|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller|nefarius_[a-z0-9]+_updater|hidhide_updater|fxsound\\update|gyazoupdatetask|cloudflarewarpupdater|warp-updater|dellclientmanagementservice|dell client management service|\\awcc\\update(?![a-z])") { return "BACKGROUND UPDATERS" }
     if ($s -match "(?<![a-z])gemini(?![a-z])") { return "GEMINI" }
     if ($s -match "microsoft\.copilot_|microsoft copilot \(store app") { return "COPILOT" }
     # Microsoft Teams' startup task. Checked before STEAM, because its package name (MSTeams) contains "steam".
@@ -4545,6 +4716,7 @@ function Get-AppGroupName {
     if ($s -match "samsung|magician|cmigrationservice") { return "SAMSUNG" }
     if ($s -match "atkhub|atk hub|atk-hub|vgn hub|vgnhub") { return "ATK / VGN" }
     if ($s -match "bluestacks") { return "BLUESTACKS" }
+    if ($s -match "musehub") { return "MUSEHUB" }
     if ($s -match "opera gx|browser_assistant") { return "OPERA GX" }
     if ($s -match "steelseries") { return "STEELSERIES" }
     if ($s -match "ngenuity|hyperx") { return "HYPERX" }
@@ -4663,7 +4835,7 @@ function Get-GroupedIssueLines {
     })
 }
 
-# Save Report and Copy Log for Dev show each step of the report on the bar above the log (see Invoke-BugReportAction).
+# Save Report shows each step of the report on the bar above the log (see Invoke-BugReportAction).
 # $Script:BugReportBar is set while the report has the bar; without it (another action is using the bar) the steps do nothing.
 $Script:BugReportBar = $false
 $BugReportStepCount = 8
@@ -4818,17 +4990,8 @@ function Get-BugReportText {
     return (Hide-Username $report)
 }
 
-function Copy-BugReportToClipboard {
-    param([string]$FallbackTitle = "ZeroHook Diagnostic Log")
-    $report = Get-BugReportText -FallbackTitle $FallbackTitle
-    # SetDataObject retries when another program is holding the clipboard
-    [System.Windows.Clipboard]::SetDataObject($report, $true)
-    Write-DiagnosticLog -Level "INFO" -Source "REPORT" -Message "Copied bug report to clipboard ($($report.Length) chars, section='$FallbackTitle')." -ForceTrim
-    return $report.Length
-}
-
-# Chat apps cut long pastes (Discord allows about 2,000 characters), so the report can also be saved
-# as a file the user attaches instead. Keeps the 10 newest reports.
+# The report is saved as a file the user attaches: chat apps cut long pastes (Discord allows about 2,000 characters).
+# Keeps the 10 newest reports.
 function Save-BugReportToFile {
     param([string]$FallbackTitle = "ZeroHook Diagnostic Log")
     $report = Get-BugReportText -FallbackTitle $FallbackTitle
@@ -4873,13 +5036,13 @@ function Save-BugReportToFile {
             Write-DiagnosticLog -Level "INFO" -Source "REPORT" -Message "Saved a copy where the signed-in account can open it: $copy" -ForceTrim
         }
     }
-    [void](Open-InExplorer -Path $shown -Select -Hint "Copy Log for Dev copies the same report.")
+    [void](Open-InExplorer -Path $shown -Select)
     return $shown
 }
 
 function Open-LogsFolder {
     if (-not (Test-Path -LiteralPath $LogDir)) { [void][System.IO.Directory]::CreateDirectory($LogDir) }
-    if (Open-InExplorer -Path $LogDir -Hint "Save Report puts a copy of the report on the Desktop of the account that is signed in, and Copy Log for Dev copies it.") {
+    if (Open-InExplorer -Path $LogDir -Hint "Save Report puts a copy of the report on the Desktop of the account that is signed in.") {
         Write-DiagnosticLog -Level "DEBUG" -Source "UI" -Message "Opened logs folder."
     }
 }
@@ -5338,6 +5501,14 @@ function Get-OverlayDLLs {
         }
     }
 
+    # Bonjour's name lookup add-on, only looked for once 'Bonjour' has been ticked
+    $bonjourOn = [bool](Get-BlockBonjour)
+    if ($bonjourOn -or (Test-BonjourEverSet)) {
+        foreach ($bjPath in @(Get-BonjourNspPaths)) {
+            if (Test-Path -LiteralPath $bjPath -PathType Leaf) { & $addFile (Get-Item -LiteralPath $bjPath -ErrorAction SilentlyContinue) }
+        }
+    }
+
     # RTX Dynamic Vibrance plugins from the driver's NGX updates, only looked for once its option has been ticked
     $deepDvcOn = [bool](Get-BlockDeepDvc)
     if ($deepDvcOn -or (Test-DeepDvcEverSet)) {
@@ -5366,6 +5537,7 @@ function Get-OverlayDLLs {
         if (-not $IsBlocked -and -not $amdOvlOn -and (Test-IsAmdOverlayItem $F.Name)) { continue }
         if (-not $IsBlocked -and -not $nvTelOn -and (Test-IsNvTelemetryItem $F.Name)) { continue }
         if (-not $IsBlocked -and -not $deepDvcOn -and (Test-IsDeepDvcItem $F.FullName)) { continue }
+        if (-not $IsBlocked -and -not $bonjourOn -and (Test-IsBonjourItem $F.Name)) { continue }
         [void]$Results.Add([PSCustomObject]@{ Name = $F.Name; FullName = $F.FullName; IsBlocked = $IsBlocked })
         Write-DiagnosticLog -Level "DEBUG" -Source "SCAN" -Message "DLL $($F.Name) | Blocked=$IsBlocked | Size=$($F.Length) | Modified=$($F.LastWriteTime.ToString('yyyy-MM-dd')) | $($F.FullName)"
     }
@@ -5681,6 +5853,57 @@ function Test-DeepDvcInstalled {
 function Test-IsNvTelemetryItem {
     param([string]$Text)
     return (-not [string]::IsNullOrWhiteSpace($Text)) -and ($Text -match '(?i)nvtelemetry(api|bridge)(32|64)\.dll')
+}
+
+# Block Bonjour's name lookup add-on (opt-in). Cached for 10 seconds.
+function Get-BlockBonjour {
+    if ($Script:BonjourSettingCache -and ([DateTime]::UtcNow - $Script:BonjourSettingCache.Time).TotalSeconds -lt 10) {
+        return $Script:BonjourSettingCache.Value
+    }
+    $value = [bool]$DefaultBlockBonjour
+    $s = Read-ZeroHookSettings
+    if ($s -and $s.PSObject.Properties['BlockBonjour']) { $value = [bool]$s.BlockBonjour }
+    $Script:BonjourSettingCache = [PSCustomObject]@{ Value = $value; Time = [DateTime]::UtcNow }
+    return $value
+}
+
+function Set-BlockBonjour {
+    param([bool]$Enabled)
+    Save-ZeroHookSetting -Name 'BlockBonjour' -Value $Enabled
+    $Script:BonjourSettingCache = [PSCustomObject]@{ Value = $Enabled; Time = [DateTime]::UtcNow }
+    Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Block Bonjour set to $Enabled." -ForceTrim
+}
+
+# True once the 'Bonjour' checkbox has been used on this PC
+function Test-BonjourEverSet {
+    $s = Read-ZeroHookSettings
+    return [bool]($s -and $s.PSObject.Properties['BlockBonjour'])
+}
+
+# Bonjour's name lookup add-on: the 64-bit copy, and the 32-bit one that 32-bit programs load
+function Get-BonjourNspPaths {
+    $paths = @("$env:ProgramFiles\Bonjour\mdnsNSP.dll")
+    if (${env:ProgramFiles(x86)}) { $paths += "${env:ProgramFiles(x86)}\Bonjour\mdnsNSP.dll" }
+    return $paths
+}
+
+function Find-BonjourNspFiles {
+    return @(Get-BonjourNspPaths | Where-Object { [System.IO.File]::Exists($_) })
+}
+
+# A target ID, file name or path that is Bonjour's add-on. The files option 'Bonjour' blocks come only from Bonjour's
+# folders (Get-OverlayDLLs).
+function Test-IsBonjourItem {
+    param([string]$Text)
+    return (-not [string]::IsNullOrWhiteSpace($Text)) -and ($Text -match '(?i)(^|[\\|])mdnsnsp\.dll$')
+}
+
+# A loaded module that is one of the files option 'Bonjour' blocks, not a copy with the same name somewhere else
+function Test-IsBonjourNspPath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    foreach ($p in @(Get-BonjourNspPaths)) { if ($Path -ieq $p) { return $true } }
+    return $false
 }
 
 # True once the 'AMD overlay' checkbox has been used on this PC, or AMD overlay was turned on by default
@@ -6440,6 +6663,8 @@ function Invoke-RgbProtectorApply {
     $apps = @(Get-RgbProtectorApps | Where-Object { $Keys -contains $_.Key -and $_.Installed })
     $withSignalRgb = [bool](@($apps | Where-Object { $_.Key -eq "SIGNALRGB" }).Count)
     $running = @()
+    # The blocked services before the apps run (Restore-RgbServiceBlocks)
+    $svcBefore = if ($apps.Count) { Get-BlockedServiceState } else { @{} }
     foreach ($app in $apps) {
         if ($withSignalRgb -and (Test-RgbIcueServiceOnly $app)) {
             Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "$($app.Name): $RgbIcueSkipDetail."
@@ -6526,7 +6751,59 @@ function Invoke-RgbProtectorApply {
         Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "$($r.App.Name): $detail."
         [void]$results.Add([PSCustomObject]@{ Key = $r.App.Key; Name = $r.App.Name; Status = "APPLIED"; Detail = $detail })
     }
+    if (@($running).Count -and $svcBefore.Count) {
+        $ranNames = @($running | Where-Object { -not $_.Failed } | ForEach-Object { $_.App.Name } | Sort-Object -Unique)
+        foreach ($rb in @(Restore-RgbServiceBlocks -Before $svcBefore -AppNames $ranNames)) { [void]$results.Add($rb) }
+    }
     return $results.ToArray()
+}
+
+# "a", "a and b", "a, b and c"
+function Join-NameList {
+    param([string[]]$Names)
+    $list = @($Names | Where-Object { $_ })
+    if ($list.Count -le 2) { return ($list -join " and ") }
+    return (($list[0..($list.Count - 2)] -join ", ") + " and " + $list[-1])
+}
+
+# The blocked services (not on the Exclusions List), and whether each is running: ID -> running
+function Get-BlockedServiceState {
+    $state = @{}
+    try {
+        foreach ($t in @(Get-BlockTargets -Kinds @("SVC") -ExcludedIds @(Get-SavedExclusions))) {
+            if ($t.IsBlocked -and -not $t.IsExcluded) { $state[$t.Id] = ("$($t.RawObject.Status)" -eq "Running") }
+        }
+    } catch { Write-DiagnosticSkip -Source "RGB" -Context "Read the blocked services" -Target "SVC" -ErrorRecord $_ }
+    return $state
+}
+
+# After RGB protector has closed the apps: a service that was blocked before they ran, and that one of them switched back
+# to Automatic or started, is blocked again. ASUS Armoury Crate set ASUS Certificate Service back to Automatic and left
+# ASUS Com Service and AsusFanControlService running (user report, GS 2026-12-04). Returns one result per service.
+function Restore-RgbServiceBlocks {
+    param([hashtable]$Before, [string[]]$AppNames)
+    $out = [System.Collections.Generic.List[object]]::new()
+    $who = if (@($AppNames).Count) { Join-NameList @($AppNames) } else { "the RGB app" }
+    foreach ($t in @(Get-BlockTargets -Kinds @("SVC") -ExcludedIds @(Get-SavedExclusions))) {
+        if ($t.IsExcluded -or -not $Before.ContainsKey($t.Id)) { continue }
+        $runningNow = ("$($t.RawObject.Status)" -eq "Running")
+        $detail = ""
+        if (-not $t.IsBlocked) {
+            $detail = "switched back to $(Get-ServiceStartTypeEffective $t.RawObject) while $who ran, so ZeroHook set it to $(Get-ServiceTargetMode $t.RawObject) again$(if ($runningNow) { ' and stopped it' })"
+        } elseif ($runningNow -and -not $Before[$t.Id]) {
+            $detail = "started while $who ran, so ZeroHook stopped it again"
+        }
+        if (-not $detail) { continue }
+        try {
+            Set-TargetBlocked -Target $t
+            Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "$($t.LogName): $detail."
+            [void]$out.Add([PSCustomObject]@{ Key = "SVC"; Name = $t.LogName; Status = "BLOCKED AGAIN"; Detail = $detail })
+        } catch {
+            $errCtx = Write-DiagnosticError -Source "RGB" -Context "Block a service again after the RGB apps" -Target $t.Id -ErrorRecord $_
+            [void]$out.Add([PSCustomObject]@{ Key = "SVC"; Name = $t.LogName; Status = "FAILED"; Detail = $errCtx })
+        }
+    }
+    return $out.ToArray()
 }
 
 # Windows policy items with their current state
@@ -6897,6 +7174,66 @@ function Test-IsSteamFossilizeItem {
     return (-not [string]::IsNullOrWhiteSpace($Text)) -and ($Text -match '(?i)steam_?fossilize')
 }
 
+# --- CONTROLLERS AND THE STEAM OVERLAY ---
+# A PlayStation, Switch or other non-Xbox controller works in Steam games through Steam Input, and in games that only
+# support Xbox controllers Steam Input needs the Steam overlay (README, Important Notes). With the overlay blocked such
+# a controller can stop working in those games; Xbox controllers keep working. So while one is connected and the overlay
+# is blocked, the activity log says so. Controllers come from Windows' list of HID devices, only the ones connected now
+# (Present; the list also keeps devices connected before): gamepads (usage page 1, usage 5) of any make, and joysticks
+# (usage 4) from Sony or Nintendo, so wheels and flight sticks are left out. XInput devices are skipped: Xbox and
+# compatible controllers carry IG_ in their device ID (what Microsoft's XInput detection checks), and Microsoft's vendor
+# ID is 045E. Sony (054C) and Nintendo (057E) are named. A vendor ID reads VID_054C over USB, VID&0002054C over
+# Bluetooth and VID&02054C over Bluetooth LE. Read at most every 30 seconds.
+function Get-NonXboxControllers {
+    if ($Script:ControllerCache -and ([DateTime]::UtcNow - $Script:ControllerCache.Time).TotalSeconds -lt 30) { return $Script:ControllerCache.Value }
+    $found = [System.Collections.Generic.List[string]]::new()
+    try {
+        foreach ($dev in @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPClass = 'HIDClass' AND Present = TRUE" -OperationTimeoutSec 5 -ErrorAction Stop)) {
+            $id = "$($dev.DeviceID)"
+            if ($id -match '(?i)IG_' -or $id -match '(?i)VID[_&](?:0002|02)?045E(?![0-9A-F])') { continue }
+            $compat = (@($dev.CompatibleID) | Where-Object { $_ }) -join " "
+            $pad = $compat -match '(?i)HID_DEVICE_UP:0001_U:0005(?![0-9A-F])'
+            $stick = $compat -match '(?i)HID_DEVICE_UP:0001_U:0004(?![0-9A-F])'
+            if (-not ($pad -or $stick)) { continue }
+            $kind = if ($id -match '(?i)VID[_&](?:0002|02)?054C(?![0-9A-F])') { "PlayStation" }
+                    elseif ($id -match '(?i)VID[_&](?:0002|02)?057E(?![0-9A-F])') { "Nintendo Switch" }
+                    elseif ($pad) { "non-Xbox" }
+                    else { $null }
+            if ($kind -and -not $found.Contains($kind)) { [void]$found.Add($kind) }
+        }
+    } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Look for connected controllers" -Target "Win32_PnPEntity" -ErrorRecord $_ }
+    # Named ones first, so a mix reads "PlayStation and other non-Xbox controllers"
+    $value = @(@("PlayStation", "Nintendo Switch", "non-Xbox") | Where-Object { $found.Contains($_) })
+    $Script:ControllerCache = [PSCustomObject]@{ Time = [DateTime]::UtcNow; Value = $value }
+    return $value
+}
+
+# Whether the Steam overlay is blocked, going by Steam's overlay DLLs in the last scan. -AfterBlock (right after Block
+# Everything or Block Overlay Hooks Only, before the scan is refreshed): found and not on the Exclusions List.
+function Test-SteamOverlayOff {
+    param([switch]$AfterBlock)
+    $dlls = @(@($Script:ScanData.Dlls) | Where-Object { $_ -and "$($_.Name)" -match '(?i)^GameOverlayRenderer(64)?\.dll$' })
+    if ($dlls.Count -eq 0) { return $false }
+    if ($AfterBlock) {
+        $saved = @(Get-SavedExclusions)
+        return [bool](@($dlls | Where-Object { -not (Test-ItemExcluded -Id "DLL|$($_.FullName)" -ExcludedIds $saved) }).Count)
+    }
+    return [bool](@($dlls | Where-Object { $_.IsBlocked }).Count)
+}
+
+function Add-ControllerTipToLog {
+    param([switch]$AfterBlock, [switch]$NoScroll)
+    try {
+        if (-not (Test-SteamOverlayOff -AfterBlock:$AfterBlock)) { return }
+        $kinds = @(Get-NonXboxControllers)
+        if ($kinds.Count -eq 0) { return }
+        $names = @($kinds | ForEach-Object { if ($_ -eq "non-Xbox" -and $kinds.Count -gt 1) { "other non-Xbox" } else { $_ } })
+        $lead = if ($kinds.Count -eq 1) { "A $($kinds[0]) controller is connected" } else { "$(Join-NameList $names) controllers are connected" }
+        $it = if ($kinds.Count -eq 1) { "it" } else { "they" }
+        Add-Log -Badge "`n[CONTROLLER TIP] " -Message "$lead. In Steam games that only support Xbox controllers, $it work$(if ($kinds.Count -eq 1) { 's' }) through Steam Input, which needs the Steam overlay, and ZeroHook blocks the overlay. If $it stop$(if ($kinds.Count -eq 1) { 's' }) working in a game, keep the Steam overlay: Exclusions List... > Steam overlay > Save Exclusions. Xbox controllers aren't affected." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll:$NoScroll -NoDiag
+    } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Controller tip" -Target "Steam overlay" -ErrorRecord $_ }
+}
+
 # True for an implicit layer ZeroHook blocks: a keyword in its manifest's file name, or Overwolf / Precision X1
 # anywhere in its path (see $BlockedLayerKeywords). Name: the registry value name, the manifest's full path.
 # -AnyFolder: the rule up to 1.2.2, a keyword anywhere in the path (for Get-UnlistedVulkanLayerTargets).
@@ -7057,6 +7394,28 @@ function Get-WindowsGameListEntries {
     return $result.ToArray()
 }
 
+# Whether a program on Windows' game list is gone from this PC: its file is missing while its drive is there.
+# Windows keeps a game on its list after the game is uninstalled. A drive that isn't connected, a network drive and
+# a network path say nothing, so their programs count as there (and nothing is read over the network).
+# DriveCache: the drives already looked at, shared by the calls of one pass.
+function Test-GameListProgramGone {
+    param([string]$ExePath, [hashtable]$DriveCache = $null)
+    try {
+        if ([string]::IsNullOrWhiteSpace($ExePath) -or $ExePath.StartsWith('\\')) { return $false }
+        $root = [System.IO.Path]::GetPathRoot($ExePath)
+        if ([string]::IsNullOrWhiteSpace($root)) { return $false }
+        if ($null -ne $DriveCache -and $DriveCache.ContainsKey($root)) { $checkable = [bool]$DriveCache[$root] }
+        else {
+            $type = (New-Object System.IO.DriveInfo $root).DriveType
+            $checkable = ($type -ne [System.IO.DriveType]::Network -and $type -ne [System.IO.DriveType]::NoRootDirectory -and
+                [System.IO.Directory]::Exists($root))
+            if ($null -ne $DriveCache) { $DriveCache[$root] = $checkable }
+        }
+        if (-not $checkable) { return $false }
+        return (-not [System.IO.File]::Exists($ExePath))
+    } catch { return $false }
+}
+
 # False only when Game Mode is switched off in Windows Settings (Gaming > Game Mode). ZeroHook never changes it.
 function Test-WindowsGameModeOn {
     try {
@@ -7068,7 +7427,8 @@ function Test-WindowsGameModeOn {
 
 # Game Mode in one piece of text, for the log, Auto-Run's log and the bug report: Windows' Game Mode switch, and the
 # programs on Windows' game list by who put them there (Windows itself, by hand in Game Bar or another tool, or
-# ZeroHook). Also how many of ZeroHook's are no longer installed, and how many it noted are gone from the list.
+# ZeroHook). Also how many of those added by hand and of ZeroHook's are no longer on the PC (Test-GameListProgramGone),
+# and how many ZeroHook noted are gone from the list.
 # Entries: the list if it was just read (Get-WindowsGameListEntries); read here otherwise. Changes nothing.
 function Get-GameModeStateText {
     param([object[]]$Entries = $null)
@@ -7077,9 +7437,13 @@ function Get-GameModeStateText {
     try {
         $list = if ($null -ne $Entries) { @($Entries) } else { @(Get-WindowsGameListEntries) }
         $ours = @($list | Where-Object { $_.ByZeroHook })
-        $hand = @($list | Where-Object { $_.ByHand -and -not $_.ByZeroHook }).Count
+        $handList = @($list | Where-Object { $_.ByHand -and -not $_.ByZeroHook })
+        $hand = $handList.Count
         $listText = "$($list.Count) programs (Windows $($list.Count - $ours.Count - $hand), by hand $hand, by ZeroHook $($ours.Count))"
-        $notInstalled = @($ours | Where-Object { -not [System.IO.File]::Exists([string]$_.ExePath) }).Count
+        $drives = @{}
+        $handGone = @($handList | Where-Object { Test-GameListProgramGone -ExePath ([string]$_.ExePath) -DriveCache $drives }).Count
+        if ($handGone -gt 0) { $listText += ", $handGone added by hand no longer installed" }
+        $notInstalled = @($ours | Where-Object { Test-GameListProgramGone -ExePath ([string]$_.ExePath) -DriveCache $drives }).Count
         if ($notInstalled -gt 0) { $listText += ", $notInstalled of ZeroHook's no longer installed" }
         $gone = @(Get-GameModeAddedGuids).Count - $ours.Count
         if ($gone -gt 0) { $listText += ", $gone that ZeroHook added gone from it" }
@@ -8264,6 +8628,50 @@ function Get-NvidiaNgxModuleName {
     return "NVIDIA driver update"
 }
 
+# Other programs' network add-ons: the DLLs that Windows' Winsock catalogs list, which Windows loads into every program
+# that uses the network. A name lookup provider has its path in LibraryPath; a socket provider (a layered provider,
+# LSP) in the first MAX_PATH bytes of PackedCatalogItem, in the system's ANSI code page. The 32-bit catalogs are for
+# 32-bit programs, where %ProgramFiles% means Program Files (x86). Only read, once per session. Maps a path to "name"
+# or "socket". Live DLL Hooks shows these in a group of their own and never blocks them: a program whose socket
+# provider can't load loses its network.
+function Get-WinsockProviderPaths {
+    if ($null -ne $Script:WinsockProviderPaths) { return $Script:WinsockProviderPaths }
+    $map = @{}
+    $root = "HKLM:\SYSTEM\CurrentControlSet\Services\WinSock2\Parameters"
+    try {
+        $params = Get-ItemProperty -LiteralPath $root -ErrorAction Stop
+        $nsCat = if ($params.PSObject.Properties['Current_NameSpace_Catalog']) { [string]$params.Current_NameSpace_Catalog } else { "NameSpace_Catalog5" }
+        $protoCat = if ($params.PSObject.Properties['Current_Protocol_Catalog']) { [string]$params.Current_Protocol_Catalog } else { "Protocol_Catalog9" }
+        foreach ($sub in @("Catalog_Entries64", "Catalog_Entries")) {
+            $is32 = ($sub -eq "Catalog_Entries") -and [Environment]::Is64BitOperatingSystem
+            $entries = [System.Collections.Generic.List[object]]::new()
+            foreach ($k in @(Get-ChildItem -LiteralPath "$root\$nsCat\$sub" -ErrorAction SilentlyContinue)) {
+                $lib = [string]$k.GetValue("LibraryPath", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                if ($lib) { [void]$entries.Add([PSCustomObject]@{ Path = $lib; Kind = "name" }) }
+            }
+            foreach ($k in @(Get-ChildItem -LiteralPath "$root\$protoCat\$sub" -ErrorAction SilentlyContinue)) {
+                $packed = $k.GetValue("PackedCatalogItem")
+                if ($packed -isnot [byte[]] -or $packed.Length -eq 0) { continue }
+                $len = [Array]::IndexOf($packed, [byte]0)
+                if ($len -lt 0 -or $len -gt 260) { $len = [Math]::Min(260, $packed.Length) }
+                if ($len -gt 0) { [void]$entries.Add([PSCustomObject]@{ Path = [Text.Encoding]::Default.GetString($packed, 0, $len); Kind = "socket" }) }
+            }
+            foreach ($e in $entries) {
+                $p = $e.Path.Trim().Trim('"')
+                if ($is32) {
+                    $p = $p -replace '(?i)%ProgramFiles%', ${env:ProgramFiles(x86)} -replace '(?i)%CommonProgramFiles%', ${env:CommonProgramFiles(x86)}
+                }
+                $p = [Environment]::ExpandEnvironmentVariables($p)
+                if ($p -and -not $map.ContainsKey($p)) { $map[$p] = $e.Kind }
+            }
+        }
+    } catch {
+        Write-DiagnosticSkip -Source "LIVEHOOK" -Context "Read Windows' network provider lists" -Target $root -ErrorRecord $_
+    }
+    $Script:WinsockProviderPaths = $map
+    return $map
+}
+
 # Modules that are not on ZeroHook's list but were loaded from outside the game and Windows folders
 # and are not signed by Microsoft or by the game's own publisher
 function Get-UnrecognisedModules {
@@ -8365,9 +8773,19 @@ function Format-AntiCheatText {
 function Get-HookDiskState {
     param([string]$Path, [string]$CategoryId)
     if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
-    if ($OverlayHookCategories -notcontains $CategoryId) { return "" }
     $name = [IO.Path]::GetFileName($Path)
-    if (-not ($TargetDLLs | Where-Object { $_ -ieq $name }) -and -not ($CategoryId -eq "RTSS" -and (Test-IsRtssModulePath $Path))) { return "" }
+    # Bonjour's add-on isn't an overlay, but option 'Bonjour' blocks it the same way
+    $isBonjour = ($CategoryId -eq "Bonjour") -and (Test-IsBonjourNspPath $Path)
+    if (-not $isBonjour) {
+        if ($OverlayHookCategories -notcontains $CategoryId) { return "" }
+        if (-not ($TargetDLLs | Where-Object { $_ -ieq $name }) -and -not ($CategoryId -eq "RTSS" -and (Test-IsRtssModulePath $Path))) { return "" }
+    }
+    if ($isBonjour -and -not (Get-BlockBonjour)) {
+        $optAcl = $null
+        try { $optAcl = Get-Acl -LiteralPath $Path -ErrorAction Stop } catch { Write-DiagnosticSkip -Source "LIVEHOOK" -Context "Read Bonjour DLL state" -Target $Path -ErrorRecord $_ }
+        if ($optAcl) { foreach ($rule in $optAcl.Access) { if (Test-IsEveryoneDenyRule $rule) { return "BLOCKED" } } }
+        return "OPTIONAL"
+    }
     # Steam Fossilize is opt-in: when its setting is off, a loaded copy is expected, not a missed block
     if ((Test-IsSteamFossilizeItem $name) -and -not (Get-BlockSteamFossilize)) {
         $optAcl = $null
@@ -8407,6 +8825,7 @@ function Get-HookDiskState {
 function Get-OptionalHookOptionName {
     param([string]$Path)
     if (Test-IsAmdOverlayItem $Path) { return "AMD overlay" }
+    if (Test-IsBonjourItem $Path) { return "Bonjour" }
     return "Steam Fossilize"
 }
 
@@ -8430,8 +8849,9 @@ function Invoke-BlockLiveHookDll {
     }
     $file = Get-Item -LiteralPath $Path -ErrorAction Stop
     $raw = [PSCustomObject]@{ Name = $file.Name; FullName = $file.FullName; IsBlocked = $false }
+    $dllKind = if (Test-IsBonjourItem $file.Name) { "Network DLL" } else { "Overlay DLL" }
     $target = New-BlockTarget -Id "DLL|$($file.FullName)" -Kind "DLL" -App (Get-AppGroupName "$($file.Name) $($file.FullName)") `
-        -DetailText "[Overlay DLL] $($file.Name)  ($(Hide-Username $file.FullName))" -LogName (Hide-Username $file.FullName) `
+        -DetailText "[$dllKind] $($file.Name)  ($(Hide-Username $file.FullName))" -LogName (Hide-Username $file.FullName) `
         -IsBlocked $false -RawObject $raw -ExcludedIds @(Get-SavedExclusions)
     if ($target.IsExcluded) {
         Add-HookLog -Badge "[$(Get-Date -Format 'HH:mm:ss')] [EXCLUDED] " -Message "$($file.Name) is on the Exclusions List; remove it there first." -BadgeColor "Yellow"
@@ -8588,6 +9008,10 @@ function Get-ProcessHookSnapshot {
                 # A proxy file name (dxgi.dll, version.dll ...) already identified as a specific mod
                 $item.ShortDescription = "$($LiveHookFeatures[$feat].Label) (loaded as $modName)"
             }
+            if ($feat -and $GameComponentHookCategories -contains $feat -and (Test-IsDriverStorePath $modPath)) {
+                # Says why a game component's folder is in Windows (Get-HookModuleOrigin counts it as one)
+                $item.ShortDescription = if ($item.ShortDescription) { "$($item.ShortDescription) (from your graphics driver)" } else { "From your graphics driver" }
+            }
             if ($feat) {
                 if (-not $byFeature.ContainsKey($feat)) { $byFeature[$feat] = [System.Collections.Generic.List[object]]::new() }
                 [void]$byFeature[$feat].Add($item)
@@ -8617,10 +9041,19 @@ function Get-ProcessHookSnapshot {
         try {
             $unrecognised = @(Get-UnrecognisedModules -Modules $allModules.ToArray() -GamePath $GamePath -MatchedKeys $matchedKeys)
             if ($unrecognised.Count -gt 0) {
-                $byFeature["Unrecognised"] = [System.Collections.Generic.List[object]]::new()
+                # Get-UnrecognisedModules writes the full details into Description and a short form into ShortDescription.
+                # Other programs' network add-ons that Windows loads get a group of their own (Get-WinsockProviderPaths).
+                $netAddons = Get-WinsockProviderPaths
                 foreach ($u in $unrecognised) {
-                    # Get-UnrecognisedModules writes the full details into Description and a short form into ShortDescription
-                    [void]$byFeature["Unrecognised"].Add($u)
+                    $group = "Unrecognised"
+                    if ($u.Path -and $netAddons.ContainsKey($u.Path)) {
+                        $group = "NetworkAddon"
+                        $what = if ($netAddons[$u.Path] -eq "name") { "name lookup add-on" } else { "socket add-on" }
+                        $u.ShortDescription = "$what, loaded by Windows - $($u.ShortDescription)"
+                        $u.Description = "$what that Windows loads into programs using the network (Winsock provider) - $($u.Description)"
+                    }
+                    if (-not $byFeature.ContainsKey($group)) { $byFeature[$group] = [System.Collections.Generic.List[object]]::new() }
+                    [void]$byFeature[$group].Add($u)
                 }
             }
         } catch {
@@ -8692,6 +9125,21 @@ function Get-ProcessHookSnapshot {
 # detected, identified, blocked and restored the same way everywhere.
 $AllTargetKinds     = @("DLL", "VULKAN", "GAMEBAR", "SVC", "RUN", "SHORTCUT", "TASK", "REG")
 $OverlayTargetKinds = @("DLL", "VULKAN", "GAMEBAR")
+
+# What Block Overlay Hooks Only blocks, and Auto-Run after it (see AUTO-RUN SCOPE): the overlay DLLs, Vulkan layers
+# and Game Bar capture, and RivaTuner's start with Windows, which goes with its hook DLLs (see Invoke-BlockTargets).
+# -RtssHooks: the targets looked at include RivaTuner's hook DLLs (Test-HasRtssHookTargets).
+function Test-OverlayHooksTarget {
+    param($Target, [bool]$RtssHooks = $false)
+    if (-not $Target) { return $false }
+    if ($OverlayTargetKinds -contains [string]$Target.Kind) { return $true }
+    return [bool]($RtssHooks -and [string]$Target.App -eq "RTSS / RIVATUNER" -and @("RUN", "SHORTCUT", "TASK") -contains [string]$Target.Kind)
+}
+
+function Test-HasRtssHookTargets {
+    param($Targets)
+    return [bool](@($Targets | Where-Object { $_ -and $_.Kind -eq "DLL" -and $_.App -eq "RTSS / RIVATUNER" }).Count)
+}
 $BlockBadges   = @{ DLL = "BLOCKED DLL"; VULKAN = "DISABLED VULKAN"; GAMEBAR = "DISABLED"; SVC = "MANUAL"; RUN = "DISABLED RUN"; SHORTCUT = "MOVED SHORTCUT"; TASK = "DISABLED TASK"; REG = "TURNED OFF" }
 $RestoreBadges = @{ DLL = "RESTORED DLL"; VULKAN = "ENABLED VULKAN"; GAMEBAR = "ENABLED"; SVC = "AUTO / STARTED"; RUN = "ENABLED RUN"; SHORTCUT = "RESTORED SHORTCUT"; TASK = "ENABLED TASK"; REG = "RESTORED SETTING" }
 
@@ -8717,9 +9165,34 @@ function New-BlockTarget {
     return [PSCustomObject]@{
         Id = $Id; Kind = $Kind; App = $App; DetailText = $DetailText; LogName = $LogName
         IsBlocked = [bool]$IsBlocked; IsExcluded = [bool]$isExcluded; RawObject = $RawObject
-        # Set by Get-BlockTargets when a service is kept only because its app still starts with Windows
+        # Set by Get-BlockTargets when an item is kept only because of another one: a service whose app still starts
+        # with Windows, or RivaTuner's start with Windows while its hook DLLs are kept. KeptWhy is the log's label
+        # for the second (Get-KeptLabel).
         KeptWith = $null
+        KeptWhy = $null
     }
+}
+
+# RivaTuner Statistics Server (RTSS) loads its hook DLL itself: started while RTSSHooks.dll is blocked it shows
+# "Cannot load RTSSHooks.dll library!" (a user's report, GS 2026-12-04), and its FPS counter and frame limiter can't
+# work. So its own start with Windows (the RTSS task its 'Start with Windows' option makes, found by the words "rtss"
+# and "rivatuner") is blocked together with its hook DLLs, also by Block Overlay Hooks Only, and kept while one of the
+# hook DLLs is on the Exclusions List: keeping RTSS's hooks means RTSS is in use.
+$RtssHookDllRegex = '(?i)\\rtsshooks[^\\]*\.dll$'
+$RtssKeptLabel = "KEPT - RTSS IS ON YOUR EXCLUSIONS LIST"
+function Test-RtssHookExcluded {
+    param([string[]]$ExcludedIds)
+    foreach ($id in @($ExcludedIds)) {
+        if ("$id" -like "DLL|*" -and "$id".Substring(4) -match $RtssHookDllRegex) { return $true }
+    }
+    return $false
+}
+
+# RivaTuner's startup entry, shortcut or task, from its ID (TASK|\RTSS, RUN|<key>|<name>, SHORTCUT|<folder>|<name>)
+function Test-IsRtssStartupId {
+    param([string]$Id)
+    if ("$Id" -notmatch '^(TASK|RUN|SHORTCUT)\|') { return $false }
+    return ((Get-AppGroupName ("$Id" -split '\|')[-1]) -eq "RTSS / RIVATUNER")
 }
 
 # Groups that are categories, not one vendor's app: keeping one startup entry there must not keep other services
@@ -8753,9 +9226,11 @@ function Get-BlockTargets {
             if ((-not $IncludeOptional) -and (Test-IsAmdOverlayItem $f.Name) -and -not (Get-BlockAmdOverlay)) { continue }
             if ((-not $IncludeOptional) -and (Test-IsNvTelemetryItem $f.Name) -and -not (Get-BlockNvTelemetry)) { continue }
             if ((-not $IncludeOptional) -and (Test-IsDeepDvcItem $f.FullName) -and -not (Get-BlockDeepDvc)) { continue }
+            if ((-not $IncludeOptional) -and (Test-IsBonjourItem $f.Name) -and -not (Get-BlockBonjour)) { continue }
             $dllApp = Get-AppGroupName "$($f.Name) $($f.FullName)"
+            $dllKind = if (Test-IsBonjourItem $f.Name) { "Network DLL" } else { "Overlay DLL" }
             [void]$list.Add((New-BlockTarget -Id "DLL|$($f.FullName)" -Kind "DLL" -App $dllApp `
-                -DetailText "[Overlay DLL] $($f.Name)  ($(Hide-Username $f.FullName))" -LogName (Hide-Username $f.FullName) `
+                -DetailText "[$dllKind] $($f.Name)  ($(Hide-Username $f.FullName))" -LogName (Hide-Username $f.FullName) `
                 -IsBlocked $f.IsBlocked -RawObject $f -ExcludedIds $ExcludedIds))
         }
     }
@@ -8807,6 +9282,17 @@ function Get-BlockTargets {
             [void]$list.Add((New-BlockTarget -Id "REG|$($pol.Id)" -Kind "REG" -App $pol.App `
                 -DetailText "[$(Get-PolicyItemKindLabel $pol)] $($pol.Name)" -LogName $pol.Name `
                 -IsBlocked $pol.IsBlocked -RawObject $pol -ExcludedIds $ExcludedIds))
+        }
+    }
+    # RivaTuner's start with Windows stays while one of its hook DLLs is on the Exclusions List (Test-RtssHookExcluded)
+    if (@($list | Where-Object { $_.App -eq "RTSS / RIVATUNER" -and $_.Kind -in @("TASK", "RUN", "SHORTCUT") -and -not $_.IsExcluded }).Count -and
+        (Test-RtssHookExcluded -ExcludedIds $ExcludedIds)) {
+        foreach ($t in $list) {
+            if ($t.App -ne "RTSS / RIVATUNER" -or $t.Kind -notin @("TASK", "RUN", "SHORTCUT") -or $t.IsExcluded) { continue }
+            $t.IsExcluded = $true
+            $t.KeptWith = $t.App
+            $t.KeptWhy = $RtssKeptLabel
+            $t.DetailText = "$($t.DetailText)  - kept: RivaTuner's hook DLLs are on your Exclusions List"
         }
     }
     if ($Kinds -contains "SVC") {
@@ -9462,8 +9948,16 @@ function Get-RestoreBadge {
 # For the log line of a kept service that is put back: how. Asked before the restore, which takes the item out of the record.
 function Get-KeptServiceRestoreText {
     param($Target)
+    if ($Target.Kind -ne "SVC") { return "switched back on" }
     try { if ("$(Get-RestoreBadge -Target $Target)" -like "MANUAL*") { return "set back to Manual, as it was before ZeroHook" } } catch { }
     return "set back to automatic"
+}
+
+# The log's label for an item kept with another one (Get-BlockTargets: KeptWith, KeptWhy)
+function Get-KeptLabel {
+    param($Target)
+    if ($Target.PSObject.Properties['KeptWhy'] -and $Target.KeptWhy) { return [string]$Target.KeptWhy }
+    return "KEPT - APP STARTS WITH WINDOWS"
 }
 
 # One line about the record for the log and bug reports. Doesn't start the record.
@@ -9716,6 +10210,24 @@ function Restore-AmdOverlayTargets {
         } catch {
             $errCtx = Write-DiagnosticError -Source "AMD" -Context "Restore DLL" -Target $t.Id -ErrorRecord $_
             if (-not $Quiet) { Add-Log -Badge "[FAILED RESTORE][AMD] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag }
+        }
+    }
+    return $restored
+}
+
+# With 'Bonjour' unticked, Bonjour's add-on blocked earlier is put back
+function Restore-BonjourTargets {
+    param([switch]$Quiet)
+    $restored = 0
+    $targets = @(Get-BlockTargets -Kinds @("DLL") -IncludeOptional | Where-Object { $_.IsBlocked -and (Test-IsBonjourItem $_.Id) -and (Test-TargetChangedByZeroHook -Target $_) })
+    foreach ($t in $targets) {
+        try {
+            if (Set-TargetRestored -Target $t) { $restored++ }
+            Write-DiagnosticLog -Level "INFO" -Source "BONJOUR" -Message "Restored, Bonjour blocking is off: $($t.LogName)"
+            if (-not $Quiet) { Add-Log -Badge "[RESTORED][BONJOUR] " -Message $t.LogName -BadgeColor "Cyan" -NoScroll -NoDiag }
+        } catch {
+            $errCtx = Write-DiagnosticError -Source "BONJOUR" -Context "Restore DLL" -Target $t.Id -ErrorRecord $_
+            if (-not $Quiet) { Add-Log -Badge "[FAILED RESTORE][BONJOUR] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag }
         }
     }
     return $restored
@@ -10843,10 +11355,97 @@ function Get-DefenderReportData {
     return $data
 }
 
+# --- A GAME'S OWN PROGRAM AND ITS LAUNCHER ---
+# Many games start through a small program that only starts the game's real program, and Windows turns Game Mode on
+# per program (see WINDOWS' GAME LIST), so the Game Mode list and the Defender Exclusions tab need the real one:
+#  - Unreal Engine: <game>\<Name>.exe starts <game>\<Project>\Binaries\Win64\<Project>-Win64-Shipping.exe
+#    (RuneScape: Dragonwilds: RSDragonwilds.exe and RSDragonwilds\Binaries\Win64\RSDragonwilds-Win64-Shipping.exe)
+#  - a small program with the file name of a much larger one deeper in the folder (Phantom Blade Zero: PBZ.exe in the
+#    game's folder starts platform\steam\PBZ.exe, about 500 MB)
+#  - launcher in its file or folder name (DOOM Eternal's launcher\idTechLauncher.exe, larger than the game itself)
+
+# The program of an Unreal Engine game: in <game>\<Project>\Binaries\Win64 (WinGDK for Xbox app builds, Win32 for old
+# 32-bit ones), next to the Engine folder that Unreal games have. A *-Shipping.exe first, otherwise the largest program
+# there; "" when the folder isn't laid out that way. Engine itself (Unreal's own tools) is skipped.
+function Get-UnrealProjectProgram {
+    param([string]$GameFolder)
+    $root = Normalize-DefenderPath $GameFolder
+    if ([string]::IsNullOrWhiteSpace($root) -or -not [System.IO.Directory]::Exists([System.IO.Path]::Combine($root, "Engine"))) { return "" }
+    $best = ""
+    $bestShipping = $false
+    $bestSize = -1L
+    try {
+        foreach ($sub in [System.IO.Directory]::EnumerateDirectories($root)) {
+            if ([System.IO.Path]::GetFileName($sub) -ieq "Engine") { continue }
+            foreach ($platform in @("Win64", "WinGDK", "Win32")) {
+                $bin = [System.IO.Path]::Combine($sub, "Binaries", $platform)
+                if (-not [System.IO.Directory]::Exists($bin)) { continue }
+                foreach ($file in [System.IO.Directory]::EnumerateFiles($bin, "*.exe")) {
+                    $name = [System.IO.Path]::GetFileName($file)
+                    if ($name -match $Script:DefenderExcludedExeSkipPattern) { continue }
+                    $shipping = $name -match '(?i)-Win(64|32|GDK)-Shipping\.exe$'
+                    $size = 0L
+                    try { $size = (New-Object System.IO.FileInfo($file)).Length } catch { }
+                    if (($shipping -and -not $bestShipping) -or ($shipping -eq $bestShipping -and $size -gt $bestSize)) {
+                        $best = $file
+                        $bestShipping = $shipping
+                        $bestSize = $size
+                    }
+                }
+            }
+        }
+    } catch { }
+    return (Normalize-DefenderPath $best)
+}
+
+# True for a program in a game's folder that only starts the game (see above): launcher in its file or folder name, or
+# a program under 10 MB right in the game's folder, not a Unity game's (those run next to UnityPlayer.dll), when the
+# folder has an Unreal Engine game's program (Get-UnrealProjectProgram) or a program of 10 MB or more with the same
+# file name. Found: Get-DetectedGameExecutables' list of the folder when it was read already (otherwise it is read
+# only when needed, once per session). UnrealProgram: Get-UnrealProjectProgram's answer when it was looked up already.
+function Test-GameLauncherProgram {
+    param([string]$ExePath, [string]$GameFolder, $Found = $null, $UnrealProgram = $null)
+    $exe = Normalize-DefenderPath $ExePath
+    $root = Normalize-DefenderPath $GameFolder
+    if ([string]::IsNullOrWhiteSpace($exe) -or [string]::IsNullOrWhiteSpace($root) -or
+        -not $exe.StartsWith($root + '\', [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+    $rel = $exe.Substring($root.Length + 1)
+    $name = [System.IO.Path]::GetFileName($exe)
+    if ($name -match '(?i)-Win(64|32|GDK)-Shipping\.exe$') { return $false }
+    if ($rel -match '(?i)launcher') { return $true }
+    if ($rel.Contains('\')) { return $false }
+    try {
+        $file = New-Object System.IO.FileInfo($exe)
+        if ($file.Exists -and $file.Length -ge 10MB) { return $false }
+        if ([System.IO.File]::Exists([System.IO.Path]::Combine($root, "UnityPlayer.dll"))) { return $false }
+        if ($null -eq $UnrealProgram) { $UnrealProgram = Get-UnrealProjectProgram -GameFolder $root }
+        if ($UnrealProgram) { return $true }
+        if ($null -eq $Found) { $Found = @(Get-GameExecutablesOnce -GamePath $root) }
+        foreach ($f in @($Found)) {
+            if ($f -and $f.SizeMB -ge 10 -and ([string]$f.Name) -ieq $name -and
+                -not ([string]$f.FullPath).Equals($exe, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+    } catch { }
+    return $false
+}
+
+# Get-DetectedGameExecutables for a game's folder, read once per session and shared by the Game Mode list and the
+# Defender Exclusions tab ($Script:DefenderGameExeCache; Rescan Games forgets it)
+function Get-GameExecutablesOnce {
+    param([string]$GamePath)
+    $path = Normalize-DefenderPath $GamePath
+    if ($null -eq $Script:DefenderGameExeCache) { $Script:DefenderGameExeCache = @{} }
+    $key = $path.ToLowerInvariant()
+    if (-not $Script:DefenderGameExeCache.ContainsKey($key)) { $Script:DefenderGameExeCache[$key] = @(Get-DetectedGameExecutables -GamePath $path) }
+    return @($Script:DefenderGameExeCache[$key] | Where-Object { $_ })
+}
+
 # Scans a game's install folder for candidate game executables (.exe), skipping installers, crash handlers and redistributables.
-# The most likely one comes first. A launcher (launcher in its file name or in a folder name below the game's folder)
-# comes after every other program, whatever its size: DOOM Eternal's launcher\idTechLauncher.exe is larger than the
-# game itself, so by size alone the Game Mode list and the Defender Exclusions tab took the launcher.
+# The most likely one comes first. A launcher (Test-GameLauncherProgram: launcher in its file or folder name, an Unreal
+# Engine game's starter, or a small program named like a much larger one) comes after every other program, whatever
+# its size: by size alone the Game Mode list and the Defender Exclusions tab took DOOM Eternal's launcher. An Unreal
+# Engine game's program (Get-UnrealProjectProgram) is added when the folder has too many folders for the walk to get
+# there.
 function Get-DetectedGameExecutables {
     param(
         [string]$GamePath,
@@ -10857,6 +11456,32 @@ function Get-DetectedGameExecutables {
     if ([string]::IsNullOrWhiteSpace($root) -or -not [System.IO.Directory]::Exists($root)) { return @() }
 
     $results = [System.Collections.Generic.List[object]]::new()
+    # One program. Its score: its size in MB, plus 500 for an Unreal game's *-Shipping.exe, 60 right in the game's
+    # folder or 35 in a bin or binaries folder right below it, minus 20 for a settings or benchmark tool.
+    $addProgram = {
+        param([string]$File, [int]$Depth)
+        $name = [System.IO.Path]::GetFileName($File)
+        if ([string]::IsNullOrWhiteSpace($name) -or $name -match $Script:DefenderExcludedExeSkipPattern) { return }
+        $sizeBytes = 0L
+        try { $sizeBytes = (New-Object System.IO.FileInfo($File)).Length } catch {}
+        $sizeMb = [Math]::Round($sizeBytes / 1MB, 1)
+        $rel = if ($File.Length -gt $root.Length + 1) { $File.Substring($root.Length + 1) } else { $name }
+
+        $score = [double]$sizeMb
+        if ($name -match '(?i)-Win(64|32|GDK)-Shipping\.exe$') { $score += 500 }
+        elseif ($Depth -eq 0) { $score += 60 }
+        elseif ($rel -match '(?i)^(bin|binaries|x64|win64)\\') { $score += 35 }
+        if ($name -match '(?i)(config|settings|benchmark)') { $score -= 20 }
+
+        [void]$results.Add([PSCustomObject]@{
+            Name         = $name
+            FullPath     = (Normalize-DefenderPath $File)
+            RelativePath = $rel
+            SizeMB       = $sizeMb
+            Score        = $score
+            IsLauncher   = ($rel -match '(?i)launcher')
+        })
+    }
     $queue = New-Object 'System.Collections.Generic.Queue[object]'
     $queue.Enqueue([PSCustomObject]@{ Path = $root; Depth = 0 })
     $visited = 0
@@ -10868,30 +11493,7 @@ function Get-DetectedGameExecutables {
         $depth = $node.Depth
 
         try {
-            foreach ($file in [System.IO.Directory]::EnumerateFiles($dir, "*.exe")) {
-                $name = [System.IO.Path]::GetFileName($file)
-                if ([string]::IsNullOrWhiteSpace($name)) { continue }
-                if ($name -match $Script:DefenderExcludedExeSkipPattern) { continue }
-                $sizeBytes = 0L
-                try { $sizeBytes = (New-Object System.IO.FileInfo($file)).Length } catch {}
-                $sizeMb = [Math]::Round($sizeBytes / 1MB, 1)
-                $rel = if ($file.Length -gt $root.Length + 1) { $file.Substring($root.Length + 1) } else { $name }
-
-                $score = [double]$sizeMb
-                if ($name -match '(?i)-Win(64|32|GDK)-Shipping\.exe$') { $score += 500 }
-                elseif ($depth -eq 0) { $score += 60 }
-                elseif ($rel -match '(?i)^(bin|binaries|x64|win64)\\') { $score += 35 }
-                if ($name -match '(?i)(config|settings|benchmark)') { $score -= 20 }
-
-                [void]$results.Add([PSCustomObject]@{
-                    Name         = $name
-                    FullPath     = (Normalize-DefenderPath $file)
-                    RelativePath = $rel
-                    SizeMB       = $sizeMb
-                    Score        = $score
-                    IsLauncher   = ($rel -match '(?i)launcher')
-                })
-            }
+            foreach ($file in [System.IO.Directory]::EnumerateFiles($dir, "*.exe")) { & $addProgram $file $depth }
         } catch {}
 
         if ($depth -lt $MaxDepth) {
@@ -10903,6 +11505,14 @@ function Get-DetectedGameExecutables {
                 }
             } catch {}
         }
+    }
+
+    $unreal = Get-UnrealProjectProgram -GameFolder $root
+    if ($unreal -and -not @($results | Where-Object { ([string]$_.FullPath).Equals($unreal, [System.StringComparison]::OrdinalIgnoreCase) }).Count) {
+        & $addProgram $unreal ($unreal.Substring($root.Length + 1).Split('\').Count - 1)
+    }
+    foreach ($r in $results) {
+        if (-not $r.IsLauncher) { $r.IsLauncher = [bool](Test-GameLauncherProgram -ExePath $r.FullPath -GameFolder $root -Found $results -UnrealProgram $unreal) }
     }
 
     return @($results | Sort-Object @{ Expression = { $_.IsLauncher } }, @{ Expression = { $_.Score }; Descending = $true }, @{ Expression = { $_.SizeMB }; Descending = $true }, Name)
@@ -11167,6 +11777,7 @@ function Get-OptionsSnapshotText {
         @("AMD overlay", { Get-BlockAmdOverlay }),
         @("AMD Software", { Get-BlockAmdSoftware }),
         @("AMD External Events", { Get-BlockAmdEvents }),
+        @("Bonjour", { Get-BlockBonjour }),
         @("NZXT CAM", { Get-BlockNzxtCam }),
         @("Check for updates", { Get-CheckForUpdates }),
         @("Install updates", { Get-AutoInstallUpdates })
@@ -11185,6 +11796,7 @@ function Get-OptionsSnapshotText {
     } catch { $parts.Add("RGB protector=?") }
     try { $parts.Add("Game Mode list added=$(@(Get-GameModeAddedGuids).Count)") } catch { $parts.Add("Game Mode list added=?") }
     try { $parts.Add("Auto-Run turned off by user=$(if (Get-AutoRunOffByUser) { 'yes' } else { 'no' })") } catch {}
+    try { $parts.Add("Auto-Run re-applies=$(if ((Get-AutoRunScope) -eq 'OverlaysOnly') { 'overlay hooks only' } else { 'everything' })") } catch {}
     try { $parts.Add("Exclusions=$(@(Get-SavedExclusions).Count)") } catch {}
     try { $parts.Add("Undo record=$(Get-UndoRecordSummary)") } catch {}
     try {
@@ -11273,7 +11885,12 @@ if ($AutoBlock) {
     $reapplied = 0
     $abStage = "start"
     $abWhat = if ($AfterUpdate) { "after Auto-Run updated to v$AppDisplayVersion, " } else { "" }
-    Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Starting scheduled AutoBlock run ($($abWhat)respecting exclusions). User context: $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)$(if ($Script:UserContext.Other) { ", working for $(if ($Script:UserContext.Account) { $Script:UserContext.Account } else { $Script:UserContext.Sid })" })" -ForceTrim
+    # After Block Overlay Hooks Only, a run blocks only what that button blocks (see AUTO-RUN SCOPE)
+    $abOverlaysOnly = ((Get-AutoRunScope) -eq "OverlaysOnly")
+    $abRtssHooks = $false
+    $leftAlone = 0
+    $abScopeText = if ($abOverlaysOnly) { "; overlay hooks only, as the last Block was Block Overlay Hooks Only" } else { "" }
+    Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Starting scheduled AutoBlock run ($($abWhat)respecting exclusions$abScopeText). User context: $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)$(if ($Script:UserContext.Other) { ", working for $(if ($Script:UserContext.Account) { $Script:UserContext.Account } else { $Script:UserContext.Sid })" })" -ForceTrim
     try {
         $abStage = "check NVIDIA telemetry block"
         [void](Repair-NvTelemetryBlocks)
@@ -11290,6 +11907,8 @@ if ($AutoBlock) {
         $abStage = "find targets"
         $abTargets = @(Get-BlockTargets -ExcludedIds $ExcludedIds)
         Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Found $($abTargets.Count) target(s); $(@($abTargets | Where-Object { $_.IsBlocked }).Count) already blocked, $(@($abTargets | Where-Object { $_.IsExcluded }).Count) excluded."
+        # RivaTuner's start with Windows goes with its hook DLLs, as with Block Overlay Hooks Only
+        if ($abOverlaysOnly) { $abRtssHooks = Test-HasRtssHookTargets $abTargets }
         # Game Mode isn't changed by Auto-Run; the line shows, sign-in by sign-in, whether the games ZeroHook added stay listed
         try { Write-DiagnosticLog -Level "INFO" -Source "GAMEMODE" -Message "Game Mode: $(Get-GameModeStateText)" }
         catch { Write-DiagnosticSkip -Source "GAMEMODE" -Context "Write Game Mode's state to Auto-Run's log" -Target "GameConfigStore" -ErrorRecord $_ }
@@ -11323,6 +11942,12 @@ if ($AutoBlock) {
             if ($amdRestored) { Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "AMD overlay blocking is off; restored $amdRestored DLL(s) blocked earlier." }
             $abStage = "apply blocks"
         }
+        if (-not (Get-BlockBonjour) -and (Test-BonjourEverSet)) {
+            $abStage = "restore Bonjour"
+            $bjRestored = Restore-BonjourTargets -Quiet
+            if ($bjRestored) { Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Bonjour blocking is off; restored $bjRestored DLL(s) blocked earlier." }
+            $abStage = "apply blocks"
+        }
         if (Test-ArmouryCrateSeInstalled) {
             $abStage = "keep Armoury Crate SE"
             $acseRestored = Restore-ArmouryCrateSeKept -Quiet
@@ -11331,22 +11956,28 @@ if ($AutoBlock) {
         }
         foreach ($t in $abTargets) {
             if ($t.Kind -eq "SHORTCUT" -and $t.IsBlocked) { continue }
-            # A kept service is only put back when ZeroHook switched it off; one that was already Manual stays as its app set it
+            # A kept item (Get-KeptLabel) is only put back when ZeroHook switched it off; one that was already off stays as its app set it
             if ($t.KeptWith -and $t.IsBlocked -and (Test-TargetChangedByZeroHook -Target $t)) {
                 $skippedCount++
                 try {
                     $keptHow = Get-KeptServiceRestoreText -Target $t
                     [void](Set-TargetRestored -Target $t)
-                    Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "[KEPT - APP STARTS WITH WINDOWS] $($t.Kind) | $($t.App) | $($t.LogName) - $keptHow"
+                    Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "[$(Get-KeptLabel $t)] $($t.Kind) | $($t.App) | $($t.LogName) - $keptHow"
                 } catch {
                     $errCount++
-                    [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "Restore kept service" -Target $t.Id -ErrorRecord $_)
+                    [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "Restore kept item" -Target $t.Id -ErrorRecord $_)
                 }
+                continue
+            }
+            # After Block Overlay Hooks Only, services, startup apps, tasks and settings stay as they are. Kept items
+            # are still put back above: that undoes an earlier block and blocks nothing.
+            if ($abOverlaysOnly -and -not (Test-OverlayHooksTarget -Target $t -RtssHooks $abRtssHooks)) {
+                $leftAlone++
                 continue
             }
             if ($t.IsExcluded) {
                 $skippedCount++
-                $why = if ($t.KeptWith) { "KEPT - APP STARTS WITH WINDOWS" } else { "SKIPPED - EXCLUDED" }
+                $why = if ($t.KeptWith) { Get-KeptLabel $t } else { "SKIPPED - EXCLUDED" }
                 Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "[$why] $($t.Kind) | $($t.LogName)"
                 continue
             }
@@ -11375,11 +12006,13 @@ if ($AutoBlock) {
                 [void](Write-DiagnosticError -Source "AUTOBLOCK" -Context "Block $($t.Kind)" -Target $t.Id -ErrorRecord $_)
             }
         }
-        # Secure DNS in the browsers ZeroHook set policies on (logged by Sync-BrowserSecureDns)
-        [void](Sync-BrowserSecureDns)
+        # Secure DNS in the browsers ZeroHook set policies on (logged by Sync-BrowserSecureDns). Not after Block Overlay
+        # Hooks Only, which leaves Windows and browser settings alone, as that button does.
+        if (-not $abOverlaysOnly) { [void](Sync-BrowserSecureDns) }
         # RGB protector last: the blocks above take about 2 seconds, so Steam's Vulkan layers and the rest are off
         # before the apps get their 20-45 seconds. The apps start their own (now Manual) services, set the lighting,
-        # and are closed again with those services, which stay Manual.
+        # and are closed again with those services, which stay Manual. A blocked service an app switched back on or
+        # started is blocked again afterwards (Restore-RgbServiceBlocks).
         if ((Get-RgbProtectorEnabled) -and -not $AfterUpdate) {
             $abStage = "RGB protector"
             try {
@@ -11401,7 +12034,7 @@ if ($AutoBlock) {
         if ($AfterUpdate -and $abExitCode -ne 1) {
             Write-DiagnosticLog -Level "INFO" -Source "AUTOBLOCK" -Message "Applied $newlyBlocked new block(s) from the update to v$AppDisplayVersion." -ForceTrim
         }
-        Write-DiagnosticLog -Level $finalLevel -Source "AUTOBLOCK" -Message "Completed scheduled AutoBlock run in $($abSw.ElapsedMilliseconds)ms (Result: $outcome, Newly blocked: $newlyBlocked, Re-applied: $reapplied, Excluded skipped: $skippedCount, Errors: $errCount, ExitCode: $abExitCode)." -ForceTrim
+        Write-DiagnosticLog -Level $finalLevel -Source "AUTOBLOCK" -Message "Completed scheduled AutoBlock run in $($abSw.ElapsedMilliseconds)ms (Result: $outcome, Newly blocked: $newlyBlocked, Re-applied: $reapplied, Excluded skipped: $skippedCount$(if ($abOverlaysOnly) { ", Left alone (overlay hooks only): $leftAlone" }), Errors: $errCount, ExitCode: $abExitCode)." -ForceTrim
     }
     # Keeps Auto-Run's own copy up to date (see Invoke-AutoRunUpdate). When a new version was installed it runs
     # straight away, so its new blocks apply from this sign-in. Not after an update run, so it never loops.
@@ -11438,6 +12071,22 @@ try {
     [System.Windows.Controls.ToolTipService]::ShowDurationProperty.OverrideMetadata(
         [System.Windows.FrameworkElement], (New-Object System.Windows.FrameworkPropertyMetadata([int]30000)))
 } catch { Write-DiagnosticSkip -Source "UI" -Context "Lengthen tooltip duration" -Target "ToolTipService" -ErrorRecord $_ }
+# ... and open a little sooner, so they aren't missed: 300 ms after the pointer stops on an item (WPF otherwise waits for
+# Windows' hover time, 400 ms by default; 200 ms felt too quick), and straight away for the next item when the pointer
+# gets there within 200 ms. The links in the activity log (Hyperlinks are content elements, not FrameworkElements) get
+# the same timing.
+foreach ($tipType in @([System.Windows.FrameworkElement], [System.Windows.FrameworkContentElement])) {
+    try {
+        [System.Windows.Controls.ToolTipService]::InitialShowDelayProperty.OverrideMetadata(
+            $tipType, (New-Object System.Windows.FrameworkPropertyMetadata([int]300)))
+        [System.Windows.Controls.ToolTipService]::BetweenShowDelayProperty.OverrideMetadata(
+            $tipType, (New-Object System.Windows.FrameworkPropertyMetadata([int]200)))
+        if ($tipType -eq [System.Windows.FrameworkContentElement]) {
+            [System.Windows.Controls.ToolTipService]::ShowDurationProperty.OverrideMetadata(
+                $tipType, (New-Object System.Windows.FrameworkPropertyMetadata([int]30000)))
+        }
+    } catch { Write-DiagnosticSkip -Source "UI" -Context "Open tooltips sooner" -Target "$($tipType.Name)" -ErrorRecord $_ }
+}
 Add-Type -AssemblyName WindowsBase
 Add-Type -AssemblyName System.Windows.Forms
 
@@ -12047,8 +12696,6 @@ $ThemeResources
                             <TextBlock Text="For bug reports. GS may ask you for these." FontSize="11" Foreground="#6B7280" Margin="0,2,0,10"/>
                             <Button x:Name="BtnSaveBugReport" Content="Save Report" Foreground="#4ADE80" Margin="0,0,0,6" HorizontalContentAlignment="Left" Padding="12,5"
                                     ToolTip="Save the bug report as a .txt file to attach in Discord or email (long pastes get cut off)"/>
-                            <Button x:Name="BtnCopyBugReport" Content="Copy Log for Dev" Foreground="#4ADE80" Margin="0,0,0,6" HorizontalContentAlignment="Left" Padding="12,5"
-                                    ToolTip="Copy the bug report to the clipboard. For Discord, use Save Report and attach the file instead."/>
                             <Button x:Name="BtnOpenLogs" Content="Open Logs" Margin="0,0,0,6" HorizontalContentAlignment="Left" Padding="12,5" ToolTip="Open the ZeroHook logs folder"/>
                             <Button x:Name="BtnDebugMode" Content="Debug Mode" Foreground="#FACC15" HorizontalContentAlignment="Left" Padding="12,5"/>
                         </StackPanel>
@@ -12173,9 +12820,9 @@ $ThemeResources
                             <CheckBox x:Name="ChkBlockTelemetry" Content="Telemetry" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block telemetry: turns off things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry tasks, HP Insights Analytics, Lenovo's Universal Device Client (set to Manual), the AMD User Experience Program, AppsFlyer tracking IDs left in the startup list, and Windows' own feedback and Customer Experience Improvement Program tasks and tips and promotions tasks. For your account it also turns off suggested apps Windows installs by itself and the 'finish setting up your device' and welcome screens after updates. Nothing else changes. On by default."/>
                             <CheckBox x:Name="ChkBlockWindows" Content="Windows extras" VerticalAlignment="Center" Margin="16,0,0,0"
-                                      ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, sets Downloaded Maps Manager to Manual, the Widgets board and news feed, Phone Link running in the background, Microsoft Teams and the Microsoft Start feed app starting with Windows, and the Microsoft Edge WebView2 processes Windows Search keeps running (Windows 11). Widgets and Phone Link changes take effect after you sign out, the Search change after a restart. On by default; updating from an earlier version keeps your setting."/>
+                                      ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, sets Downloaded Maps Manager to Manual, the Widgets board and news feed, Phone Link running in the background, Microsoft Teams and the Microsoft Start feed app starting with Windows, Bing web results in Windows Search, and the Microsoft Edge WebView2 processes Windows Search keeps running (Windows 11). Widgets, Phone Link and the web results change after you sign out, the WebView2 processes stop after a restart. On by default; updating from an earlier version keeps your setting."/>
                             <CheckBox x:Name="ChkBlockUpdaters" Content="Updaters" VerticalAlignment="Center" Margin="16,0,0,0"
-                                      ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's and Zen Browser's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet, Vivaldi, Visual Studio, Java, HidHide, FxSound and Gyazo updaters, GIGABYTE's OnFly X3D installer, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's and Cloudflare WARP's updater services and Autodesk Access. Office still updates from File > Account. Firefox and Opera still update when opened; Chrome and Edge stop checking in the background (open their About page to update). Also stops the motherboard's BIOS installing apps such as GIGABYTE Update Service or Armoury Crate at every start (WPBT, from the next restart; leave this off on a laptop with anti-theft software), and stops Windows installing companion apps by itself when you plug in a device, such as LG's monitor app with its McAfee ads (drivers still install). Off by default."/>
+                                      ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's and Zen Browser's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet, Vivaldi, Visual Studio, Java, HidHide, FxSound and Gyazo updaters, GIGABYTE's OnFly X3D installer, Alienware Command Center's weekly update, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's, Cloudflare WARP's and Dell Update's services and Autodesk Access. Office still updates from File > Account. Dell Update and SupportAssist need their service, so untick this to use them. Firefox and Opera still update when opened; Chrome and Edge stop checking in the background (open their About page to update). Also stops the motherboard's BIOS installing apps such as GIGABYTE Update Service or Armoury Crate at every start (WPBT, from the next restart; leave this off on a laptop with anti-theft software), and stops Windows installing companion apps by itself when you plug in a device, such as LG's monitor app with its McAfee ads (drivers still install). Off by default."/>
                             <CheckBox x:Name="ChkBlockBrowserAi" Content="Browser AI models" VerticalAlignment="Center" Margin="16,0,0,0"
                                       ToolTip="Block browser AI model downloads: stops Chrome downloading Google's on-device AI model (Gemini Nano, about 4 GB, downloaded again if you delete it) and Microsoft Edge its own, and removes a model already downloaded. Chrome's writing help and on-device scam detection stop working, and Chrome and Edge show they are managed by your organization while this is on (ZeroHook keeps their Secure DNS on automatic, the browsers' default). Off by default."/>
                             <CheckBox x:Name="ChkBlockPrivacy" Content="Privacy" VerticalAlignment="Center" Margin="16,0,0,0"
@@ -12191,13 +12838,15 @@ $ThemeResources
                             <CheckBox x:Name="ChkBlockAmdSoftware" Content="AMD Software" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
                                       ToolTip="Block AMD Software at startup: stops AMD Software (Adrenalin) starting with Windows, so its background programs (AMDRSServ.exe, amdow.exe) don't load AMD's overlay hook (amdihk64.dll) into your games. AMD's In-Game Overlay switch only hides the overlay. Also stops AMD Noise Suppression (microphone filter) starting with Windows and the CPU metrics task. Your graphics driver keeps working; AMD's metrics overlay, recording, Instant Replay and per-game controls work again once you open AMD Software yourself. If you undervolt or overclock your graphics card in AMD Software, leave this unticked: your tuning may not be applied at sign-in. Takes effect after a restart. On by default on a PC whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, where your games run on that card. Not tested yet."/>
                             <CheckBox x:Name="ChkBlockAmdEvents" Content="AMD External Events" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
-                                      ToolTip="Block AMD External Events Utility: sets this service of AMD's display driver to Manual and stops it, with the client it starts in your account (atieclxx.exe), which reads your mouse input in the background. Shown only on a desktop whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, while no screen is connected to the AMD graphics: your screens' FreeSync or G-SYNC is then run by that card. ZeroHook looks at your screens at every launch and sign-in, and sets the service back to Automatic as soon as one is connected to the AMD graphics, where FreeSync in borderless windowed games needs it. Never on laptops, handhelds or all-in-ones. Restart Windows afterwards. On by default where it's shown. Not tested yet."/>
+                                      ToolTip="Block AMD External Events Utility: sets this service of AMD's display driver to Manual and stops it, with the client it starts in your account (atieclxx.exe), which reads your mouse input in the background. Shown only on a desktop whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, while no screen is connected to the AMD graphics: your screens' FreeSync or G-SYNC is then run by that card. ZeroHook looks at your screens at every launch and sign-in, and sets the service back to Automatic as soon as one is connected to the AMD graphics, where FreeSync in borderless windowed games needs it. Never on laptops, handhelds or all-in-ones. Restart Windows afterwards. On by default where it's shown."/>
+                            <CheckBox x:Name="ChkBlockBonjour" Content="Bonjour" VerticalAlignment="Center" Margin="16,0,0,0" Visibility="Collapsed"
+                                      ToolTip="Block Bonjour: blocks Bonjour's network name lookup add-on (mdnsNSP.dll). Apple's Bonjour has Windows load it into every program that looks up a network name, your games included. It only answers names that end in .local, so it costs games nothing; tick this if you want it out of them anyway. iTunes, iCloud and Bonjour printing keep working, because they talk to the Bonjour service directly, and other programs look up .local names with Windows' own resolver. Restart your games afterwards. Shown only on PCs with Bonjour."/>
                         </WrapPanel>
                         </DockPanel>
                         <Button x:Name="BtnBlockAll" Content="Block Everything" Background="#15803D" BorderBrush="#16A34A" Height="36" Padding="20,4"
                                 ToolTip="Recommended on first launch. Blocks all overlay hooks, services, startup items and tasks (respects the Exclusions List). Restart Windows afterwards and check your RGB and peripherals; anything can be undone with Restore Selected."/>
                         <Button x:Name="BtnBlockOverlaysOnly" Content="Block Overlay Hooks Only" Background="#1D4ED8" BorderBrush="#2563EB" Height="36" Margin="8,0,0,0"
-                                ToolTip="Block only overlay DLLs, Vulkan layers and Game Bar/DVR (respects the Exclusions List)"/>
+                                ToolTip="Block only overlay DLLs, Vulkan layers and Game Bar/DVR (respects the Exclusions List). Auto-Run then re-applies only these at sign-in, until you click Block Everything."/>
                         <Button x:Name="BtnBlockSelected" Content="Block Selected..." Height="36" Margin="8,0,0,0"
                                 ToolTip="Choose specific DLLs, Vulkan layers, services, startup items, tasks or settings that are still active, and block just those. Items on the Exclusions List aren't listed, and Auto-Run isn't turned on."/>
                         <Button x:Name="BtnCustomBlock" Content="Exclusions List..." Foreground="#FBBF24" Height="36" Margin="8,0,0,0"
@@ -12537,7 +13186,6 @@ $ImgHeaderLogo        = $Window.FindName("ImgHeaderLogo")
 $MainTabs             = $Window.FindName("MainTabs")
 $BtnDiagnostics       = $Window.FindName("BtnDiagnostics")
 $PopDiagnostics       = $Window.FindName("PopDiagnostics")
-$BtnCopyBugReport     = $Window.FindName("BtnCopyBugReport")
 $BtnSaveBugReport     = $Window.FindName("BtnSaveBugReport")
 $BtnOpenLogs          = $Window.FindName("BtnOpenLogs")
 $BtnWindowsErrors     = $Window.FindName("BtnWindowsErrors")
@@ -12592,6 +13240,7 @@ $ChkBlockAmdOverlay   = $Window.FindName("ChkBlockAmdOverlay")
 $ChkBlockAmdEvents    = $Window.FindName("ChkBlockAmdEvents")
 $ChkBlockNvTelemetry  = $Window.FindName("ChkBlockNvTelemetry")
 $ChkBlockDeepDvc      = $Window.FindName("ChkBlockDeepDvc")
+$ChkBlockBonjour      = $Window.FindName("ChkBlockBonjour")
 $TxtCardDllSub        = $Window.FindName("TxtCardDllSub")
 $TxtCardVulkanSub     = $Window.FindName("TxtCardVulkanSub")
 $TxtCardSvcSub        = $Window.FindName("TxtCardSvcSub")
@@ -12722,6 +13371,7 @@ $AppFilterOptions = @(
     "WINDOWS AI",
     "ATK / VGN",
     "BLUESTACKS",
+    "MUSEHUB",
     "OPERA GX",
     "HP",
     "MCAFEE",
@@ -12733,6 +13383,7 @@ $AppFilterOptions = @(
     "BATTLE.NET",
     "ROCKSTAR",
     "PLAYNITE",
+    "BONJOUR",
     "WINDOWS",
     "TELEMETRY",
     "PRIVACY",
@@ -12849,6 +13500,38 @@ function Invoke-AmdOverlayOnFromLive {
     if ($Script:LastHookSnapshot) { Render-HookLogFromState -ForceSnapshot }
 }
 
+# [Turn on] next to Bonjour's add-on while Bonjour blocking is off. It asks first, then ticks the Bonjour option the way
+# its checkbox does.
+function New-BonjourTurnOnLink {
+    param([string]$Path)
+    return New-HookActionLink -Text "Turn on" -ToolTip "Turn on Bonjour blocking (the Bonjour option in the Block row): Windows can't load Bonjour's name lookup add-on into your games any more. iTunes, iCloud and Bonjour printing keep working. ZeroHook asks first." `
+        -Tag $Path -ActionName "Turn on Bonjour blocking from Live DLL Hooks" -Action { param($v) Invoke-BonjourOnFromLive -Path "$v" }
+}
+
+function Invoke-BonjourOnFromLive {
+    param([string]$Path)
+    if (-not (Get-BlockBonjour)) {
+        $ok = Show-ZeroHookMessage -Title "Bonjour - ZeroHook" -Kind Question -Heading "Block Bonjour's name lookup add-on?" `
+            -Text "This turns on the Bonjour option in the Block row: Windows can't load Bonjour's network name lookup add-on (mdnsNSP.dll) into your games and other programs any more.`n`nIt only answers names that end in .local, so it costs your games nothing either way. iTunes, iCloud and Bonjour printing keep working: they talk to the Bonjour service directly. Other programs look up .local names with Windows' own resolver." `
+            -OkText "Turn on" -CancelText "Not now"
+        if (-not $ok) { return }
+        $ChkBlockBonjour.Visibility = "Visible"
+        $ChkBlockBonjour.IsChecked = $true
+        Invoke-ToggleBonjour
+    }
+    if ($Path) { $Script:DiskStateCache.Remove($Path) }
+    Write-DiagnosticLog -Level "INFO" -Source "LIVEHOOK" -Message "Bonjour blocking turned on from Live DLL Hooks ($(Hide-Username $Path))."
+    Add-HookTimeline -Badge "[$(Get-Date -Format 'HH:mm:ss')] [BONJOUR ON] " -Message "Bonjour's add-on is blocked now; the activity log on the first tab lists the files. Restart the game to unload it." -BadgeColor "Green" -SkipDiagLog
+    if ($Script:LastHookSnapshot) { Render-HookLogFromState -ForceSnapshot }
+}
+
+# [Turn on] for an opt-in hook DLL whose option is off: AMD's overlay hook and Bonjour's add-on. Nothing for the rest.
+function New-OptionalHookTurnOnLink {
+    param([string]$Path)
+    if (Test-IsAmdOverlayItem $Path) { return New-AmdOverlayTurnOnLink -Path $Path }
+    if (Test-IsBonjourItem $Path) { return New-BonjourTurnOnLink -Path $Path }
+}
+
 # [Block all] in the verdict line: blocks every loaded overlay DLL that is not blocked yet
 function Invoke-BlockAllLiveHooks {
     param([string[]]$Paths)
@@ -12876,7 +13559,7 @@ function Add-HookLegend {
     $parts = @(
         @("  Colours: ", $BrushMuted), @("red", $BrushRed), @(" = overlay or capture, ", $BrushMuted),
         @("yellow", $BrushYellow), @(" = mod or third-party DLL, ", $BrushMuted),
-        @("grey", $BrushGray), @(" = part of the $(Get-HookTargetNoun) itself", $BrushMuted)
+        @("grey", $BrushGray), @(" = part of the $(Get-HookTargetNoun) or your drivers", $BrushMuted)
     )
     foreach ($pt in $parts) {
         $run = New-Object System.Windows.Documents.Run($pt[0])
@@ -12911,7 +13594,11 @@ function Update-AutoRunToggleButton {
         $BtnToggleTask.Content = "Auto-Run: ON"
         $BtnToggleTask.Foreground = $BrushGreen
         $BtnToggleTask.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#15803D")
-        $BtnToggleTask.ToolTip = "Your blocks are re-applied 60 s after each sign-in (this Windows account's ZeroHook_AutoBlock scheduled task). Click to turn it off."
+        $BtnToggleTask.ToolTip = if ((Get-AutoRunScope) -eq "OverlaysOnly") {
+            "The overlay hooks are blocked again 60 s after each sign-in (this Windows account's ZeroHook_AutoBlock scheduled task). Your last Block was Block Overlay Hooks Only, so services, startup apps and tasks are left alone; Block Everything makes it re-apply everything. Click to turn it off."
+        } else {
+            "Your blocks are re-applied 60 s after each sign-in (this Windows account's ZeroHook_AutoBlock scheduled task). Click to turn it off."
+        }
     } else {
         # Yellow while off: without it, Steam and app updates turn some blocks back on
         $BtnToggleTask.Content = "Auto-Run: OFF"
@@ -13472,7 +14159,7 @@ function Clear-Log {
 # Everything ZeroHook shows or writes has the Windows user name replaced by %USERNAME% (Hide-Username). In the
 # activity log, the Live DLL Hooks log and the lists of the Defender Exclusions tab that placeholder is a link: a
 # click shows the real name in all of them, another click hides it again. Display only: the log file is written
-# masked, and Copy Log for Dev, Save Report and Share System Scan mask their text again when they are made. Not
+# masked, and Save Report and Share System Scan mask their text again when they are made. Not
 # saved, so every start begins hidden.
 $Script:ShowUserName = $false
 $Script:UserNameLinksOff = $false
@@ -13480,7 +14167,7 @@ $Script:LastUserNameToggleTime = [DateTime]::MinValue
 $Script:UserNameReveal = $null
 # The three forms Hide-Username writes: an account name, the profile folder, and the bare name
 $Script:UserNameTokenRegex = [regex]'(?<acct>%COMPUTERNAME%\\%USERNAME%)|(?<prof>C:\\Users\\%USERNAME%)|(?<name>%USERNAME%)'
-$UserNameLinkTip = "Click to show your real user name in the logs and on the Defender Exclusions tab, and click again to hide it. It is hidden again every time ZeroHook starts. The log file, Copy Log for Dev, Save Report and Share System Scan always hide it."
+$UserNameLinkTip = "Click to show your real user name in the logs and on the Defender Exclusions tab, and click again to hide it. It is hidden again every time ZeroHook starts. The log file, Save Report and Share System Scan always hide it."
 
 # What each placeholder stands for on this PC. Hide-Username writes the profile folder as C:\Users\%USERNAME%
 # wherever it really is, and that folder's name can differ from the account name.
@@ -13910,7 +14597,7 @@ function Add-SteamClientTipToLog {
     param([switch]$NoScroll, [switch]$NoDiag)
     Add-Log -Badge "`n[STEAM CLIENT TIP] " -Message "For extra optimization, consider disabling these in your Steam client too (Settings > Interface > Advanced - requires a Steam restart):" -BadgeColor "Cyan" -MsgColor "Gray" -NoScroll:$NoScroll -NoDiag:$NoDiag
     Add-Log -Badge "  - " -Message "Enable smooth scrolling in web views" -BadgeColor "Cyan" -MsgColor "Gray" -NoScroll:$NoScroll -NoDiag:$NoDiag
-    Add-Log -Badge "  - " -Message "Enable GPU accelerated rendering in web views" -BadgeColor "Cyan" -MsgColor "Gray" -NoScroll:$NoScroll -NoDiag:$NoDiag
+    Add-Log -Badge "  - " -Message "Enable GPU accelerated rendering in web views (in a test, Steam's web helper did GPU work for every frame the game showed, about 0.24 ms each: 2.55% of the GPU's time at 104 FPS)" -BadgeColor "Cyan" -MsgColor "Gray" -NoScroll:$NoScroll -NoDiag:$NoDiag
     Add-Log -Badge "  - " -Message "Enable hardware video decoding, if supported" -BadgeColor "Cyan" -MsgColor "Gray" -NoScroll:$NoScroll -NoDiag:$NoDiag
     Add-Log -Badge "  - " -Message "Note: Steam turns its Vulkan layers back on every time it starts. Let Steam start with Windows and keep Auto-Run on, so they are turned off again 60 s after each sign-in." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll:$NoScroll -NoDiag:$NoDiag
 }
@@ -13931,13 +14618,19 @@ function Refresh-HookProcessList {
             Sort-Object ProcessName, Id
 
         foreach ($p in $procs) {
-            $title = if ($p.MainWindowTitle) { " - $($p.MainWindowTitle)" } else { "" }
+            $pPath = $(try { [string]$p.Path } catch { "" })
+            # A detected game goes by its name in the game library, as on the Defender Exclusions tab and in the Game Mode
+            # list: games name their window in the language they run in. Other programs keep their window's title.
+            $label = [string]$p.MainWindowTitle
+            $game = if ($pPath) { Get-DetectedGameForPath -FilePath $pPath } else { $null }
+            if ($game -and $game.Name) { $label = [string]$game.Name }
+            $title = if ($label) { " - $label" } else { "" }
             $item = New-Object System.Windows.Controls.ComboBoxItem
             $item.Content = "$($p.ProcessName) (PID $($p.Id))$title"
             $item.Tag = [PSCustomObject]@{
                 Id   = [int]$p.Id
                 Name = [string]$p.ProcessName
-                Path = $(try { [string]$p.Path } catch { "" })
+                Path = $pPath
             }
             [void]$CmbHookProcess.Items.Add($item)
             if ($p.Id -eq $previousId) { $CmbHookProcess.SelectedItem = $item }
@@ -14148,7 +14841,7 @@ function Render-HookLogFromState {
                             $extras += New-HookActionLink -Text "Exclude" -ToolTip "Keep this DLL: add it to the Exclusions List so Block Everything and Auto-Run leave it alone." `
                                 -Tag $m.Path -ActionName "Exclude DLL from Live tab" -Action { param($v) Invoke-ExcludeLiveHookDll -Path "$v" }
                         }
-                        if ($diskState -eq "OPTIONAL" -and (Test-IsAmdOverlayItem $m.Path)) { $extras += New-AmdOverlayTurnOnLink -Path $m.Path }
+                        if ($diskState -eq "OPTIONAL") { $extras += @(New-OptionalHookTurnOnLink -Path $m.Path) }
                         Add-HookLog -Badge "       $($m.Name)" -Message $descPart -Detail "   $folder$lateSuffix" -BadgeColor "Gray" -MsgColor "Gray" -SkipDiagLog -NoScroll `
                             -StatusText $(if ($disp) { $disp.Text } else { "" }) -StatusColor $(if ($disp) { $disp.Color } else { "Muted" }) `
                             -BlockPath $(if ($diskState -eq "ACTIVE") { $m.Path } else { "" }) -ExtraInlines $extras
@@ -14517,7 +15210,7 @@ function Invoke-HookMonitorStep {
             [void]$Script:SeenModuleKeys.Add($key)
             $diskState = Get-HookDiskState -Path $loadedPath -CategoryId $feat
             $disp = Get-HookDiskStateDisplay $diskState -Path $loadedPath
-            $loadedLinks = @(if ($diskState -eq "OPTIONAL" -and (Test-IsAmdOverlayItem $loadedPath)) { New-AmdOverlayTurnOnLink -Path $loadedPath })
+            $loadedLinks = @(if ($diskState -eq "OPTIONAL") { New-OptionalHookTurnOnLink -Path $loadedPath })
             $liveOrigin = Get-HookModuleOrigin -CategoryId $feat -Path $loadedPath -GameRoot (Get-GameRootForPath -GamePath $target.Path)
             Add-HookTimeline -Badge "[$(Get-Date -Format 'HH:mm:ss')] $(Get-HookOriginBadge $liveOrigin 'LOADED') $($LiveHookFeatures[$feat].Label): " `
                 -Message "$loadedName" -Detail "   $(Format-HookModuleFolder -Path $loadedPath -GameRoot (Get-GameRootForPath -GamePath $target.Path)) - $(Format-SinceStart -StartedUtc $target.StartedUtc) after it started" `
@@ -14645,7 +15338,7 @@ function Invoke-HookMonitorStep {
                     $timing = if (Test-LoadedAfterBaseline -Key $nm.Key) { " - loaded $(Format-SinceStart -StartedUtc $target.StartedUtc) after it started" } else { "" }
                     $diskState = Get-HookDiskState -Path $nm.Path -CategoryId $f.Id
                     $disp = Get-HookDiskStateDisplay $diskState -Path $nm.Path
-                    $newLinks = @(if ($diskState -eq "OPTIONAL" -and (Test-IsAmdOverlayItem $nm.Path)) { New-AmdOverlayTurnOnLink -Path $nm.Path })
+                    $newLinks = @(if ($diskState -eq "OPTIONAL") { New-OptionalHookTurnOnLink -Path $nm.Path })
                     $short = if ($nm.PSObject.Properties['ShortDescription']) { $nm.ShortDescription } else { $nm.Description }
                     $descPart = if (-not [string]::IsNullOrWhiteSpace($short)) { " - $short" } else { "" }
                     Add-HookTimeline -Badge "[$(Get-Date -Format 'HH:mm:ss')] $findingBadge $($f.Label): " -Message "$($nm.Name)$descPart" `
@@ -15113,24 +15806,26 @@ $ThemeResources
         "Nothing is deleted and nothing keeps running in the background. Every change can be undone with one click."
     )
     Add-GuideCard $how "Quick start (recommended)" @(
-        "1. Tick every option in the Block row under the buttons (leave NVIDIA telemetry unticked if you use the NVIDIA app), then click Block Everything.",
+        "1. Tick every option in the Block row under the buttons, then click Block Everything. NVIDIA telemetry is fine to tick as long as you don't need to open the NVIDIA app: while it's ticked, the app shows an error; untick it to open the app again. The first time, it asks which overlays and apps you want to keep; each one you keep costs some 1% lows.",
         "2. Auto-Run turns on with it. About a minute after every sign-in it blocks again whatever an update or Steam turned back on.",
         "3. Restart Windows, then check that your RGB lighting, mouse and keyboard software and controllers still work.",
         "4. Something stopped working? Restore Selected... brings back just that item; add it to the Exclusions List so it stays. Restore Everything undoes it all.",
-        "Prefer a lighter touch? Block Overlay Hooks Only blocks just overlays, Vulkan layers and Game Bar recording, and leaves services, startup apps and tasks alone."
+        "Using RGB lighting? Turn on RGB protector (right end of the Block row): your RGB app sets the lighting at sign-in and closes again, so it isn't polling your hardware while you play, which helps 1% lows.",
+        "Once it's set up, you can close ZeroHook: it doesn't need to run in the background. Auto-Run does its work at sign-in, and with Install updates automatically ticked it also updates ZeroHook and applies new blocks.",
+        "Prefer a lighter touch? Block Overlay Hooks Only blocks just overlays, Vulkan layers and Game Bar recording, and leaves services, startup apps and tasks alone, and so does the Auto-Run it turns on."
     )
     Add-GuideTerms $how "The main window" @(
         "Total line:", "everything ZeroHook blocks on this PC as one number, split into hooks, Vulkan layers, services, startup apps and tasks, and Windows and browser settings. Kept items and unticked options aren't counted.",
         "Status cards:", "Auto-Run, overlay hooks, Vulkan layers, services, startup apps and tasks, and what's running in the background. Click the Auto-Run card for the task's details. Reapply on the Vulkan card turns Steam's layers off again right away.",
         "Block Everything:", "blocks every listed item that isn't on your Exclusions List, plus what the ticked options cover.",
-        "Block Selected...:", "blocks only the items you tick, out of the ones that are still active, with the same quick selects. Items on your Exclusions List and the items of options you haven't ticked aren't listed. It doesn't turn Auto-Run on; if Auto-Run is on, it blocks everything again at the next sign-in anyway.",
-        "Exclusions List...:", "items ZeroHook never blocks. Keeping an app's startup entry also keeps its services, so the app doesn't ask for admin rights at every start. Quick selects tick whole groups, such as RGB & peripherals, controllers or recording & streaming, and show how many items each covers.",
+        "Block Selected...:", "blocks only the items you tick, out of the ones that are still active, with the same quick selects. Items on your Exclusions List and the items of options you haven't ticked aren't listed. It doesn't turn Auto-Run on; if Auto-Run is on, it re-applies your last Block Everything or Block Overlay Hooks Only at the next sign-in anyway.",
+        "Exclusions List...:", "items ZeroHook never blocks. Keeping an app's startup entry also keeps its services, so the app doesn't ask for admin rights at every start, and keeping RivaTuner's (RTSS) hook DLLs keeps its start with Windows. Quick selects tick whole groups, such as RGB & peripherals, controllers or recording & streaming, and show how many items each covers.",
         "Restore Selected...:", "puts back only the items you tick, the way they were before ZeroHook, with the same quick selects. Auto-Run blocks them again unless they're on the Exclusions List.",
         "Restore Everything:", "puts everything ZeroHook blocked back the way it was before and turns Auto-Run off. What was already off before ZeroHook stays off, unless you tick the box in its window.",
         "Block row:", "the options. Each one applies as soon as you tick or untick it; the Options tab explains them. Game Mode list, Game launchers and RGB protector, at the right, open their own windows.",
         "Activity log:", "what ZeroHook found and its state, grouped by app. Click [+] to open a group. App filter shows one app, Reset View shows everything again, and Full Rescan scans everything, your games included.",
         "Overlay status:", "per app, which overlay DLLs were found, blocked or not found, and Xbox Game Bar: its recording, whether it may run in the background, and whether it runs now.",
-        "Auto-Run:", "turns the sign-in task on or off. It runs once, about a minute after you sign in, and then exits. Each Windows account that uses ZeroHook has its own."
+        "Auto-Run:", "turns the sign-in task on or off. It runs once, about a minute after you sign in, and then exits. It re-applies the Block you used last: everything after Block Everything, only the overlay hooks after Block Overlay Hooks Only. Each Windows account that uses ZeroHook has its own."
     )
     Add-GuideTerms $how "What blocking changes" @(
         "Overlay DLLs:", "a Deny (Read and Execute) permission for Everyone, so no program can load the file. The file itself isn't changed.",
@@ -15169,14 +15864,14 @@ $ThemeResources
         "Good to know:", "Windows turns its tips task (SoftLandingCreativeManagementTask) back on at every sign-in. ZeroHook and Auto-Run turn it off again, and the log shows it in grey as WINDOWS TURNS THIS BACK ON. Nothing else changes."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "TELEMETRY"))
     Add-GuideTerms $opt "Windows extras (on by default)" @(
-        "Turns off:", "the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, the Widgets board and news feed, Phone Link in the background, Microsoft Teams and the Microsoft Start feed app starting with Windows, and the Microsoft Edge WebView2 processes Windows Search keeps in memory (Windows 11, often 100 MB or more). Downloaded Maps Manager is set to Manual.",
-        "Takes effect:", "Widgets and Phone Link after you sign out, the Search change after a restart. Searching from Start keeps working.",
-        "Keep in mind:", "these change how Windows itself works, so they're off by default. If your Windows build won't let ZeroHook change Widgets, the log shows NOT AVAILABLE: turn Widgets off in Settings > Personalisation > Taskbar, and it then shows OFF IN WINDOWS SETTINGS."
+        "Turns off:", "the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, the Widgets board and news feed, Phone Link in the background, Microsoft Teams and the Microsoft Start feed app starting with Windows, Bing web results in Windows Search, and the Microsoft Edge WebView2 processes Windows Search keeps in memory (Windows 11, often 100 MB or more). Downloaded Maps Manager is set to Manual.",
+        "Takes effect:", "Widgets, Phone Link and the web results after you sign out, the WebView2 processes after a restart. Searching your apps, files and settings from Start keeps working.",
+        "Keep in mind:", "these change how Windows itself works. Without web results, File Explorer's search box also stops listing your recent searches. If your Windows build won't let ZeroHook change Widgets, the log shows NOT AVAILABLE: turn Widgets off in Settings > Personalisation > Taskbar, and it then shows OFF IN WINDOWS SETTINGS."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "WINDOWS"))
     Add-GuideTerms $opt "Updaters (off by default)" @(
-        "Turns off:", "updaters that run on a schedule or at sign-in: Edge, Google, Brave, Opera, Vivaldi, Firefox, Zen Browser, Ubisoft Connect, NVIDIA App, AMD, Ryzen Master, Microsoft Office, OneDrive, Zoom, Plex, MEGA, Autodesk Access, Java, HidHide, FxSound, Gyazo, Cloudflare WARP, GIGABYTE's OnFly X3D installer and more.",
+        "Turns off:", "updaters that run on a schedule or at sign-in: Edge, Google, Brave, Opera, Vivaldi, Firefox, Zen Browser, Ubisoft Connect, NVIDIA App, AMD, Ryzen Master, Microsoft Office, OneDrive, Zoom, Plex, MEGA, Autodesk Access, Java, HidHide, FxSound, Gyazo, Cloudflare WARP, Dell Update, Alienware Command Center, GIGABYTE's OnFly X3D installer and more.",
         "Also:", "the motherboard's BIOS installing apps at every start (WPBT, which puts back GIGABYTE Update Service or Armoury Crate), and Windows installing a device's companion app by itself when you plug the device in (such as LG's monitor app, which shows McAfee ads). Drivers still install.",
-        "Keep in mind:", "Firefox and Opera still update when you open them. Chrome and Edge stop checking in the background: open their About page to update them. Office updates from File > Account > Update Options. Leave this off on a laptop with anti-theft software."
+        "Keep in mind:", "Firefox and Opera still update when you open them. Chrome and Edge stop checking in the background: open their About page to update them. Office updates from File > Account > Update Options. Dell Update, Dell Command | Update and SupportAssist need their Dell Client Management Service running: untick this before you use them. Leave this off on a laptop with anti-theft software."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "UPDATERS"))
     Add-GuideTerms $opt "Browser AI models (off by default)" @(
         "Turns off:", "Chrome downloading Google's on-device AI model (Gemini Nano, about 4 GB, downloaded again if you delete it), and Microsoft Edge downloading its own. A model that was already downloaded is removed.",
@@ -15215,7 +15910,7 @@ $ThemeResources
         "Keep in mind:", "leave this off if you undervolt or overclock your graphics card in AMD Software, because your tuning may not be applied at sign-in. Takes effect after a restart.",
         "On by default:", "on a PC whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, also after an update, unless you ticked or unticked it yourself. Your games run on that card, so AMD Software would only put its overlay hook into them. AMD overlay is ticked with it. The activity log says so when ZeroHook ticks it."
     ) -Pill (New-GuideStatePill (Get-BlockAmdSoftware))
-    Add-GuideTerms $opt "AMD External Events (off by default on most PCs, desktops with built-in AMD graphics, not tested yet)" @(
+    Add-GuideTerms $opt "AMD External Events (off by default on most PCs, desktops with built-in AMD graphics)" @(
         "Turns off:", "AMD External Events Utility, a service of AMD's display driver: set to Manual and stopped, with the client it starts in your account (atieclxx.exe), which reads your mouse input in the background.",
         "You keep:", "FreeSync and G-SYNC on your screens: they're connected to the other card, which runs variable refresh on them itself. AMD's service only matters for a screen connected to the AMD graphics, where FreeSync in borderless windowed games needs it (fullscreen works without it).",
         "Shown:", "only on a desktop whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, while no screen is connected to the AMD graphics. Never on laptops, handhelds or all-in-ones: their own screen is often wired through the built-in graphics, and Windows can switch it between the two while they run.",
@@ -15223,6 +15918,11 @@ $ThemeResources
         "Keep in mind:", "restart Windows afterwards.",
         "On by default:", "where it's shown, also after an update, unless you ticked or unticked it yourself. The activity log says so when ZeroHook ticks it."
     ) -Pill (New-GuideStatePill (Get-BlockAmdEvents))
+    Add-GuideTerms $opt "Bonjour (off by default, shown on PCs with Bonjour)" @(
+        "Turns off:", "Bonjour's network name lookup add-on (mdnsNSP.dll). Apple's Bonjour, which iTunes, iCloud, some Adobe apps and printer software install, has Windows load it into every program that looks up a network name, your games included.",
+        "You keep:", "iTunes, iCloud and Bonjour printing: they talk to the Bonjour service directly. Other programs look up .local names, such as a NAS or a printer on your network, with Windows' own resolver.",
+        "Keep in mind:", "it only answers names that end in .local, so it costs games nothing: tick this if you just want it out of them. Restart your games afterwards. An iTunes, iCloud or Bonjour update can put the file back; Block Everything and Auto-Run block it again. While this is off, Live DLL Hooks shows it as KEPT, with [Turn on]."
+    ) -Pill (New-GuideStatePill (Get-BlockBonjour))
     Add-GuideTerms $opt "Game launchers (none by default)" @(
         "Turns off:", "the launchers you tick starting with Windows: $(@($GameLauncherProfiles.Values | ForEach-Object { $_.Name }) -join ', '). Click the Game launchers button at the right of the options.",
         "In the window:", "each launcher shows whether it starts with Windows now, and if it doesn't, why: it has no startup entry, its entry is empty, or its entry is switched off. Save also switches off a ticked launcher that started with Windows again, and so do Block Everything and Auto-Run.",
@@ -15230,15 +15930,15 @@ $ThemeResources
     ) -Pill (New-GuideStatePill (@(Get-BlockedGameLaunchers).Count -gt 0))
     Add-GuideTerms $opt "Game Mode list (nothing added by default)" @(
         "What it does:", "Windows turns Game Mode on only for the games on its own list. The window shows which of your detected games are on it, and Add puts a game Windows doesn't recognise on the list, the same way as 'Remember this is a game' in Game Bar. Click the Game Mode list button at the right of the options.",
-        "In the window:", "NOT ON THE LIST means you haven't played the game yet, or Windows doesn't recognise it. Add takes the game's program that is running now, otherwise its most likely one (a launcher only when the game's folder has nothing else), and shows it before anything is added. Add all does the same for every game that isn't listed, and shows all the programs first. Add a program (.exe)... is for any other game. Remove takes a game off the list again, Remove all added every game ZeroHook added.",
+        "In the window:", "NOT ON THE LIST means you haven't played the game yet, or Windows doesn't recognise it. LAUNCHER LISTED next to it means only a program that starts the game is on the list, such as an Unreal Engine game's starter, and Windows turns Game Mode on per program. Add takes the game's program that is running now, otherwise its most likely one (a launcher only when the game's folder has nothing else), and shows it before anything is added. Add all does the same for every game that isn't listed, and shows all the programs first. Add a program (.exe)... is for any other game. Remove takes a game off the list again, Remove all added every game ZeroHook added. NOT INSTALLED marks a program that is still on Windows' list but no longer on your PC, because Windows keeps a game on its list after it is uninstalled; Remove not installed takes all of those off.",
         "When it helps:", "worth it most on a Ryzen 9 with two CCDs (7900X3D, 7950X3D, 9900X, 9950X, 9900X3D, 9950X3D, 9950X3D2, 7945HX3D): AMD's driver keeps a game on one CCD only while Game Mode is on for it, so add all your games. On other CPUs the gain is small: steadier 1% lows when Discord or a browser runs beside the game, and no driver installs or restart prompts mid-game. A few CPU-heavy games lose a little with it, so remove one that feels slower. Add games only, not tools or launchers: Game Mode follows the window in front.",
         "Keep in mind:", "a game Windows knows gets on the list by itself the first time you play it, so adding matters for the games it doesn't recognise. Adding the others too gives them Game Mode the same way: ZeroHook's entry is then used in place of Windows' own until you remove it. Game Mode's own switch in Windows Settings isn't changed, and Restore Everything takes the games ZeroHook added off the list again."
     ) -Pill (New-GuideStatePill (@(Get-GameModeAddedGuids).Count -gt 0))
     Add-GuideTerms $opt "RGB protector (experimental, off by default)" @(
-        "What it does:", "your RGB apps stay blocked, but about a minute after you sign in, Auto-Run starts the ones you choose, waits while they set your lighting, then closes them again. Needs Auto-Run.",
+        "What it does:", "your RGB apps stay blocked, but about a minute after you sign in, Auto-Run starts the ones you choose, waits while they set your lighting, then closes them again. A blocked service that an app switched back on meanwhile is blocked again. Needs Auto-Run.",
         "Works with:", "$(@($RgbProtectorProfiles.Values | ForEach-Object { if ($_.Tested) { "$($_.Name) (tested)" } else { $_.Name } }) -join ', ').",
         "MSI Mystic Light:", $RgbMsiNote,
-        "Keep in mind:", "lighting your devices can hold on their own stays, usually static colours. Animated effects, and devices that need their app running, go back to their default. NZXT CAM also runs fans and pumps, so it is only blocked if you tick Block NZXT CAM in this window.",
+        "Keep in mind:", "lighting your devices can hold on their own stays, usually static colours, and that is also how it looks until RGB protector starts your apps after sign-in. Animated effects, and devices that need their app running, go back to their default. NZXT CAM also runs fans and pumps, so it is only blocked if you tick Block NZXT CAM in this window.",
         "Set it up:", "click its button at the right of the options, choose apps, set how long each one gets, and use Test now."
     ) -Pill (New-GuideStatePill (Get-RgbProtectorEnabled))
     Add-GuideTerms $opt "Updates (bottom of the window)" @(
@@ -15264,13 +15964,14 @@ $ThemeResources
     Add-GuideCard $tools "Live DLL Hooks: reading the results" @(
         "The first line is the verdict: nothing to worry about, or which overlays are loaded and not blocked, with [Block all] to block them in one click.",
         "Red: overlays and capture. Yellow: mods and other third-party DLLs. Grey: the game's own parts (DLSS, FSR, XeSS, the DirectX 12 runtime) and NVIDIA's DLSS updates from your driver. Grey is normal and starts collapsed.",
-        "Each hook shows its state on disk: NOT BLOCKED, with [Block] and [Exclude], BLOCKED ON DISK (it was loaded before the block, so restart the game), EXCLUDED, or KEPT when the option that blocks it, Steam Fossilize or AMD overlay, is off. AMD's has [Turn on], which turns AMD overlay on after asking.",
+        "Each hook shows its state on disk: NOT BLOCKED, with [Block] and [Exclude], BLOCKED ON DISK (it was loaded before the block, so restart the game), EXCLUDED, or KEPT when the option that blocks it, Steam Fossilize, AMD overlay or Bonjour, is off. AMD's and Bonjour's have [Turn on], which turns that option on after asking.",
         "Mods such as ReShade, ReLimiter, OptiScaler, DXVK, Luma and ASI Loader (with its plugin count) are shown for information only and never blocked. Other files from the game's own folder aren't listed: they're part of the game.",
         "Other Third-Party DLLs come from outside the game and Windows folders and aren't signed by Microsoft or the game's publisher, such as antivirus or recording tools.",
+        "Bonjour network name lookup (Apple) and Network add-ons (loaded by Windows) are add-ons that a program you installed registered with Windows' network stack, so Windows loads them into every program that uses the network. Bonjour's only answers .local names, and Block: Bonjour keeps it out. ZeroHook never blocks the other network add-ons: a program can lose its network when one can't load, so remove one by uninstalling its program.",
         "Steam Fossilize is only reported for games that use Vulkan, with which of Steam's recording modes the game has.",
         "The GAME MODE card and the [GAME MODE] line say whether the program is on Windows' game list, with [Add] if it isn't. Whether Game Mode really turns on can be seen only while Start watching runs and you are in the game, because Windows turns it on only while the game is the window in front: the card then says ON with the time it was last seen, or NOT ON after the game was in front for 10 seconds without it.",
         "Games with anti-cheat (Easy Anti-Cheat, BattlEye, Vanguard ...) usually hide their DLL list. ZeroHook says so, and the blocks from the first tab still apply.",
-        "Paths inside the game's folder are shown as <game>\...; Save Report and Copy Log for Dev have the full paths."
+        "Paths inside the game's folder are shown as <game>\...; Save Report has the full paths."
     )
     Add-GuideCard $tools "Defender Exclusions" @(
         "Adds your games to Windows Defender's exclusions, so Defender doesn't scan game files and shader caches while you play, which can cause stutter.",
@@ -15288,16 +15989,16 @@ $ThemeResources
         "Click a type (crashes, freezes ...) to show only that type, and click it again to show everything. Hide this app stops showing a program you don't care about; NEW marks problems since you last looked.",
         "When a modded game crashes, ZeroHook reads the ReLimiter, UE4SS and ReShade logs in its folder and shows the warnings and errors from that session and the mods that were loaded.",
         "Snipping Tool, Microsoft GameInput, Xbox Service and XBoxStat.exe get notes on what they are and what helps. Snipping Tool's card can close the copies it leaves running in the background.",
+        "A blue screen shows what its crash file says: the program Windows was working for and the drivers in the crash, each driver from another company with its maker, since one of them is often the cause. Copy crash file to Desktop puts the file on your Desktop for whoever is helping you, as Windows keeps crash files in a folder only admins can open. A crash file holds part of what was in memory, so only send it to someone you trust.",
         "ZeroHook only reads these logs; it never clears or changes them."
     )
     Add-GuideCard $tools "Share System Scan" @(
-        "Saves a zip on your Desktop for GS: services, background programs and their CPU use, scheduled tasks, startup entries, Store apps' startup tasks, Vulkan layers, installed apps and drivers, and which of them ZeroHook already handles. Also the problems Windows recorded in the last 30 days, your PC's main parts, Windows Defender's status and how many exclusions it has (numbers only), and your ZeroHook options.",
+        "Saves a zip on your Desktop for GS: services, background programs and their CPU use, scheduled tasks, startup entries, Store apps' startup tasks, Vulkan layers, installed apps and drivers, and which of them ZeroHook already handles. Also the problems Windows recorded in the last 30 days and what blue screens' crash files say (names and codes only; the files stay on your PC), your PC's main parts, Windows Defender's status and how many exclusions it has (numbers only), and your ZeroHook options.",
         "GS uses scans to add new bloat and hooks. A bar above the activity log shows the progress; a scan takes 5 to 30 seconds.",
         "Your user name and PC name are hidden. No command lines, documents, browser data or passwords are included, and nothing is uploaded: you send the zip yourself. A random PC ID tells GS which scans came from the same PC; it isn't based on your hardware or account."
     )
     Add-GuideTerms $tools "Diagnostics menu" @(
         "Save Report:", "writes a bug report file for GS, with user and computer names masked. Besides the log it has your options, your PC's main parts and antivirus, Windows Defender's status and the exclusions added through ZeroHook, the changes ZeroHook made, recent errors grouped by how often they happened, and your last clicks. Attach the file in Discord or email; a pasted report is usually too long for one message.",
-        "Copy Log for Dev:", "copies the same report to the clipboard.",
         "Open Logs:", "opens the folder with ZeroHook's logs.",
         "Debug Mode:", "detailed logging for $DebugModeHours hours, including the Auto-Run task at the next sign-in, then it switches itself off. Turn it on, reproduce the problem, then click Save Report. The Diagnostics button is yellow while it is on.",
         "Your user name:", "on screen, ZeroHook shows %USERNAME% in place of your Windows user name. Click it in the activity log, the Live DLL Hooks log or a list on the Defender Exclusions tab to see the real name and paths, and click again to hide them. It's hidden again every time ZeroHook starts, and the log file, reports and scans always hide it."
@@ -15401,7 +16102,7 @@ $ThemeResources
         "Services, scheduled tasks, overlays in Program Files, Vulkan layers and startup entries for all users, and Windows' policies are the same for every account: blocked once, they are blocked for everyone. Startup apps, the Startup folder, Store apps' startup tasks, Game DVR, the settings Windows keeps per account and the overlays in an account's own folders (Discord's, for example) belong to one account, and ZeroHook blocks them in the account you use it in.",
         "Auto-Run is per account as well. Each account that uses ZeroHook has its own, which starts when that account signs in. Turning it on or off in one account leaves the others' as they are, and the activity log says at launch when another account has Auto-Run on and yours hasn't. When two accounts sign in close together, their Auto-Runs take turns.",
         "Each administrator account keeps its own options and Exclusions List, and its Auto-Run follows them. For what every account shares, set them the same way in each account: a service that one account keeps and another doesn't is set to Manual again when the other account signs in.",
-        "Restore Everything turns Auto-Run off for every account, because another account's Auto-Run would block everything again. What belongs to another account alone stays as it is until ZeroHook is opened in that account."
+        "Restore Everything turns Auto-Run off for every account, because another account's Auto-Run would re-apply its blocks. What belongs to another account alone stays as it is until ZeroHook is opened in that account."
     )
     Add-GuideCard $faq "What does NOT AVAILABLE mean?" @(
         "Windows doesn't allow that setting to be changed on your build, even for administrators. ZeroHook leaves it alone and tries again after the next Windows update. You can usually change it yourself in Windows Settings; for Widgets, ZeroHook then shows OFF IN WINDOWS SETTINGS and counts it as done."
@@ -15422,6 +16123,7 @@ $ThemeResources
     $tips = $InfoWin.FindName("TipsPanel")
     Add-GuideCard $tips "Steam client settings worth turning off" @(
         "In Steam, Settings > Interface > Advanced (needs a Steam restart): Enable smooth scrolling in web views, Enable GPU accelerated rendering in web views, and Enable hardware video decoding, if supported.",
+        "What GPU accelerated rendering costs: in a test, Steam's web helper (steamwebhelper.exe) did GPU work for every frame the game showed, 104.5 times a second uncapped and 90.2 at a 90 FPS cap, about 0.24 ms each. That is 2.55% of the GPU's time uncapped.",
         "Steam turns its Vulkan layers back on every time it starts. Keep Steam starting with Windows and ZeroHook's Auto-Run on, so they're turned off again after every sign-in."
     )
     Add-GuideCard $tips "Controllers in Steam games" @(
@@ -15647,6 +16349,486 @@ $StopCodeNames = @{
     "0x00000124" = @("WHEA_UNCORRECTABLE_ERROR", "A hardware error, often an unstable CPU or RAM overclock, or failing hardware.")
     "0x00000133" = @("DPC_WATCHDOG_VIOLATION", "A driver took too long, often storage or graphics drivers.")
     "0x00000139" = @("KERNEL_SECURITY_CHECK_FAILURE", "A driver or memory problem.")
+    "0x00000153" = @("KERNEL_LOCK_ENTRY_LEAKED_ON_THREAD_TERMINATION", "A thread ended while it still held a kernel lock, usually a driver's bug.")
+    "0x00000162" = @("KERNEL_AUTO_BOOST_INVALID_LOCK_RELEASE", "A kernel lock was released by a thread that didn't hold it: usually a driver's bug, sometimes an unstable CPU (an overclock or undervolt) that upsets what Windows keeps track of.")
+    "0x00000192" = @("KERNEL_AUTO_BOOST_LOCK_ACQUISITION_WITH_RAISED_IRQL", "A driver took a kernel lock at a moment Windows doesn't allow it, a driver's bug.")
+}
+
+# CPU tuning tools that undervolt or overclock the CPU while Windows runs, for the note on blue screens: Intel XTU (its
+# service applies the saved profile at every start) and ThrottleStop (while it runs). $null when neither is there. Read
+# once a minute at most, since Windows Errors reads every blue screen at once.
+function Get-CpuTuningToolNote {
+    $now = [DateTime]::UtcNow
+    if ($Script:CpuTuningNoteCache -and ($now - $Script:CpuTuningNoteCache.Time).TotalSeconds -lt 60) { return $Script:CpuTuningNoteCache.Note }
+    $tools = [System.Collections.Generic.List[string]]::new()
+    try {
+        $xtu = Get-Service -Name "XTU3SERVICE" -ErrorAction Stop
+        if ($xtu.Status -eq "Running" -or "$($xtu.StartType)" -eq "Automatic") { [void]$tools.Add("Intel XTU") }
+    } catch { }
+    try { if (@(Get-Process -Name "ThrottleStop" -ErrorAction SilentlyContinue).Count -gt 0) { [void]$tools.Add("ThrottleStop") } } catch { }
+    $note = $null
+    if ($tools.Count -gt 0) {
+        $there = if ($tools.Count -eq 1) { "there" } else { "in one of them" }
+        $note = [PSCustomObject]@{
+            Text  = "This PC runs $(Join-NameList @($tools)), which can undervolt or overclock the CPU. If you set an undervolt or overclock $there, put it back to default and see whether the blue screens stop: unstable CPU tuning is a common cause."
+            Color = "#FB923C"
+        }
+    }
+    $Script:CpuTuningNoteCache = [PSCustomObject]@{ Time = $now; Note = $note }
+    return $note
+}
+
+# --- CRASH FILES (blue screens) ---
+# For each blue screen Windows keeps a small crash file (a kernel minidump) in its Minidump folder. ZeroHook reads a
+# few facts from it, as crash viewers do: when the crash happened, the stop code, the program Windows was working for,
+# the drivers whose code was on the crashed thread's stack or is named by the stop code, and the drivers unloaded
+# before it. Only those names, codes and times are read; nothing else of the memory the file holds is copied, so these
+# facts can go in Windows Errors, bug reports and system scans. The file itself is copied only when the user asks
+# (Copy crash file to Desktop).
+# The layout: a 0x2000-byte header (PAGEDU64; the stop code at 0x38 and its four parameters at 0x40, the dump type at
+# 0xF98, the crash time at 0xFA8, the time since Windows started at 0x1030). A small crash file (dump type 4) then has
+# a triage header at 0x2000 whose offsets count from the start of the file: the drivers unloaded before the crash
+# (+0x18), the crashed thread's process (+0x20) and thread (+0x24), its stack (+0x28, size +0x2C), the driver list
+# (+0x30, count +0x34) and the string pool with the drivers' names (+0x38, size +0x3C). The triage part's size is at
+# +0x04, and the TRGD marker at the offset in +0x08 shows it is complete.
+
+# Where Windows keeps the small crash files: Startup and Recovery's "Small dump directory", %SystemRoot%\Minidump by default
+function Get-MinidumpFolder {
+    $dir = ""
+    try {
+        $key = Get-Item -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl" -ErrorAction Stop
+        $dir = [Environment]::ExpandEnvironmentVariables("$($key.GetValue('MinidumpDir'))").Trim()
+    } catch { }
+    if (-not $dir) { $dir = Join-Path "$env:SystemRoot" "Minidump" }
+    return $dir.TrimEnd('\')
+}
+
+# A driver named in a crash file, as a file on this PC: System32\drivers or System32 for most, else the file its
+# service names (graphics drivers are in the DriverStore). "" when the driver isn't on the PC any more.
+function Get-CrashDriverFile {
+    param([string]$Name)
+    $file = $Name
+    # dump_<name>: a storage driver loaded a second time to write the crash file
+    if ($file -match '^(?i)dump_(.+)$') { $file = $Matches[1] }
+    $sys = "$env:SystemRoot".TrimEnd('\') + $(if (-not [Environment]::Is64BitProcess -and [Environment]::Is64BitOperatingSystem) { "\Sysnative" } else { "\System32" })
+    foreach ($candidate in @("$sys\drivers\$file", "$sys\$file")) {
+        if ([System.IO.File]::Exists($candidate)) { return $candidate }
+    }
+    # The services' files, read once: file name -> path
+    if ($null -eq $Script:DriverServiceFiles) {
+        $map = @{}
+        $root = $null
+        try {
+            $root = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SYSTEM\CurrentControlSet\Services")
+            if ($root) {
+                foreach ($svc in $root.GetSubKeyNames()) {
+                    $k = $null
+                    try {
+                        $k = $root.OpenSubKey($svc)
+                        if ($k) {
+                            $img = ConvertTo-ScanDriverPath "$($k.GetValue('ImagePath'))"
+                            $leaf = [IO.Path]::GetFileName($img).ToLowerInvariant()
+                            if ($leaf -match '\.(sys|dll)$' -and -not $map.ContainsKey($leaf)) { $map[$leaf] = $img }
+                        }
+                    } catch { } finally { if ($k) { $k.Close() } }
+                }
+            }
+        } catch { } finally { if ($root) { $root.Close() } }
+        $Script:DriverServiceFiles = $map
+    }
+    $path = $Script:DriverServiceFiles[$file.ToLowerInvariant()]
+    if ($path -and [System.IO.File]::Exists($path)) { return $path }
+    return ""
+}
+
+# The company of a driver named in a crash file, from its file on this PC. $null when the file isn't there.
+function Get-CrashDriverCompany {
+    param([string]$Name)
+    if ($null -eq $Script:CrashDriverCompanies) { $Script:CrashDriverCompanies = @{} }
+    $key = $Name.ToLowerInvariant()
+    if ($Script:CrashDriverCompanies.ContainsKey($key)) { return $Script:CrashDriverCompanies[$key] }
+    $company = $null
+    $file = Get-CrashDriverFile $Name
+    if ($file) {
+        try { $company = "$([System.Diagnostics.FileVersionInfo]::GetVersionInfo($file).CompanyName)".Trim() } catch { $company = "" }
+    }
+    $Script:CrashDriverCompanies[$key] = $company
+    return $company
+}
+
+# The driver whose image holds Address, from a crash file's driver list sorted by address; $null when none does.
+# Addresses are decimals: PowerShell would compare 64-bit values above Int64's range as doubles, which loses the low bits.
+function Find-CrashDriverAt {
+    param([object[]]$Drivers, [decimal]$Address)
+    $lo = 0
+    $hi = $Drivers.Count - 1
+    while ($lo -le $hi) {
+        $mid = ($lo + $hi) -shr 1
+        $d = $Drivers[$mid]
+        if ($Address -lt $d.Base) { $hi = $mid - 1 }
+        elseif ($Address - $d.Base -lt $d.Size) { return $d }
+        else { $lo = $mid + 1 }
+    }
+    return $null
+}
+
+# $Count bytes from the start of an open file; $null when it is shorter
+function Read-CrashFileBytes {
+    param([System.IO.Stream]$Stream, [int]$Count)
+    if ($Stream.Length -lt $Count) { return $null }
+    $buf = New-Object byte[] $Count
+    [void]$Stream.Seek(0, [System.IO.SeekOrigin]::Begin)
+    $got = 0
+    while ($got -lt $Count) {
+        $n = $Stream.Read($buf, $got, $Count - $got)
+        if ($n -le 0) { return $null }
+        $got += $n
+    }
+    # The comma keeps the array whole instead of sending its bytes down the pipeline one by one
+    return ,$buf
+}
+
+# What a small crash file says about its blue screen (see CRASH FILES). $null when it can't be opened or isn't a 64-bit
+# Windows crash file; Note says when only part of it could be read. Read once per file (path, time and size are the key).
+function Read-CrashFileSummary {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    $fi = $null
+    try { $fi = New-Object System.IO.FileInfo $Path } catch { return $null }
+    if (-not $fi.Exists) { return $null }
+    if ($null -eq $Script:CrashFileCache) { $Script:CrashFileCache = @{} }
+    $cacheKey = "$($fi.FullName.ToLowerInvariant())|$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)"
+    if ($Script:CrashFileCache.ContainsKey($cacheKey)) { return $Script:CrashFileCache[$cacheKey] }
+    $info = $null
+    $fs = $null
+    try {
+        $fs = [System.IO.FileStream]::new($fi.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $head = Read-CrashFileBytes -Stream $fs -Count 0x2080
+        if ($null -ne $head -and [System.Text.Encoding]::ASCII.GetString($head, 0, 8) -ceq "PAGEDU64") {
+            $code = [BitConverter]::ToUInt32($head, 0x38)
+            $params = @(for ($k = 0; $k -lt 4; $k++) { "0x{0:x}" -f [BitConverter]::ToUInt64($head, 0x40 + 8 * $k) })
+            $crashTime = $null
+            $fileTime = [BitConverter]::ToInt64($head, 0xFA8)
+            if ($fileTime -gt 0) {
+                try {
+                    $t = [DateTime]::FromFileTimeUtc($fileTime).ToLocalTime()
+                    if ($t.Year -ge 2000 -and $t -le (Get-Date).AddDays(1)) { $crashTime = $t }
+                } catch { }
+            }
+            $uptime = $null
+            $up = [BitConverter]::ToInt64($head, 0x1030)
+            if ($up -gt 0 -and $up -lt [TimeSpan]::FromDays(3650).Ticks) { $uptime = [TimeSpan]::FromTicks($up) }
+            $info = [PSCustomObject]@{
+                File = $fi.Name; Path = $fi.FullName; SizeMB = [Math]::Round($fi.Length / 1MB, 1)
+                Time = $crashTime; Uptime = $uptime; Code = ("0x{0:x8}" -f $code); Parameters = ($params -join " ")
+                Program = ""; ThirdParty = @(); Windows = @(); InParameters = @(); Unloaded = @(); DriversRead = $false; Note = ""
+            }
+            $dumpType = [BitConverter]::ToUInt32($head, 0xF98)
+            $size = [BitConverter]::ToUInt32($head, 0x2004)
+            $validOff = [BitConverter]::ToUInt32($head, 0x2008)
+            $tri = $null
+            if ($dumpType -ne 4) {
+                $info.Note = "A full or kernel crash file: only the stop code and the time were read from it."
+            } else {
+                if ($size -gt 0x2080 -and $size -le 64MB -and $size -le $fs.Length) { $tri = Read-CrashFileBytes -Stream $fs -Count ([int]$size) }
+                if ($null -eq $tri -or $validOff + 4 -gt $tri.Length -or [BitConverter]::ToUInt32($tri, [int]$validOff) -ne 0x44475254) {
+                    $info.Note = "The crash file is incomplete: only the stop code and the time were read from it."
+                    $tri = $null
+                }
+            }
+            if ($null -ne $tri) {
+                try { Read-CrashFileTriage -Info $info -Data $tri }
+                catch {
+                    $info.Note = "Only part of the crash file could be read."
+                    Write-DiagnosticSkip -Source "EVENTS" -Context "Read the drivers in a crash file" -Target $fi.Name -ErrorRecord $_
+                }
+            }
+        }
+    } catch {
+        Write-DiagnosticSkip -Source "EVENTS" -Context "Read a crash file" -Target $fi.Name -ErrorRecord $_
+    } finally { if ($fs) { $fs.Dispose() } }
+    $Script:CrashFileCache[$cacheKey] = $info
+    return $info
+}
+
+# The triage part of a small crash file (see CRASH FILES): fills in the program, the drivers and the unloaded drivers
+function Read-CrashFileTriage {
+    param($Info, [byte[]]$Data)
+    $len = $Data.Length
+    $unlOff = [long][BitConverter]::ToUInt32($Data, 0x2018)
+    $procOff = [long][BitConverter]::ToUInt32($Data, 0x2020)
+    $thrOff = [long][BitConverter]::ToUInt32($Data, 0x2024)
+    $stkOff = [long][BitConverter]::ToUInt32($Data, 0x2028)
+    $stkSize = [long][BitConverter]::ToUInt32($Data, 0x202C)
+    $drvOff = [long][BitConverter]::ToUInt32($Data, 0x2030)
+    $drvCount = [long][BitConverter]::ToUInt32($Data, 0x2034)
+    $poolOff = [long][BitConverter]::ToUInt32($Data, 0x2038)
+    $poolSize = [long][BitConverter]::ToUInt32($Data, 0x203C)
+
+    # The driver list: 0x90-byte entries; an entry counts when its name is readable, its image is at a kernel address
+    # (0xFFFF8...) and its size is plausible
+    $drivers = [System.Collections.Generic.List[object]]::new()
+    if ($drvCount -gt 0 -and $drvCount -le 4096 -and $drvOff -gt 0) {
+        for ($i = 0; $i -lt $drvCount; $i++) {
+            $e = $drvOff + $i * 0x90
+            if ($e + 0x90 -gt $len) { break }
+            $nameOff = [long][BitConverter]::ToUInt32($Data, [int]$e)
+            if ($nameOff -lt $poolOff -or $nameOff -ge $poolOff + $poolSize -or $nameOff + 4 -gt $len) { continue }
+            $nameLen = [long][BitConverter]::ToUInt32($Data, [int]$nameOff)
+            if ($nameLen -lt 1 -or $nameLen -gt 256 -or $nameOff + 4 + 2 * $nameLen -gt $len) { continue }
+            $name = [System.Text.Encoding]::Unicode.GetString($Data, [int]$nameOff + 4, [int]$nameLen * 2)
+            if ($name -notmatch '^[\x20-\x7e]+$' -or $Data[[int]$e + 0x3F] -ne 255 -or $Data[[int]$e + 0x3E] -ne 255 -or $Data[[int]$e + 0x3D] -lt 128) { continue }
+            $imgSize = [long][BitConverter]::ToUInt32($Data, [int]$e + 0x48)
+            if ($imgSize -lt 0x1000 -or $imgSize -gt 0x10000000) { continue }
+            [void]$drivers.Add([PSCustomObject]@{
+                Name = $name; Base = [decimal][BitConverter]::ToUInt64($Data, [int]$e + 0x38); Size = [decimal]$imgSize
+                Stamp = [long][BitConverter]::ToUInt32($Data, [int]$e + 0x88)
+            })
+        }
+    }
+    $sorted = @($drivers | Sort-Object Base)
+
+    # The drivers in the crash: those named by the stop code's parameters (for many stop codes one of them is the
+    # address of the code that failed), then those whose addresses are on the crashed thread's stack, newest calls first
+    $inCrash = [System.Collections.Generic.List[object]]::new()
+    $inParams = [System.Collections.Generic.List[string]]::new()
+    $seen = @{}
+    if ($sorted.Count -gt 0) {
+        for ($k = 0; $k -lt 4; $k++) {
+            $o = 0x40 + 8 * $k
+            if ($Data[$o + 7] -ne 255 -or $Data[$o + 6] -ne 255 -or $Data[$o + 5] -lt 128) { continue }
+            $d = Find-CrashDriverAt -Drivers $sorted -Address ([decimal][BitConverter]::ToUInt64($Data, $o))
+            if (-not $d) { continue }
+            if (-not $inParams.Contains($d.Name)) { [void]$inParams.Add($d.Name) }
+            if (-not $seen.ContainsKey($d.Name)) { $seen[$d.Name] = $true; [void]$inCrash.Add($d) }
+        }
+        if ($stkOff -gt 0 -and $stkSize -ge 8 -and $stkSize -le 0x10000 -and $stkOff + $stkSize -le $len) {
+            $stkEnd = [int]($stkOff + $stkSize - 8)
+            for ($o = [int]$stkOff; $o -le $stkEnd; $o += 8) {
+                if ($Data[$o + 7] -ne 255 -or $Data[$o + 6] -ne 255 -or $Data[$o + 5] -lt 128) { continue }
+                $d = Find-CrashDriverAt -Drivers $sorted -Address ([decimal][BitConverter]::ToUInt64($Data, $o))
+                if ($d -and -not $seen.ContainsKey($d.Name)) { $seen[$d.Name] = $true; [void]$inCrash.Add($d) }
+            }
+        }
+    }
+    # Windows' own drivers (their file says Microsoft) and the other companies' ones, with when each was built
+    # (Microsoft's link times are not dates, so only the others get one)
+    $third = [System.Collections.Generic.List[object]]::new()
+    $own = [System.Collections.Generic.List[string]]::new()
+    foreach ($d in $inCrash) {
+        $company = Get-CrashDriverCompany $d.Name
+        if ("$company" -match '^Microsoft') { [void]$own.Add($d.Name); continue }
+        $built = ""
+        if ($d.Stamp -gt 0) {
+            $linked = [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc).AddSeconds([double]$d.Stamp)
+            if ($linked.Year -ge 1995 -and (-not $Info.Time -or $linked -le $Info.Time.ToUniversalTime().AddDays(1))) { $built = $linked.ToString("yyyy-MM-dd") }
+        }
+        [void]$third.Add([PSCustomObject]@{ Name = $d.Name; Company = "$company"; Found = ($null -ne $company); Built = $built })
+    }
+    $Info.ThirdParty = $third.ToArray()
+    $Info.Windows = $own.ToArray()
+    $Info.InParameters = $inParams.ToArray()
+    $Info.DriversRead = ($drivers.Count -gt 0)
+    if ($drivers.Count -eq 0) { $Info.Note = "The drivers in this crash file couldn't be read." }
+
+    # The program Windows was working for: its name as the kernel keeps it (14 characters at most, at an 8-byte
+    # boundary in the process's data), completed from the program's path when the crash file has it
+    if ($procOff -gt 0 -and $procOff -lt $len) {
+        $plen = if ($thrOff -gt $procOff -and $thrOff - $procOff -le 0x2000) { $thrOff - $procOff } else { 0xC00 }
+        $plen = [Math]::Min([long]$plen, $len - $procOff)
+        $latin = [System.Text.Encoding]::GetEncoding(28591).GetString($Data, [int]$procOff, [int]$plen)
+        $short = ""
+        foreach ($m in [regex]::Matches($latin, '[\x20-\x7e]{4,14}(?=\x00)')) {
+            if ($m.Index % 8 -eq 0) { $short = $m.Value.Trim(); break }
+        }
+        if ($short.Length -eq 14 -and $short -notmatch '(?i)\.exe$') {
+            $pattern = '(?i)\\(' + [regex]::Escape($short) + '[^\\/:*?"<>|\x00-\x1f]{0,100}\.exe)(?=[\x00"\s]|$)'
+            $full = ""
+            foreach ($shift in @(0, 1)) {
+                $count = $len - $shift
+                $count -= $count % 2
+                $m = [regex]::Match([System.Text.Encoding]::Unicode.GetString($Data, $shift, [int]$count), $pattern)
+                if ($m.Success) { $full = $m.Groups[1].Value; break }
+            }
+            $short = if ($full) { $full } else { "$short..." }
+        }
+        $Info.Program = $short
+    }
+
+    # Drivers unloaded before the crash, newest first: Windows keeps the last 50, with 12 characters of each name
+    $unloaded = [System.Collections.Generic.List[string]]::new()
+    if ($unlOff -gt 0 -and $unlOff + 8 -le $len) {
+        $count = [long][BitConverter]::ToUInt32($Data, [int]$unlOff)
+        $o = $unlOff + 8
+        for ($k = 0; $k -lt [Math]::Min($count, 50); $k++) {
+            if ($o + 0x38 -gt $len) { break }
+            $chars = [Math]::Min([int][Math]::Floor([int][BitConverter]::ToUInt16($Data, [int]$o) / 2), 12)
+            if ($chars -gt 0) {
+                $nm = [System.Text.Encoding]::Unicode.GetString($Data, [int]$o + 16, $chars * 2).TrimEnd([char]0)
+                if ($nm -match '^[\x20-\x7e]+$') {
+                    if ($chars -eq 12 -and $nm -notmatch '(?i)\.(sys|dll|exe)$') { $nm = $nm.TrimEnd('.') + "..." }
+                    if (-not $unloaded.Contains($nm)) { [void]$unloaded.Add($nm) }
+                }
+            }
+            $o += 0x38
+        }
+    }
+    $Info.Unloaded = $unloaded.ToArray()
+}
+
+# The crash file of a blue screen event: the one the event names, or, when the event names the big MEMORY.DMP
+# instead, the small one Windows wrote within 15 minutes of the event (it writes both at the next start).
+# Path is "" when there is none; Gone is true when the event names a small crash file that has been deleted since.
+function Find-BlueScreenCrashFile {
+    param([string]$Named, $Time)
+    $files = $null
+    try { $files = @(Get-ChildItem -LiteralPath (Get-MinidumpFolder) -Filter "*.dmp" -File -ErrorAction Stop) } catch { }
+    if ($Named) {
+        if ([System.IO.File]::Exists($Named)) { return [PSCustomObject]@{ Path = $Named; Gone = $false } }
+        return [PSCustomObject]@{ Path = ""; Gone = ($null -ne $files) }
+    }
+    $best = ""
+    if ($Time -is [DateTime]) {
+        $bestGap = 15.0
+        foreach ($f in @($files)) {
+            if (-not $f) { continue }
+            $gap = [Math]::Abs(($f.LastWriteTime - $Time).TotalMinutes)
+            if ($gap -le $bestGap) { $best = $f.FullName; $bestGap = $gap }
+        }
+    }
+    return [PSCustomObject]@{ Path = $best; Gone = $false }
+}
+
+# A driver from another company as Windows Errors, reports and scans name it: "x.sys (Company, built yyyy-MM-dd)"
+function Format-CrashDriverText {
+    param($Driver)
+    $bits = @()
+    if ($Driver.Company) { $bits += $Driver.Company } elseif (-not $Driver.Found) { $bits += "not on this PC now" }
+    if ($Driver.Built) { $bits += "built $($Driver.Built)" }
+    if ($bits.Count -gt 0) { return "$($Driver.Name) ($($bits -join ', '))" }
+    return $Driver.Name
+}
+
+# The program as Windows Errors names it: a name without a dot (System, Registry, MemCompression) is Windows' own work
+function Get-CrashProgramText {
+    param([string]$Program)
+    if (-not $Program) { return "" }
+    if ($Program -notmatch '\.') { return "Windows was doing its own work ($Program) when it crashed" }
+    return "Windows was working for $(Hide-Username $Program) when it crashed"
+}
+
+# The sentence Windows Errors adds to a blue screen from its crash file; "" when the file said nothing useful
+function Format-CrashFileSentence {
+    param($Info)
+    $parts = [System.Collections.Generic.List[string]]::new()
+    $tail = ""
+    $who = Get-CrashProgramText $Info.Program
+    if ($who) { $parts.Add($who) }
+    if ($Info.DriversRead) {
+        $tp = @($Info.ThirdParty)
+        if ($tp.Count -gt 0) {
+            $names = @($tp | Select-Object -First 4 | ForEach-Object { if ($_.Company) { "$($_.Name) ($($_.Company))" } else { $_.Name } })
+            $parts.Add($(if ($tp.Count -eq 1) { "a driver from another company was in the crash: $($names[0])" } else { "drivers from other companies were in the crash: $(Join-NameList $names)" }))
+            $tail = " A driver named there is often the cause: updating it, or the program it came with, is a good first step."
+        } elseif (@($Info.Windows).Count -gt 0) {
+            $parts.Add("only Windows' own drivers were in the crash")
+            $tail = " That often points to an earlier mistake by another driver, or to unstable hardware such as a CPU or RAM overclock or undervolt."
+        }
+    }
+    if ($parts.Count -eq 0) { return "" }
+    return "Its crash file ($($Info.File)) shows that $($parts -join ', and that ').$tail"
+}
+
+# The crash file's lines for Show details, Copy and bug reports
+function Get-CrashFileDetailLines {
+    param($Info)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $when = ""
+    if ($Info.Time) {
+        $when = ", crash at $($Info.Time.ToString('yyyy-MM-dd HH:mm:ss'))"
+        if ($Info.Uptime) { $when += ", $(Format-RunDuration $Info.Uptime) after Windows started" }
+    }
+    $lines.Add("Crash file: $($Info.File) ($($Info.SizeMB) MB)$when")
+    if ($Info.Program) { $lines.Add("Working for: $(Hide-Username $Info.Program)") }
+    if ($Info.DriversRead) {
+        $tp = @($Info.ThirdParty | ForEach-Object { Format-CrashDriverText $_ })
+        $lines.Add("Drivers from other companies in the crash: $(if ($tp.Count -gt 0) { $tp -join ', ' } else { 'none' })")
+        if (@($Info.Windows).Count -gt 0) { $lines.Add("Windows' own drivers in the crash: $(@($Info.Windows) -join ', ')") }
+        if (@($Info.InParameters).Count -gt 0) { $lines.Add("Named in the stop code's parameters: $(@($Info.InParameters) -join ', ')") }
+    }
+    if (@($Info.Unloaded).Count -gt 0) { $lines.Add("Unloaded before the crash, newest first: $(@($Info.Unloaded | Select-Object -First 8) -join ', ')") }
+    if ($Info.Note) { $lines.Add($Info.Note) }
+    return $lines.ToArray()
+}
+
+# The small crash files Windows wrote in the last $Days days, newest first, 20 at most (for Share System Scan)
+function Get-RecentCrashFiles {
+    param([int]$Days = 30)
+    $folder = Get-MinidumpFolder
+    if (-not [System.IO.Directory]::Exists($folder)) { return @() }
+    $since = (Get-Date).AddDays(-$Days)
+    return @(Get-ChildItem -LiteralPath $folder -Filter "*.dmp" -File -ErrorAction Stop | Where-Object { $_.LastWriteTime -ge $since } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 20)
+}
+
+# One row of bluescreens.csv (Share System Scan): what a crash file says, names, codes and times only
+function ConvertTo-CrashFileScanRow {
+    param($File)
+    $i = Read-CrashFileSummary $File.FullName
+    $read = ($null -ne $i)
+    $drivers = ($read -and $i.DriversRead)
+    return [PSCustomObject]@{
+        Time = $(if ($read -and $i.Time) { $i.Time.ToString("yyyy-MM-dd HH:mm:ss") } else { $File.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss") })
+        File = $File.Name; SizeMB = [Math]::Round($File.Length / 1MB, 1)
+        StopCode = $(if ($read) { $i.Code } else { "" })
+        StopName = $(if ($read -and $StopCodeNames.ContainsKey($i.Code)) { $StopCodeNames[$i.Code][0] } else { "" })
+        Parameters = $(if ($read) { $i.Parameters } else { "" })
+        Program = $(if ($read) { Hide-Username $i.Program } else { "" })
+        OtherCompanyDrivers = $(if ($drivers) { $tp = @($i.ThirdParty | ForEach-Object { Format-CrashDriverText $_ }); if ($tp.Count -gt 0) { $tp -join "; " } else { "none" } } else { "" })
+        WindowsDrivers = $(if ($drivers) { @($i.Windows) -join " " } else { "" })
+        InStopCodeParameters = $(if ($read) { @($i.InParameters) -join " " } else { "" })
+        UnloadedNewestFirst = $(if ($read) { @($i.Unloaded) -join " " } else { "" })
+        Uptime = $(if ($read -and $i.Uptime) { Format-RunDuration $i.Uptime } else { "" })
+        Note = $(if ($read) { $i.Note } else { "Not a crash file ZeroHook can read." })
+    }
+}
+
+# Copy crash file to Desktop (Windows Errors): a blue screen's crash file on the signed-in account's Desktop, for whoever
+# is helping the user. Windows keeps these files in a folder only admins can open, so copying one by hand means File
+# Explorer's permission prompt. Says what such a file holds before the user sends it anywhere. Returns where it went.
+function Copy-CrashFileToDesktop {
+    param([string]$Path)
+    $name = [IO.Path]::GetFileName($Path)
+    if (-not [System.IO.File]::Exists($Path)) {
+        [void](Show-ZeroHookMessage -Title "Windows Errors" -Kind Warning -Heading "The crash file is no longer there" `
+            -Text "$name was deleted after Windows Errors was opened, for example by Disk Cleanup or a cleaner app.")
+        return ""
+    }
+    $dest = ""
+    $desktop = Get-UserFilesFolder
+    if ($desktop) {
+        try {
+            $dest = Join-Path $desktop $name
+            [System.IO.File]::Copy($Path, $dest, $true)
+        } catch {
+            Write-DiagnosticSkip -Source "UI" -Context "Copy a crash file to the Desktop" -Target $name -ErrorRecord $_
+            $dest = ""
+        }
+    }
+    $onDesktop = [bool]$dest
+    if (-not $dest) {
+        $acc = $Script:SignedInAccount
+        $startIn = if ($acc -and $acc.Differs) { $acc.ProfilePath } else { $env:USERPROFILE }
+        $dest = Select-SaveFilePath -Title "Save the crash file" -FileName $name -Filter "Crash file (*.dmp)|*.dmp" -InitialFolder $startIn
+        if (-not $dest) { return "" }
+        [System.IO.File]::Copy($Path, $dest, $true)
+    }
+    $mb = [Math]::Round((New-Object System.IO.FileInfo $dest).Length / 1MB, 1)
+    Write-DiagnosticLog -Level "INFO" -Source "UI" -Message "Crash file copied for the user: $name ($mb MB) to $(Hide-Username $dest)"
+    [void](Show-ZeroHookMessage -Title "Windows Errors" -Kind Info -Heading $(if ($onDesktop) { "The crash file is on your Desktop" } else { "The crash file is saved" }) `
+        -Text "$name ($mb MB) is ready to send to whoever is helping you with this blue screen, for example GS on ZeroHook's Discord.`n`nA crash file holds part of what was in your PC's memory when Windows crashed, such as the names and folders of programs and files that were in use, so only send it to someone you trust.")
+    [void](Open-InExplorer -Path $dest -Select)
+    return $dest
 }
 
 # GPU driver user-mode and kernel modules (NVIDIA, AMD, Intel)
@@ -15842,6 +17024,17 @@ function Format-SnippingToolClosedText {
     return $text
 }
 
+# The activity log's document isn't enabled for input, so its links always report IsEnabled = $false: a link there
+# that acts once keeps "ready" in its Tag until it is used. This turns a used one into text that says what happened.
+function Set-LogLinkUsed {
+    param($Link, [string]$Text)
+    $Link.Tag = "done"
+    $Link.Cursor = [System.Windows.Input.Cursors]::Arrow
+    $Link.ToolTip = $null
+    $Link.Inlines.Clear()
+    [void]$Link.Inlines.Add((New-Object System.Windows.Documents.Run($Text)))
+}
+
 # After the full summary: only when two or more copies are left running, with a [Close them] link
 function Add-SnippingToolTipToLog {
     try {
@@ -15855,24 +17048,254 @@ function Add-SnippingToolTipToLog {
         $link.Cursor = [System.Windows.Input.Cursors]::Hand
         Set-LinkToolTip -Link $link -Text $SnippingToolCloseToolTip
         [void]$link.Inlines.Add((New-Object System.Windows.Documents.Run(" [Close them]")))
+        $link.Tag = "ready"
         $onClick = {
             param($linkSender, $e)
             $e.Handled = $true
-            # Both events below can fire for one click; act once
+            # Both events below can fire for one click; act once (Set-LogLinkUsed says why not IsEnabled)
             $now = [DateTime]::UtcNow
-            if (-not $linkSender.IsEnabled -or ($now - $Script:LastSnipLinkTime).TotalMilliseconds -lt 800) { return }
+            if ("$($linkSender.Tag)" -ne "ready" -or ($now - $Script:LastSnipLinkTime).TotalMilliseconds -lt 800) { return }
             $Script:LastSnipLinkTime = $now
             Invoke-UiAction "Close Snipping Tool from log" {
                 $r = Close-SnippingToolBackgroundCopies
-                $linkSender.IsEnabled = $false
-                $linkSender.Inlines.Clear()
-                [void]$linkSender.Inlines.Add((New-Object System.Windows.Documents.Run(" $(Format-SnippingToolClosedText $r)")))
+                Set-LogLinkUsed -Link $linkSender -Text " $(Format-SnippingToolClosedText $r)"
             }
         }
         $link.Add_Click($onClick)
         $link.Add_MouseLeftButtonDown($onClick)
         [void]$LogBox.Document.Blocks.LastBlock.Inlines.Add($link)
     } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Snipping Tool tip" -Target "SnippingTool" -ErrorRecord $_ }
+}
+
+# --- ACROBAT'S BACKGROUND HELPERS ---
+# Adobe's apps leave helpers running after they close, and start them again when they need them (GS 2026-12-04):
+# - Acrobat's PDF conversion helper (acrotray, for Distiller) and its sync and review helper (AdobeCollabSync, two
+#   copies), started when it opens, when a file is converted to PDF, and from its Convert and Combine menu items in
+#   File Explorer. AdobeCollabSync can keep a PDF locked after Acrobat closes (Adobe Community).
+# - AdobeIPCBroker, which passes messages between Adobe apps and processes (Adobe staff on Adobe Community; Adobe's
+#   Elements help says to end it in Task Manager when it holds up an uninstall), and CCXProcess, the Creative Cloud
+#   Content Manager, which fetches tutorials, templates and filters for Adobe apps. CCXProcess runs Node.js from its
+#   own folder (libs\node.exe) and creates a daily 'Launch Adobe CCXProcess' task, which ZeroHook's startup list turns
+#   off ('adobe' is in $StartupUtilityKeywords). On GS's PC, with Acrobat and Elements but no Creative Cloud app, both
+#   were still running after Acrobat had closed.
+# Running in Background explains them and offers to close the ones nothing may be using: Acrobat's while Acrobat,
+# Acrobat Reader and Distiller are closed, the other two while no Adobe program with a window is open and no part of
+# Creative Cloud runs. Only this Windows session's are counted.
+$AcrobatHelperNames = @("acrotray", "AdobeCollabSync")
+$AcrobatAppNames = @("Acrobat", "AcroRd32", "acrodist")
+$AdobeSharedHelperNames = @("AdobeIPCBroker", "CCXProcess")
+$AdobeHelperNames = @($AcrobatHelperNames + $AdobeSharedHelperNames)
+$AdobeHelperNameRegex = '(?i)^(acrotray|AdobeCollabSync|AdobeIPCBroker|CCXProcess)$'
+# The Creative Cloud app can run hidden in the notification area; while any part of it runs, it may use the two above
+$AdobeCreativeCloudNames = @("Creative Cloud", "Adobe Desktop Service", "CoreSync", "CCLibrary", "Adobe CEF Helper",
+    "Creative Cloud Helper", "Creative Cloud UI Helper", "AdobeNotificationClient")
+# What each one does, in the order the tip names them
+$AdobeHelperWhat = [ordered]@{
+    "acrotray"        = "acrotray converts files to PDF"
+    "AdobeCollabSync" = "AdobeCollabSync syncs and shares documents and can keep a PDF locked"
+    "AdobeIPCBroker"  = "AdobeIPCBroker passes messages between Adobe apps"
+    "CCXProcess"      = "CCXProcess fetches tutorials and templates for Adobe apps"
+}
+$AcrobatCloseToolTip = "Ends acrotray and AdobeCollabSync, which Acrobat left running after it closed. Acrobat starts them again when it needs them: when you open it, convert a file to PDF or use its Convert and Combine menu items in File Explorer. If you keep files in Adobe's cloud storage, let Acrobat finish syncing first."
+$Script:LastAdobeLinkTime = [DateTime]::MinValue
+
+# The first program with a window in this Windows session that comes from Adobe (in an Adobe folder, or made by Adobe),
+# other than the helpers: Photoshop Elements, Premiere Elements, Photoshop ... Its name, or "" when there is none.
+function Get-OpenAdobeWindowProgram {
+    param([int]$Session)
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+        try {
+            if ($p.SessionId -ne $Session -or $AdobeHelperNames -contains $p.ProcessName) { continue }
+            if ($p.MainWindowHandle -eq [IntPtr]::Zero) { continue }
+            if ("$($p.Path)" -notmatch '(?i)\\Adobe[\\ ]' -and "$($p.Company)" -notmatch '(?i)^Adobe') { continue }
+            foreach ($name in @("$($p.Product)", "$($p.Description)", $p.ProcessName)) {
+                if (-not [string]::IsNullOrWhiteSpace($name)) { return $name.Trim() }
+            }
+        } catch { continue }
+    }
+    return ""
+}
+
+# Adobe's helpers running in this Windows session, and which of them can be closed now (see above). OpenApp names what
+# may be using the others: Acrobat, Creative Cloud or another Adobe program.
+function Get-AdobeHelpers {
+    $session = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    $helpers = @(Get-Process -Name $AdobeHelperNames -ErrorAction SilentlyContinue | Where-Object { try { $_.SessionId -eq $session } catch { $false } })
+    $acrobatOpen = (@(Get-Process -Name $AcrobatAppNames -ErrorAction SilentlyContinue | Where-Object { try { $_.SessionId -eq $session } catch { $false } }).Count -gt 0)
+    $openApp = ""
+    if ($acrobatOpen) { $openApp = "Acrobat" }
+    elseif (@($helpers | Where-Object { $AdobeSharedHelperNames -contains $_.ProcessName }).Count -gt 0) {
+        # Only looked for while the shared helpers run: the window check goes through every program
+        if (@(Get-Process -Name $AdobeCreativeCloudNames -ErrorAction SilentlyContinue | Where-Object { try { $_.SessionId -eq $session } catch { $false } }).Count -gt 0) { $openApp = "Creative Cloud" }
+        else { $openApp = Get-OpenAdobeWindowProgram -Session $session }
+    }
+    $closable = @($helpers | Where-Object { if ($AcrobatHelperNames -contains $_.ProcessName) { -not $acrobatOpen } else { -not $openApp } })
+    return [PSCustomObject]@{ Helpers = $helpers; Closable = $closable; AcrobatOpen = $acrobatOpen; OpenApp = $openApp; Session = $session }
+}
+
+# "Acrobat is open", "Creative Cloud is running", "Adobe Photoshop Elements 2026 is open"
+function Format-AdobeOpenAppText {
+    param([string]$OpenApp)
+    if ($OpenApp -eq "Creative Cloud") { return "Creative Cloud is running" }
+    return "$OpenApp is open"
+}
+
+# Ends the helpers nothing may be using now, and with CCXProcess the node.exe it runs. Get-AdobeHelpers checks again
+# first, as an Adobe program may have opened since the log was drawn.
+function Close-AdobeHelpers {
+    $found = Get-AdobeHelpers
+    $closableIds = @($found.Closable | ForEach-Object { $_.Id })
+    $keptRunning = @($found.Helpers | Where-Object { $closableIds -notcontains $_.Id } | ForEach-Object { $_.ProcessName })
+    $kept = @($AdobeHelperWhat.Keys | Where-Object { $keptRunning -contains $_ })
+    $keptText = if ($kept.Count -gt 0) { "$($kept -join ', ') ($(Format-AdobeOpenAppText $found.OpenApp))" } else { "none" }
+    if (@($found.Closable).Count -eq 0) {
+        $blocked = (@($found.Helpers).Count -gt 0)
+        if ($blocked) { Write-DiagnosticLog -Level "INFO" -Source "SCAN" -Message "Adobe's background helpers left running: $keptText." }
+        return [PSCustomObject]@{ Closed = 0; Failed = 0; Blocked = $blocked; OpenApp = $found.OpenApp; Kept = $kept; Names = @(); Ids = @(); NodeClosed = 0; AcrobatOnly = $true }
+    }
+    $targets = [System.Collections.Generic.List[object]]::new()
+    foreach ($p in @($found.Closable)) { [void]$targets.Add($p) }
+    # CCXProcess runs Node.js from its own folder; that node.exe goes with it
+    if (@($found.Closable | Where-Object { $_.ProcessName -ieq "CCXProcess" }).Count -gt 0) {
+        foreach ($n in @(Get-Process -Name "node" -ErrorAction SilentlyContinue)) {
+            try { if ($n.SessionId -eq $found.Session -and "$($n.Path)" -match '(?i)\\(Adobe Creative Cloud Experience|CCXProcess)\\') { [void]$targets.Add($n) } } catch { }
+        }
+    }
+    $closed = 0; $failed = 0; $nodeClosed = 0
+    $names = [System.Collections.Generic.List[string]]::new()
+    $ended = [System.Collections.Generic.List[object]]::new()
+    $endedIds = [System.Collections.Generic.List[int]]::new()
+    foreach ($proc in $targets) {
+        $procName = ""; $procId = 0
+        try { $procName = $proc.ProcessName; $procId = $proc.Id } catch { continue }
+        $isNode = ($procName -ieq "node")
+        $gone = $false
+        try {
+            # AdobeCollabSync's second copy ends with the first, and node.exe can end with CCXProcess
+            $proc.Refresh()
+            if (-not $proc.HasExited) {
+                Stop-Process -Id $procId -Force -ErrorAction Stop
+                [void]$ended.Add($proc)
+            }
+            $gone = $true
+        } catch {
+            $exited = $false
+            try { $exited = $proc.HasExited } catch { $exited = $false }
+            if ($exited) { $gone = $true }
+            else {
+                if (-not $isNode) { $failed++ }
+                Write-DiagnosticSkip -Source "SCAN" -Context "Close Adobe helper" -Target "$procName ($procId)" -ErrorRecord $_
+            }
+        }
+        if ($gone) {
+            [void]$endedIds.Add($procId)
+            if ($isNode) { $nodeClosed++ } else { $closed++; [void]$names.Add($procName) }
+        }
+    }
+    # Stop-Process only starts a process's end, so a list read straight after can still have it (one AdobeCollabSync
+    # stayed on the card and in the log, GS 2026-12-04): wait until they are gone, 2 seconds at most in all
+    $waitSw = [System.Diagnostics.Stopwatch]::StartNew()
+    foreach ($proc in $ended) {
+        $left = 2000 - [int]$waitSw.ElapsedMilliseconds
+        if ($left -le 0) { break }
+        try { [void]$proc.WaitForExit($left) } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Wait for Adobe helper to end" -Target "$($proc.Id)" -ErrorRecord $_ }
+    }
+    $closedNames = @($AdobeHelperWhat.Keys | Where-Object { $names -contains $_ })
+    Write-DiagnosticLog -Level "INFO" -Source "SCAN" -Message "Adobe's background helpers: $(@($found.Helpers).Count) found, $closed closed ($($closedNames -join ', ')), $failed couldn't be closed, CCXProcess's node.exe closed: $nodeClosed, left running: $keptText (waited $($waitSw.ElapsedMilliseconds) ms for them to end)."
+    $acrobatOnly = (@($closedNames | Where-Object { $AcrobatHelperNames -notcontains $_ }).Count -eq 0)
+    return [PSCustomObject]@{ Closed = $closed; Failed = $failed; Blocked = $false; OpenApp = $found.OpenApp; Kept = $kept; Names = $closedNames; Ids = @($endedIds); NodeClosed = $nodeClosed; AcrobatOnly = $acrobatOnly }
+}
+
+# What the used [Close them] link says in its place
+function Format-AdobeHelpersClosedText {
+    param($Result)
+    if ($Result.Blocked) {
+        $first = if ($Result.OpenApp -eq "Creative Cloud") { "Quit Creative Cloud from its icon in the notification area first." } else { "Close $($Result.OpenApp) first." }
+        return "$(Format-AdobeOpenAppText $Result.OpenApp) now, so they were left running. $first"
+    }
+    if ($Result.Closed -eq 0) {
+        if ($Result.Failed -eq 0) { return "They had already closed." }
+        return "They couldn't be closed. Task Manager > Details > End task closes them."
+    }
+    $text = "Closed $($Result.Closed) $(if ($Result.Closed -eq 1) { 'process' } else { 'processes' })."
+    if ($Result.Failed -gt 0) { $text += " $($Result.Failed) couldn't be closed." }
+    return $text
+}
+
+# The [TIP] under ADOBE when Adobe's helpers run: what they are, with [Close them] for the ones nothing may be using now
+function Add-AdobeHelpersTipToLog {
+    try {
+        $st = Get-AdobeHelpers
+        $runningRaw = @($st.Helpers | ForEach-Object { $_.ProcessName })
+        $running = @($AdobeHelperWhat.Keys | Where-Object { $runningRaw -contains $_ })
+        if ($running.Count -eq 0) { return }
+        $closableRaw = @($st.Closable | ForEach-Object { $_.ProcessName })
+        $closable = @($AdobeHelperWhat.Keys | Where-Object { $closableRaw -contains $_ })
+        $kept = @($running | Where-Object { $closable -notcontains $_ })
+        $acrobatOnly = (@($running | Where-Object { $AcrobatHelperNames -notcontains $_ }).Count -eq 0)
+        $what = @($running | ForEach-Object { $AdobeHelperWhat[$_] }) -join ", "
+        $these = if ($running.Count -eq 1) { "this" } else { "these" }
+        $them = if ($running.Count -eq 1) { "it" } else { "them" }
+        $notInGames = if ($running.Count -eq 1) { "It doesn't get into your games" } elseif ($running.Count -eq 2) { "Neither gets into your games" } else { "None of them gets into your games" }
+        if ($kept.Count -eq 0) {
+            $msg = if ($acrobatOnly) { "Acrobat left $these running after it closed: $what. $notInGames, and Acrobat starts $them again when it needs $them." }
+                   else { "Adobe apps left $these running after they closed: $what. $notInGames, and Adobe apps start $them again when they need $them." }
+        } else {
+            $runs = if ($acrobatOnly) { "Acrobat runs $these in the background" } else { "Adobe apps run $these in the background" }
+            $openText = Format-AdobeOpenAppText $st.OpenApp
+            if ($closable.Count -eq 0) {
+                $after = if ($st.OpenApp -eq "Creative Cloud") { "once you quit it from its icon in the notification area" } else { "once it is closed" }
+                $msg = "$($runs): $what. $notInGames. $openText now and may be using $them, so ZeroHook leaves $them alone; $after, Full Rescan shows a link here that closes $them."
+            } else {
+                $msg = "$($runs): $what. $notInGames. $openText now and may be using $(Join-NameList $kept), so the link only closes $(Join-NameList $closable)."
+            }
+        }
+        Add-Log -Badge "  [TIP] " -Message $msg -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+        if ($closable.Count -eq 0) { return }
+        $linkTip = $AcrobatCloseToolTip
+        if (@($closable | Where-Object { $AcrobatHelperNames -notcontains $_ }).Count -gt 0) {
+            $withNode = if ($closable -contains "CCXProcess") { " (and the node.exe that CCXProcess runs)" } else { "" }
+            $linkTip = "Ends $(Join-NameList $closable)$withNode, which Adobe apps left running after they closed. Adobe apps start them again when they need them. Before closing, ZeroHook checks again that no Adobe program is open."
+            if ($closable -contains "AdobeCollabSync") { $linkTip += " If you keep files in Adobe's cloud storage, let Acrobat finish syncing first." }
+        }
+        $link = New-Object System.Windows.Documents.Hyperlink
+        $link.TextDecorations = $null
+        $link.Foreground = $BrushCyan
+        $link.FontWeight = [System.Windows.FontWeights]::Bold
+        $link.Cursor = [System.Windows.Input.Cursors]::Hand
+        Set-LinkToolTip -Link $link -Text $linkTip
+        [void]$link.Inlines.Add((New-Object System.Windows.Documents.Run(" [Close them]")))
+        $link.Tag = "ready"
+        $onClick = {
+            param($linkSender, $e)
+            $e.Handled = $true
+            # Both events below can fire for one click; act once (Set-LogLinkUsed says why not IsEnabled)
+            $now = [DateTime]::UtcNow
+            if ("$($linkSender.Tag)" -ne "ready" -or ($now - $Script:LastAdobeLinkTime).TotalMilliseconds -lt 800) { return }
+            $Script:LastAdobeLinkTime = $now
+            Invoke-UiAction "Close Adobe's helpers from log" {
+                $r = Close-AdobeHelpers
+                Set-LogLinkUsed -Link $linkSender -Text " $(Format-AdobeHelpersClosedText $r)"
+                # What runs has changed (closed now, or they had closed by themselves): read it again, so the card and
+                # the log are right without a Full Rescan
+                if ($r.Closed -gt 0) {
+                    $nodeText = if ($r.NodeClosed -gt 0) { ", plus the node.exe that CCXProcess runs" } else { "" }
+                    $what = "Closed $(Join-NameList @($r.Names)) ($($r.Closed) $(if ($r.Closed -eq 1) { 'process' } else { 'processes' })$nodeText)"
+                    if ($r.Failed -gt 0) { $what += "; $($r.Failed) couldn't be closed" }
+                    $it = if (@($r.Names).Count -eq 1) { "it" } else { "them" }
+                    $again = if ($r.AcrobatOnly) { "Acrobat starts $it again when it needs $it." } else { "Adobe apps start $it again when they need $it." }
+                    $stay = ""
+                    if (@($r.Kept).Count -gt 0) { $stay = " $(Join-NameList @($r.Kept)) $(if (@($r.Kept).Count -eq 1) { 'stays' } else { 'stay' }) while $(Format-AdobeOpenAppText $r.OpenApp)." }
+                    Update-RunningAfterClose -Badge "[ADOBE] " -Text "$what. $again$stay" -ClosedIds @($r.Ids)
+                } elseif ($r.Failed -eq 0 -and -not $r.Blocked) {
+                    Update-RunningAfterClose -Badge "[ADOBE] " -Text "Adobe's helpers had already closed."
+                }
+            }
+        }
+        $link.Add_Click($onClick)
+        $link.Add_MouseLeftButtonDown($onClick)
+        [void]$LogBox.Document.Blocks.LastBlock.Inlines.Add($link)
+    } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Adobe helpers tip" -Target "Adobe" -ErrorRecord $_ }
 }
 
 function Get-CrashModuleHint {
@@ -15917,6 +17340,9 @@ function Get-CrashModuleHint {
         if ($hookGroup -eq "NvidiaTelemetry") {
             return [PSCustomObject]@{ Text = "It happened inside $Module ($label). To keep it out of games, tick Block: NVIDIA telemetry."; Color = "#FB923C"; Type = "Hook" }
         }
+        if ($hookGroup -eq "Bonjour") {
+            return [PSCustomObject]@{ Text = "It happened inside $Module ($label), which Windows loads into programs that look up network names. To keep it out of games, tick Block: Bonjour, or uninstall Bonjour if nothing of yours needs it."; Color = "#FB923C"; Type = "Hook" }
+        }
         # Where it came from, as Live DLL Hooks decides it: an overlay, a part of the game (DLSS, FSR, XeSS or the DirectX 12
         # runtime in the game's folder, or the driver's DLSS updates) or a mod
         $origin = "Overlay"
@@ -15926,7 +17352,7 @@ function Get-CrashModuleHint {
             $origin = if ((-not $gameRoot -or -not $ModulePath) -and $GameComponentHookCategories -contains $hookGroup) { "Game" }
                       else { Get-HookModuleOrigin -CategoryId $hookGroup -Path $ModulePath -GameRoot $gameRoot }
         }
-        if ($origin -eq "Game" -and $DriverComponentHookCategories -contains $hookGroup) {
+        if ($origin -eq "Game" -and ($DriverComponentHookCategories -contains $hookGroup -or (Test-IsDriverStorePath $ModulePath))) {
             return [PSCustomObject]@{ Text = "It happened inside $Module ($label), which comes with the graphics driver. Don't block or remove it: update or reinstall the graphics driver. If it keeps happening, remove any GPU overclock or undervolt, or turn off DLSS or frame generation in the game."; Color = "#FB923C"; Type = "Game" }
         }
         if ($origin -eq "Game") {
@@ -15975,7 +17401,7 @@ function ConvertTo-ProblemEvent {
     $p = [ordered]@{
         Time = $EventRecord.TimeCreated; Kind = $Kind; Title = ""; Explain = ""; Hint = $null
         App = ""; Module = ""; Code = ""; Details = @(); Raw = ""; GroupKey = ""
-        AppPath = ""; ProcessId = 0; StartTime = $null; RunText = ""
+        AppPath = ""; ProcessId = 0; StartTime = $null; RunText = ""; DumpFile = ""
     }
     $details = [System.Collections.Generic.List[string]]::new()
     switch ($Kind) {
@@ -16043,7 +17469,21 @@ function ConvertTo-ProblemEvent {
                 $p.Title = "Blue screen$(if ($code) { " ($code)" })"
                 $p.Explain = "Windows crashed and restarted. Search the stop code to find the usual causes."
             }
+            # The crash file: the small one in Minidump that the event names, or the one Windows wrote with it when the
+            # event names the big MEMORY.DMP (see CRASH FILES). What it says is added to the text and the details.
+            $namedDump = if ($msg -match '(?i)([A-Z]:\\[^\s"]*?\\Minidump\\[^\s"]+?\.dmp)') { $Matches[1] } else { "" }
+            $found = Find-BlueScreenCrashFile -Named $namedDump -Time $EventRecord.TimeCreated
+            $p.DumpFile = $found.Path
+            $crashInfo = if ($found.Path) { Read-CrashFileSummary $found.Path } else { $null }
+            $crashText = if ($crashInfo) { Format-CrashFileSentence $crashInfo } else { "" }
+            if ($crashText) { $p.Explain += " $crashText" }
+            elseif ($found.Path) { $p.Explain += " Windows saved a crash file for it, $(Hide-Username $found.Path), which shows the drivers involved." }
+            elseif ($found.Gone) { $p.Explain += " Windows saved a crash file for it, $(Hide-Username $namedDump), which is no longer there: Disk Cleanup and cleaner apps delete them." }
+            else { $p.Explain += " Windows usually keeps a crash file for each blue screen in $(Hide-Username (Get-MinidumpFolder)), which shows the drivers involved." }
+            $tuningNote = Get-CpuTuningToolNote
+            if ($tuningNote) { $p.Hint = $tuningNote }
             if ($firstLine) { $details.Add($firstLine.Trim()) }
+            if ($crashInfo) { foreach ($line in @(Get-CrashFileDetailLines $crashInfo)) { $details.Add($line) } }
         }
         "Restart" {
             $bug = Get-EventPropText $EventRecord 0
@@ -16533,7 +17973,8 @@ function Get-ProblemEventsReportLines {
 # Builds an anonymized zip for GS so users can help grow the lists: services, background programs (with how much CPU
 # they used during 5 seconds), scheduled tasks, startup entries, Store apps' startup tasks, Vulkan layers, installed apps,
 # drivers that didn't come with Windows and the problems Windows recorded in the last 30 days, each item marked with whether
-# ZeroHook already handles it, plus the PC's main parts, ZeroHook's options and a random PC ID (summary.txt).
+# ZeroHook already handles it, plus what blue screens' crash files say (bluescreens.csv), the PC's main parts, ZeroHook's
+# options and a random PC ID (summary.txt).
 # The username and PC name are replaced, no command lines are included, and nothing is uploaded.
 # A bar above the activity log shows each of the $SystemScanStepCount steps while the scan runs.
 $SystemScanStepCount = 12
@@ -16982,6 +18423,18 @@ function Export-SystemScanForGS {
         }
         $crashes | Export-Csv (Join-Path $work "crashes.csv") -NoTypeInformation -Encoding UTF8
 
+        # Blue screens: what Windows' small crash files from the last 30 days say (see CRASH FILES), names, codes and
+        # times only. The files themselves stay on the PC.
+        Step-UiProgress -Text "Reading crash files" -Done 9
+        $blueScreens = @()
+        try {
+            $blueScreens = @(Get-RecentCrashFiles -Days 30 | ForEach-Object { Step-UiProgress -Text "Reading crash files" -Done 9; ConvertTo-CrashFileScanRow $_ })
+        } catch {
+            $notRead.Add("crash files: $(Hide-Username $_.Exception.Message)")
+            Write-DiagnosticSkip -Source "SYSTEMSCAN" -Context "Read crash files" -ErrorRecord $_
+        }
+        $blueScreens | Export-Csv (Join-Path $work "bluescreens.csv") -NoTypeInformation -Encoding UTF8
+
         # summary.txt: Windows, the PC's main parts, Auto-Run, ZeroHook's options and the Exclusions List
         Step-UiProgress -Text "Reading PC details" -Done 10
         $pcId = Get-ScanPcId
@@ -17031,6 +18484,7 @@ function Export-SystemScanForGS {
             "- apps.csv: installed apps and games, and their versions.",
             "- drivers.csv: drivers that didn't come with Windows (installed by apps or for your hardware).",
             "- crashes.csv: crashes, freezes and other problems Windows recorded in the last 30 days.",
+            "- bluescreens.csv: what Windows' crash files from the last 30 days say about each blue screen: when it happened, the stop code, the program Windows was working for and the drivers in the crash. Only these names, codes and times are read; the crash files themselves stay on your PC.",
             "",
             "ZeroHookCovers = True means ZeroHook already handles the item. ZeroHookOption names the checkbox that controls it, if any.",
             "PC ID is a random code ZeroHook made at your first scan, so GS can tell which scans came from the same PC. It is not based on your hardware or your account.",
@@ -17082,12 +18536,12 @@ function Export-SystemScanForGS {
         $seconds = [Math]::Round($scanSw.Elapsed.TotalSeconds, 1)
         $notReadText = if ($notRead.Count -gt 0) { " | Not read: " + ($notRead -join "; ") } else { "" }
         Write-DiagnosticLog -Level "INFO" -Source "SYSTEMSCAN" -Message ("System scan saved: $(Hide-Username $zip) | PcId=$pcId | Services=$(@($services).Count) Programs=$($procRows.Count) Tasks=$(@($tasks).Count) Startup=$($startup.Count)" +
-            " StoreStartup=$($storeStartup.Count) Vulkan=$($vulkan.Count) Apps=$($apps.Count) Drivers=$($drivers.Count) Problems=$($crashes.Count) | $seconds s$notReadText") -ForceTrim
+            " StoreStartup=$($storeStartup.Count) Vulkan=$($vulkan.Count) Apps=$($apps.Count) Drivers=$($drivers.Count) Problems=$($crashes.Count) BlueScreens=$($blueScreens.Count) | $seconds s$notReadText") -ForceTrim
         return [PSCustomObject]@{
             Zip = $zip; PcId = $pcId; Seconds = [Math]::Round($seconds)
             Services = @($services).Count; Programs = $procRows.Count; Tasks = @($tasks).Count; Startup = $startup.Count
             StoreStartup = $storeStartup.Count; Vulkan = $vulkan.Count; Apps = $apps.Count; Drivers = $drivers.Count; Problems = $crashes.Count
-            NotRead = ($notRead -join "; ")
+            BlueScreens = $blueScreens.Count; NotRead = ($notRead -join "; ")
         }
     } finally {
         $Script:ScanFileInfoCache = $null
@@ -17097,7 +18551,7 @@ function Export-SystemScanForGS {
 
 function Invoke-SystemScanForGS {
     $answer = Show-ZeroHookMessage -Title "Share System Scan" -Kind Question -Heading "Help GS improve ZeroHook's block lists." `
-        -Text "This saves a zip on your Desktop for GS with your services, background programs and how much CPU they use, scheduled tasks, startup entries, installed apps, drivers and Vulkan layers, which of them ZeroHook already handles, the crashes Windows recorded in the last 30 days, your PC's main parts (CPU, GPU, RAM, motherboard), your antivirus and how many Windows Defender exclusions you have (numbers only, no folder names), and your ZeroHook options.`n`nYour username and PC name are hidden. No command lines, documents, browser data or passwords are included, and nothing is uploaded: send the zip to GS yourself (for example on Discord).`n`nIt takes 5 to 30 seconds. Create the scan now?" `
+        -Text "This saves a zip on your Desktop for GS with your services, background programs and how much CPU they use, scheduled tasks, startup entries, installed apps, drivers and Vulkan layers, which of them ZeroHook already handles, the crashes Windows recorded in the last 30 days (for blue screens, the program and drivers their crash files name), your PC's main parts (CPU, GPU, RAM, motherboard), your antivirus and how many Windows Defender exclusions you have (numbers only, no folder names), and your ZeroHook options.`n`nYour username and PC name are hidden. No command lines, documents, browser data or passwords are included, and nothing is uploaded: send the zip to GS yourself (for example on Discord).`n`nIt takes 5 to 30 seconds. Create the scan now?" `
         -OkText "Yes" -CancelText "No"
     if (-not $answer) { return }
     Clear-Log "ACTIVITY LOG - SYSTEM SCAN FOR GS"
@@ -17109,7 +18563,8 @@ function Invoke-SystemScanForGS {
         return
     }
     Add-Log -Badge "[SAVED] " -Message "$(Hide-Username $r.Zip)" -BadgeColor "Green" -NoScroll
-    Add-Log -Message "$($r.Services) services, $($r.Programs) programs, $($r.Tasks) scheduled tasks, $($r.Startup) startup entries, $($r.StoreStartup) Store app startup tasks, $($r.Vulkan) Vulkan layers, $($r.Apps) installed apps, $($r.Drivers) drivers and $($r.Problems) Windows errors from the last 30 days, in $($r.Seconds) seconds. Send this zip to GS. Thank you!" -MsgColor "Muted"
+    $errorsText = if ($r.BlueScreens) { "$($r.Drivers) drivers, $($r.Problems) Windows errors and $($r.BlueScreens) blue screen crash file$(if ($r.BlueScreens -ne 1) { 's' })" } else { "$($r.Drivers) drivers and $($r.Problems) Windows errors" }
+    Add-Log -Message "$($r.Services) services, $($r.Programs) programs, $($r.Tasks) scheduled tasks, $($r.Startup) startup entries, $($r.StoreStartup) Store app startup tasks, $($r.Vulkan) Vulkan layers, $($r.Apps) installed apps, $errorsText from the last 30 days, in $($r.Seconds) seconds. Send this zip to GS. Thank you!" -MsgColor "Muted"
     if ($r.NotRead) { Add-Log -Badge "[NOTE] " -Message "Some parts couldn't be read, so they are missing from the zip (summary.txt names them): $($r.NotRead)" -BadgeColor "Yellow" -NoScroll }
     [void](Open-InExplorer -Path $r.Zip -Select)
 }
@@ -17753,6 +19208,22 @@ $ThemeResources
             })
             [void]$buttons.Children.Add($btnDetails)
             [void]$buttons.Children.Add($btnCopy)
+            # A blue screen's crash file, copied to the Desktop for whoever is helping (see Copy-CrashFileToDesktop)
+            if ($e.Kind -eq "BlueScreen" -and $e.DumpFile -and [System.IO.File]::Exists($e.DumpFile)) {
+                $btnCrashFile = New-Object System.Windows.Controls.Button
+                $btnCrashFile.Content = "Copy crash file to Desktop"
+                $btnCrashFile.Padding = New-Object System.Windows.Thickness(12, 2, 12, 2)
+                $btnCrashFile.Margin = New-Object System.Windows.Thickness(8, 0, 0, 0)
+                $btnCrashFile.ToolTip = "Puts a copy of $([IO.Path]::GetFileName($e.DumpFile)) on your Desktop, to send to whoever is helping you with this blue screen. Windows keeps crash files in a folder only admins can open."
+                $btnCrashFile.Tag = $e.DumpFile
+                $btnCrashFile.Add_Click({
+                    param($sender, $eventArgs)
+                    Invoke-UiAction "Windows errors: copy crash file" {
+                        if (Copy-CrashFileToDesktop -Path ([string]$sender.Tag)) { $sender.Content = "Copied" }
+                    }
+                })
+                [void]$buttons.Children.Add($btnCrashFile)
+            }
             # Details and Copy on the left, the small Hide / Unhide button on the right
             $btnRow = New-Object System.Windows.Controls.DockPanel
             $btnRow.LastChildFill = $false
@@ -17906,7 +19377,8 @@ function Get-PickerItemText {
     switch ($Candidate.Kind) {
         "DLL" {
             $name = "$($raw.Name)"
-            $sub = "Overlay DLL in $(Compress-PathMiddle (Hide-Username ([IO.Path]::GetDirectoryName("$($raw.FullName)"))))"
+            $dllWhat = if (Test-IsBonjourItem "$($raw.Name)") { "Network add-on DLL" } else { "Overlay DLL" }
+            $sub = "$dllWhat in $(Compress-PathMiddle (Hide-Username ([IO.Path]::GetDirectoryName("$($raw.FullName)"))))"
         }
         "VULKAN" {
             $name = [IO.Path]::GetFileName("$($raw.Name)")
@@ -18128,11 +19600,12 @@ $ThemeResources
         & $updateState
     }
 
-    # Each quick-select button shows how many items it checks; buttons that match nothing on this PC are hidden
+    # Each quick-select button shows how many items it checks; buttons that match nothing on this PC are hidden, except
+    # with -ShowAllApps (see SHOW ALL APPS)
     foreach ($preset in $Presets) {
         $presetMatch = $preset.Match
         $hits = @($Candidates | Where-Object { & $presetMatch $_ }).Count
-        if ($hits -eq 0) { continue }
+        if ($hits -eq 0 -and -not $ShowAllApps) { continue }
         $button = New-Object System.Windows.Controls.Button
         $button.Content = "$($preset.Label) ($hits)"
         if ($preset.ContainsKey('Tip')) { $button.ToolTip = $preset.Tip }
@@ -18191,8 +19664,8 @@ function Get-AppQuickSelectPresets {
         @{ Label = "Controller / gamepad"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "SONY / DUALSENSE") }
            Tip = "DualSense and other controller software. $Verb it $when you use adaptive triggers, haptics or remapping." },
         @{ Label = "Steam overlay"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "STEAM" -and $c.Kind -in @("DLL", "VULKAN") -and -not (Test-IsSteamFossilizeItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id)) }
-           Tip = "Steam's in-game overlay (Shift+Tab chat, screenshots, purchases). $Verb it $when you use it." },
-        @{ Label = "Discord overlay"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "DISCORD" -and $c.Kind -eq "DLL") }
+           Tip = "Steam's in-game overlay (Shift+Tab chat, screenshots, purchases). PlayStation, Switch and other non-Xbox controllers need it too in Steam games that only support Xbox controllers (Steam Input). $Verb it $when you use either." },
+        @{ Label = "Discord overlay"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "DISCORD" -and $c.Kind -in @("DLL", "VULKAN")) }
            Tip = "Discord's in-game overlay (voice chat display and notifications in game). $Verb it $when you use it." },
         @{ Label = "Recording & streaming"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "OBS / STREAMLABS" -or ($c.App -eq "XBOX" -and $c.Kind -eq "GAMEBAR") -or ($c.Kind -eq "DLL" -and $c.App -in @("NVIDIA", "AMD") -and -not (Test-IsNvTelemetryItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id))) }
            Tip = "OBS and Streamlabs game capture, NVIDIA and AMD recording and overlay hooks, and Xbox Game Bar (recording and the controller's Xbox button). $Verb these $when you record or stream games." },
@@ -18253,7 +19726,12 @@ function Show-SelectiveRestoreDialog {
     try {
         Invoke-RestoreTargets -Targets $selected
         if (Get-AccountAutoRunTask) {
-            Add-Log -Badge "`n[IMPORTANT] " -Message "Auto-Run is ON: restored items are blocked again at the next sign-in unless you also add them to the Exclusions List." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
+            # After Block Overlay Hooks Only, Auto-Run blocks only the overlay hooks again (see AUTO-RUN SCOPE)
+            if ((Get-AutoRunScope) -ne "OverlaysOnly") {
+                Add-Log -Badge "`n[IMPORTANT] " -Message "Auto-Run is ON: restored items are blocked again at the next sign-in unless you also add them to the Exclusions List." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
+            } elseif (@($selected | Where-Object { Test-OverlayHooksTarget -Target $_ -RtssHooks $true }).Count) {
+                Add-Log -Badge "`n[IMPORTANT] " -Message "Auto-Run is ON: the overlay hooks you restored are blocked again at the next sign-in unless you also add them to the Exclusions List. Your last Block was Block Overlay Hooks Only, so it leaves the rest alone." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
+            }
         }
         Add-Log -Badge "`n=== SELECTIVE RESTORE COMPLETE ===" -BadgeColor "Cyan"
         Set-UiProgressWaiting "Refreshing status..."
@@ -18264,7 +19742,7 @@ function Show-SelectiveRestoreDialog {
 # Block Selected...: the items that are still active, to tick and block just those (the counterpart of Restore
 # Selected). Not listed: items on the Exclusions List and services kept with their app's startup entry, which Block
 # actions never block, and the items of options that are off (Auto-Run would put those back). It doesn't turn
-# Auto-Run on, because Auto-Run re-applies every block at sign-in, not only these.
+# Auto-Run on, because Auto-Run re-applies a whole Block at sign-in (see AUTO-RUN SCOPE), not only these.
 function Show-SelectiveBlockDialog {
     $excludedIds = @(Get-SavedExclusions)
     $candidates = @(Get-BlockTargets -ExcludedIds $excludedIds | Where-Object { -not $_.IsBlocked -and -not $_.IsExcluded })
@@ -18301,10 +19779,14 @@ function Show-SelectiveBlockDialog {
     Start-UiProgress "Blocking..."
     try {
         Invoke-BlockTargets -Targets $selected
+        # What Auto-Run re-applies is a whole Block (see AUTO-RUN SCOPE)
+        $overlaysOnly = ((Get-AutoRunScope) -eq "OverlaysOnly")
         if (Get-AccountAutoRunTask) {
-            Add-Log -Badge "`n[AUTO-RUN IS ON] " -Message "At the next sign-in it blocks everything that isn't on your Exclusions List, not only these." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
+            $autoRunMsg = if ($overlaysOnly) { "Your last Block was Block Overlay Hooks Only, so at the next sign-in it blocks only the overlay hooks again, all that aren't on your Exclusions List. Services, startup apps and tasks blocked here stay as they are until an app or update turns them back on." } else { "At the next sign-in it blocks everything that isn't on your Exclusions List, not only these." }
+            Add-Log -Badge "`n[AUTO-RUN IS ON] " -Message $autoRunMsg -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
         } else {
-            Add-Log -Badge "`n[AUTO-RUN IS OFF] " -Message "Steam and app updates can turn some of these back on, and nothing blocks them again by itself. Auto-Run would, but it blocks everything that isn't on your Exclusions List, not only these." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
+            $autoRunMsg = if ($overlaysOnly) { "Steam and app updates can turn some of these back on, and nothing blocks them again by itself. Auto-Run would block the overlay hooks again, all that aren't on your Exclusions List, as your last Block was Block Overlay Hooks Only." } else { "Steam and app updates can turn some of these back on, and nothing blocks them again by itself. Auto-Run would, but it blocks everything that isn't on your Exclusions List, not only these." }
+            Add-Log -Badge "`n[AUTO-RUN IS OFF] " -Message $autoRunMsg -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
         }
         Add-Log -Badge "`n=== SELECTIVE BLOCK COMPLETE ===" -BadgeColor "Cyan"
         Set-UiProgressWaiting "Refreshing status..."
@@ -18315,7 +19797,8 @@ function Show-SelectiveBlockDialog {
 function Show-ExclusionsDialog {
     $previousIds = @(Get-SavedExclusions)
     $candidates = @(Get-BlockTargets -ExcludedIds $previousIds)
-    # Services kept with their app's startup entry are not exclusions of their own: leave them unticked
+    # Items kept with another one (services with their app's startup entry, RivaTuner's start with Windows with its
+    # hook DLLs) are not exclusions of their own: leave them unticked
     foreach ($c in $candidates) { if ($c.KeptWith) { $c.IsExcluded = $false } }
     $Script:QuickSelectBlockedOnly = $false
     $presets = @(Get-AppQuickSelectPresets -Verb "Keep")
@@ -18342,9 +19825,10 @@ function Show-ExclusionsDialog {
     # Restore newly excluded items that are blocked. An excluded DLL is restored even if it was already on the
     # list: a DLL on the list should never stay blocked. Only what ZeroHook blocked is put back (see below).
     $toRestore = @($excluded | Where-Object { $_.IsBlocked -and ((-not $_.IsExcluded) -or $_.Kind -eq "DLL") })
-    # Services of apps whose startup entry is now kept, so the app does not ask for admin permission at each start
+    # Services of apps whose startup entry is now kept, so the app does not ask for admin permission at each start, and
+    # RivaTuner's start with Windows once its hook DLLs are kept (Test-RtssHookExcluded)
     $keptIds = @($toRestore | ForEach-Object { $_.Id })
-    $toRestore += @(Get-BlockTargets -Kinds @("SVC", "RUN", "SHORTCUT") -ExcludedIds (@($excludedIds) + @($unlistedIds)) |
+    $toRestore += @(Get-BlockTargets -Kinds @("SVC", "RUN", "SHORTCUT", "TASK") -ExcludedIds (@($excludedIds) + @($unlistedIds)) |
         Where-Object { $_.KeptWith -and $_.IsBlocked -and $keptIds -notcontains $_.Id })
     $released = @($candidates | Where-Object { $_.IsExcluded -and ($excludedIds -notcontains $_.Id) -and -not $_.IsBlocked })
     # Only what ZeroHook switched off is put back (see UNDO RECORD). An item that was already off before ZeroHook
@@ -18443,6 +19927,9 @@ function Show-TaskStatus {
     }
 
     if ($otherCount -gt 0) { & $line "Other accounts" $otherText }
+    # What a run re-applies (see AUTO-RUN SCOPE)
+    $reapplies = if ((Get-AutoRunScope) -eq "OverlaysOnly") { "Only the overlay hooks, as your last Block was Block Overlay Hooks Only (Block Everything changes this)" } else { "Everything that isn't on your Exclusions List" }
+    & $line "Re-applies" $reapplies
     & $line "Exclusions" "$(@(Get-SavedExclusions).Count) item(s) skipped by the task"
     & $line "Last AutoBlock" (Get-LastAutoBlockRun -MaxLines 1).Summary
     & $line "Run log" (Hide-Username $AutoBlockLogFile)
@@ -18565,8 +20052,11 @@ function Render-PerAppSummary {
     # Items still on because the user keeps them (Exclusions List, or a service whose app is kept starting
     # with Windows) are shown as KEPT, not as "still active"
     $exKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($ex in @(Get-SavedExclusions)) { if ($ex) { [void]$exKeys.Add((Get-ExclusionKey $ex)) } }
-    $isKept = { param([string]$Id) ($exKeys.Count -gt 0) -and $exKeys.Contains((Get-ExclusionKey $Id)) }
+    $savedEx = @(Get-SavedExclusions)
+    foreach ($ex in $savedEx) { if ($ex) { [void]$exKeys.Add((Get-ExclusionKey $ex)) } }
+    # RivaTuner's start with Windows is kept with its hook DLLs (Test-RtssHookExcluded)
+    $rtssStartupKept = Test-RtssHookExcluded -ExcludedIds $savedEx
+    $isKept = { param([string]$Id) (($exKeys.Count -gt 0) -and $exKeys.Contains((Get-ExclusionKey $Id))) -or ($rtssStartupKept -and (Test-IsRtssStartupId $Id)) }
     $keptApps = @()
     if ($exKeys.Count -gt 0) {
         $keptApps = @(@(@($D.StartupItems) | Where-Object { $_ -and (& $isKept "RUN|$($_.RunPath)|$($_.Name)") } | ForEach-Object { Get-AppGroupName "$($_.Name) $(Get-StartupMatchCommand $_.Command)" }) +
@@ -18720,6 +20210,9 @@ function Render-PerAppSummary {
         @{ Expression = { @($_.Group | Where-Object { $_.Level -ne "Info" }).Count -eq 0 } },
         Name)
     $kindKeys = @($LogKindInfo.Keys)
+    # RivaTuner (RTSS) running while its hook DLL is blocked can't work and shows "Cannot load RTSSHooks.dll library!":
+    # its group opens with a tip (Test-RtssHookExcluded says why its start with Windows is blocked with them)
+    $rtssHookBlocked = @(@($D.Dlls) | Where-Object { $_ -and $_.IsBlocked -and "$($_.FullName)" -match $RtssHookDllRegex }).Count -gt 0
     foreach ($Grp in $Grouped) {
         $items = @($Grp.Group)
         $blockable = @($items | Where-Object { $_.Level -in @("Blocked", "Active") })
@@ -18727,6 +20220,7 @@ function Render-PerAppSummary {
         $optional = @($items | Where-Object { $_.Level -eq "Optional" })
         $kept = @($items | Where-Object { $_.Level -eq "Kept" })
         $procs = @($items | Where-Object { $_.Level -eq "Info" })
+        $rtssWarn = $rtssHookBlocked -and ($Grp.Name -eq "RTSS / RIVATUNER") -and (@($procs | Where-Object { "$($_.Name)" -match '(?i)^RTSS(HooksLoader(64)?)?$' }).Count -gt 0)
 
         $statusText = ""; $statusColor = "Gray"
         $keptPart = ""
@@ -18753,7 +20247,7 @@ function Render-PerAppSummary {
 
         # Fully blocked apps start collapsed; a click on [+]/[-] is remembered for the session
         $canToggle = ($AppFilter -eq "ALL APPS" -and ($blockable.Count + $optional.Count + $kept.Count) -gt 0)
-        $expanded = if (-not $canToggle) { $true } elseif ($Script:LogAppExpanded.ContainsKey($Grp.Name)) { [bool]$Script:LogAppExpanded[$Grp.Name] } else { $active.Count -gt 0 }
+        $expanded = if (-not $canToggle) { $true } elseif ($Script:LogAppExpanded.ContainsKey($Grp.Name)) { [bool]$Script:LogAppExpanded[$Grp.Name] } else { ($active.Count -gt 0) -or $rtssWarn }
         $render.Expanded[$Grp.Name] = $expanded
         $hint = if ($expanded) { "" } else { "  ($($items.Count) item$(if ($items.Count -ne 1) { 's' }) - click [+] to show)" }
 
@@ -18794,6 +20288,9 @@ function Render-PerAppSummary {
         # Running processes are never closed; say what the user can do about them
         if ($procs.Count -gt 0) {
             $procNames = @($procs | ForEach-Object { "$($_.Name)" })
+            if ($rtssWarn) {
+                Add-Log -Badge "  [TIP] " -Message "RivaTuner (RTSS) is running, but its hook DLLs are blocked: it can't load them (its 'Cannot load RTSSHooks.dll library!' message), and its FPS counter and frame limiter don't work. If you use RTSS, keep it: Exclusions List > FPS counter > Save Exclusions. If you don't, close it; if MSI Afterburner keeps starting it, uninstall RivaTuner Statistics Server (Afterburner works without it, apart from its on-screen display)." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+            }
             if (@($procNames | Where-Object { $_ -match '(?i)^(NVIDIA Overlay|nvsphelper64)' }).Count) {
                 Add-Log -Badge "  [TIP] " -Message "NVIDIA Overlay runs outside your games. To stop it, turn off NVIDIA Overlay in the NVIDIA app (Settings > Features). Blocking NVIDIA's capture DLL already keeps it out of games." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
@@ -18806,18 +20303,25 @@ function Render-PerAppSummary {
             if (@($procNames | Where-Object { $_ -match '(?i)^AMD Ryzen Master' }).Count) {
                 Add-Log -Badge "  [TIP] " -Message "AMD Ryzen Master keeps reading your CPU's sensors while it is open, even minimized. Those constant reads can cost 1% lows, so close it before you play. Settings you applied in it stay on after you close it." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
+            # Adobe's apps start these helpers themselves, so the tip about startup entries below isn't about them
+            $adobeHelpersOnly = $false
+            if (@($procNames | Where-Object { $_ -match $AdobeHelperNameRegex }).Count) {
+                Add-AdobeHelpersTipToLog
+                $adobeHelpersOnly = (@($procNames | Where-Object { $_ -notmatch $AdobeHelperNameRegex }).Count -eq 0)
+            }
             if (@($procNames | Where-Object { $_ -match '(?i)^HPMediaNetwork' }).Count) {
                 Add-Log -Badge "  [TIP] " -Message "HP Media Network shows HP's 'Featured Offer' ad notifications. Turn off offers in myHP > Privacy, or turn off its notifications in Windows Settings > System > Notifications." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
             $startupKinds = @("SERVICE", "RUN", "SHORTCUT", "TASK")
             $startupBlocked = @($items | Where-Object { $_.Kind -in $startupKinds -and $_.Level -eq "Blocked" }).Count
             $startupActive = @($items | Where-Object { $_.Kind -in $startupKinds -and $_.Level -in @("Active", "Kept") }).Count
-            if ($startupBlocked -gt 0 -and $startupActive -eq 0) {
+            if ($startupBlocked -gt 0 -and $startupActive -eq 0 -and -not $adobeHelpersOnly) {
                 Add-Log -Badge "  [TIP] " -Message "It no longer starts with Windows. Close it, or restart Windows, to free the memory it is using now." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
         }
     }
     if ($ShowSteamTip -or ($AppFilter -eq "STEAM")) { Add-SteamClientTipToLog -NoScroll -NoDiag }
+    if ($AppFilter -in @("ALL APPS", "STEAM") -and $CategoryFilter -eq "ALL") { Add-ControllerTipToLog -NoScroll }
     if ($AppFilter -eq "ALL APPS" -and $CategoryFilter -eq "ALL") { Add-GameInputTipToLog; Add-SnippingToolTipToLog }
     if (-not $KeepScroll) { $LogBox.ScrollToEnd() }
     Write-DiagnosticLog -Level "DEBUG" -Source "UI" -Message "Rendered log -> AppFilter='$AppFilter', CategoryFilter='$CategoryFilter', Entries=$($Entries.Count)"
@@ -18837,7 +20341,7 @@ $Script:UiBusy = $false
 $Script:ProgressYieldSw = [System.Diagnostics.Stopwatch]::StartNew()
 $ProgressLockedControls = @("BtnBlockAll", "BtnBlockOverlaysOnly", "BtnBlockSelected", "BtnCustomBlock", "BtnRestoreSelected", "BtnRestoreAll",
                             "BtnToggleTask", "BtnGameLaunchers", "BtnRgbProtector", "BtnGameMode", "BtnRefresh",
-                            "ChkBlockFossilize", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockUpdaters", "ChkBlockBrowserAi", "ChkBlockPrivacy", "ChkBlockGameBarBg", "ChkBlockNvTelemetry", "ChkBlockDeepDvc", "ChkBlockAmdOverlay", "ChkBlockAmdSoftware", "ChkBlockAmdEvents",
+                            "ChkBlockFossilize", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockUpdaters", "ChkBlockBrowserAi", "ChkBlockPrivacy", "ChkBlockGameBarBg", "ChkBlockNvTelemetry", "ChkBlockDeepDvc", "ChkBlockAmdOverlay", "ChkBlockAmdSoftware", "ChkBlockAmdEvents", "ChkBlockBonjour",
                             "CmbAppFilter", "BtnQuickFilter", "BtnOverlayStatus", "BtnReapplyVulkan", "ChkDefRemoveOnRestore", "ChkDefFolderAlsoExes", "ChkStartMenu")
 
 function Set-ProgressControlsEnabled {
@@ -18983,7 +20487,7 @@ function Show-AutoRunOtherAccountsNotice {
     if (@(Get-OtherAutoRunTasks -Tasks @($Tasks)).Count -eq 0) { return }
     if (Get-AutoRunOffByUser) { return }
     $mine = if ($Script:UserContext.Other) { "%SIGNEDINUSER%" } else { "%USERNAME%" }
-    Add-Log -Badge "[AUTO-RUN] " -Message "Auto-Run is on for another Windows account on this PC, but not for $mine yet. Each account has its own: click Auto-Run (above this log) to turn it on for $mine too. Block Everything and Block Selected... also turn it on." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
+    Add-Log -Badge "[AUTO-RUN] " -Message "Auto-Run is on for another Windows account on this PC, but not for $mine yet. Each account has its own: click Auto-Run (above this log) to turn it on for $mine too. Block Everything and Block Overlay Hooks Only also turn it on." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll
 }
 
 # What the bar says for each kind of item
@@ -19092,8 +20596,11 @@ function Update-Dashboard {
     # Items the user kept on purpose (Exclusions List) are not counted as "still active": the cards count only
     # what ZeroHook should block, and the subtitle notes how many were kept
     $exKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($ex in @(Get-SavedExclusions)) { if ($ex) { [void]$exKeys.Add((Get-ExclusionKey $ex)) } }
-    $isKept = { param([string]$Id) ($exKeys.Count -gt 0) -and $exKeys.Contains((Get-ExclusionKey $Id)) }
+    $savedEx = @(Get-SavedExclusions)
+    foreach ($ex in $savedEx) { if ($ex) { [void]$exKeys.Add((Get-ExclusionKey $ex)) } }
+    # RivaTuner's start with Windows is kept with its hook DLLs (Test-RtssHookExcluded)
+    $rtssStartupKept = Test-RtssHookExcluded -ExcludedIds $savedEx
+    $isKept = { param([string]$Id) (($exKeys.Count -gt 0) -and $exKeys.Contains((Get-ExclusionKey $Id))) -or ($rtssStartupKept -and (Test-IsRtssStartupId $Id)) }
     $dot = [string][char]0x00B7
     # The kept count is yellow, so items on the Exclusions List stand out next to the grey description
     $setSub = {
@@ -19179,11 +20686,9 @@ function Update-Dashboard {
     & $step "Startup"
 
     $RunningProcs = @(Get-RunningLaunchers)
-    $RunCount = $RunningProcs.Count
-    # One app (Steam, Discord ...) usually runs several helper processes; the card counts apps
-    $RunApps = @($RunningProcs | ForEach-Object { Get-AppGroupName $_.ProcessName } | Sort-Object -Unique).Count
-    if ($RunCount -eq 0) { $TxtCardLauncherStatus.Text = "0 RUNNING"; $TxtCardLauncherStatus.Foreground = $BrushGreen }
-    else { $TxtCardLauncherStatus.Text = "$RunApps RUNNING ($RunCount PROCESSES)"; $TxtCardLauncherStatus.Foreground = $BrushYellow }
+    $runCounts = Set-RunningCardText -RunningProcs $RunningProcs
+    $RunCount = $runCounts.Processes
+    $RunApps = $runCounts.Apps
     & $step "Launchers"
 
     $WindowsPolicies = @(Get-WindowsPolicyItems)
@@ -19233,6 +20738,35 @@ function Update-Dashboard {
         $SelectedApp = if ($CmbAppFilter.SelectedItem) { [string]$CmbAppFilter.SelectedItem } else { "ALL APPS" }
         Render-PerAppSummary -AppFilter $SelectedApp -CategoryFilter $Script:CurrentCategoryFilter -ShowSteamTip:$ShowSteamTip
     }
+}
+
+# The RUNNING IN BACKGROUND card: how many apps from $LauncherProcesses run, and how many processes. Returns both.
+function Set-RunningCardText {
+    param([object[]]$RunningProcs)
+    $count = @($RunningProcs).Count
+    # One app (Steam, Discord ...) usually runs several helper processes; the card counts apps
+    $apps = @(@($RunningProcs) | ForEach-Object { Get-AppGroupName $_.ProcessName } | Sort-Object -Unique).Count
+    if ($count -eq 0) { $TxtCardLauncherStatus.Text = "0 RUNNING"; $TxtCardLauncherStatus.Foreground = $BrushGreen }
+    else { $TxtCardLauncherStatus.Text = "$apps RUNNING ($count PROCESSES)"; $TxtCardLauncherStatus.Foreground = $BrushYellow }
+    return [PSCustomObject]@{ Apps = $apps; Processes = $count }
+}
+
+# After a link in the activity log closed programs: reads the running programs again, so the RUNNING IN BACKGROUND
+# card and the log show what still runs without a Full Rescan (GS 2026-12-04), draws the log again with the same
+# filters and scroll position, and says at its end what was closed.
+function Update-RunningAfterClose {
+    param([string]$Badge, [string]$Text, [int[]]$ClosedIds = @())
+    # A process that is still ending can be listed for a moment; the ones just closed are left out
+    $procs = @(Get-RunningLaunchers | Where-Object { $ClosedIds -notcontains $_.Id })
+    [void](Set-RunningCardText -RunningProcs $procs)
+    if ($Script:ScanData -and $Script:ScanData.Count -gt 0) { $Script:ScanData.RunningProcs = $procs }
+    $r = $Script:LastPerAppRender
+    # Keep the scroll position, as a click on [+]/[-] does (Invoke-ToggleLogApp)
+    $box = $LogBox
+    $offset = $LogBox.VerticalOffset
+    if ($r) { Render-PerAppSummary -AppFilter $r.AppFilter -CategoryFilter $r.CategoryFilter -KeepScroll }
+    Add-Log -Badge $Badge -Message $Text -BadgeColor "Green" -NoScroll -NoDiag
+    $null = $box.Dispatcher.BeginInvoke([Action]({ $box.ScrollToVerticalOffset($offset) }.GetNewClosure()), [System.Windows.Threading.DispatcherPriority]::Background)
 }
 
 # Plain-language explanation behind the ? next to 'Block Steam Fossilize', in ZeroHook's own window style
@@ -19366,17 +20900,21 @@ function Update-GameModeButton {
 
 # Game Mode list: the detected games with whether they are on Windows' game list (see WINDOWS' GAME LIST), Add for
 # the ones that aren't and Remove for the ones added by hand. Programs added by hand that belong to no detected
-# game are listed too, so they can be removed. Each click acts straight away and the list is read again after it.
-# Add takes the game's program that is running now, otherwise its most likely .exe, and asks first.
+# game are listed too, so they can be removed, and marked NOT INSTALLED when their file is gone: Windows keeps a game
+# on its list after it is uninstalled. Each click acts straight away and the list is read again after it.
+# Add takes the game's program that is running now, otherwise its most likely .exe, and asks first. A launcher on the
+# list (Test-GameLauncherProgram) doesn't count for its game: Windows turns Game Mode on per program, so a game with
+# only its launcher on the list is NOT ON THE LIST, marked LAUNCHER LISTED.
 # Add all does that for every game that isn't on the list and shows all the programs before it adds them; Remove all
-# added takes ZeroHook's entries off again. Both work on the rows the search box leaves.
+# added takes ZeroHook's entries off again, and Remove not installed every program marked NOT INSTALLED. All three
+# work on the rows the search box leaves.
 function Show-GameModeListWindow {
     if (-not $Script:StoreScanCompleted) { $null = Get-InstalledStoreGames }
     [xml]$GmXaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Game Mode list - ZeroHook"
-        Height="700" Width="860" MinHeight="460" MinWidth="640"
+        Height="700" Width="860" MinHeight="460" MinWidth="780"
         WindowStartupLocation="CenterOwner"
         Background="#131316" Foreground="#E4E4E7"
         FontFamily="Segoe UI" UseLayoutRounding="True">
@@ -19399,6 +20937,10 @@ $ThemeResources
                        Text="Windows turns Game Mode on only for the games on its own list. A game gets on it when Windows recognises it the first time you play it, or when you tick 'Remember this is a game' in Game Bar. Add puts a game on the list the same way, and Remove takes it off again."/>
             <TextBlock FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="17" Margin="0,4,0,0"
                        Text="NOT ON THE LIST means you haven't played the game yet, or Windows doesn't recognise it. Add puts one game on the list, Add all every game that isn't on it yet."/>
+            <TextBlock x:Name="TxtGmGone" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="17" Margin="0,4,0,0" Visibility="Collapsed"
+                       Text="NOT INSTALLED means the program is still on Windows' list but no longer on your PC: Windows keeps a game on its list after it is uninstalled. Those entries do nothing, and Remove not installed takes them all off."/>
+            <TextBlock x:Name="TxtGmLauncher" FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="17" Margin="0,4,0,0" Visibility="Collapsed"
+                       Text="LAUNCHER LISTED means only a program that starts the game is on Windows' list, such as an Unreal Engine game's starter, not the program the game runs as. Windows turns Game Mode on per program, so Add puts the game's own program on the list."/>
             <TextBlock FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="17" Margin="0,4,0,0"><Run Text="When it helps: " FontWeight="SemiBold" Foreground="#E4E4E7"/><Run Text="Worth it most on a Ryzen 9 with two CCDs (7900X3D, 7950X3D, 9900X, 9950X, 9900X3D, 9950X3D, 9950X3D2, 7945HX3D): AMD's driver keeps a game on one CCD only while Game Mode is on for it, so add all your games. On other CPUs the gain is small: steadier 1% lows when Discord or a browser runs beside the game, and no driver installs or restart prompts mid-game. A few CPU-heavy games lose a little with it, so remove one that feels slower. Add games only, not tools or launchers: Game Mode follows the window in front."/></TextBlock>
             <TextBlock x:Name="TxtGmWarn" FontSize="12" Foreground="#FBBF24" TextWrapping="Wrap" LineHeight="17" Margin="0,6,0,0" Visibility="Collapsed"/>
         </StackPanel>
@@ -19419,7 +20961,7 @@ $ThemeResources
 
         <StackPanel Grid.Row="4">
             <TextBlock x:Name="TxtGmStatus" FontSize="12.5" TextWrapping="Wrap" Margin="2,10,0,0" Visibility="Collapsed"/>
-            <!-- While Add all or Remove all added works -->
+            <!-- While Add all, Remove all added or Remove not installed works -->
             <ProgressBar x:Name="PrgGm" Height="5" Margin="2,8,2,0" Minimum="0" Maximum="1"
                          Background="#26262C" Foreground="#38BDF8" BorderThickness="0" Visibility="Collapsed"/>
         </StackPanel>
@@ -19431,6 +20973,8 @@ $ThemeResources
                     ToolTip="Put every game marked NOT ON THE LIST on Windows' game list in one go. ZeroHook looks for each game's program, the way Add does, and shows them all before anything is added. With something in the search box, only the games shown are added."/>
             <Button x:Name="BtnGmRemoveAll" Content="Remove all added" Height="32" Padding="12,4" Margin="8,0,0,0" Foreground="#F87171"
                     ToolTip="Take every game ZeroHook added off Windows' game list again. Games Windows listed itself and games added by hand stay. With something in the search box, only the games shown are removed."/>
+            <Button x:Name="BtnGmRemoveGone" Content="Remove not installed" Height="32" Padding="12,4" Margin="8,0,0,0" Foreground="#F87171" Visibility="Collapsed"
+                    ToolTip="Take every program marked NOT INSTALLED off Windows' game list in one go, after showing them. Windows keeps a game on its list after it is uninstalled, and those entries do nothing. With something in the search box, only the ones shown are removed."/>
             <Button x:Name="BtnGmClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0"/>
         </DockPanel>
     </Grid>
@@ -19445,11 +20989,14 @@ $ThemeResources
     $txtSearch = $win.FindName("TxtGmSearch")
     $txtHint = $win.FindName("TxtGmSearchHint")
     $txtCount = $win.FindName("TxtGmCount")
+    $txtGone = $win.FindName("TxtGmGone")
+    $txtLauncher = $win.FindName("TxtGmLauncher")
     $txtStatus = $win.FindName("TxtGmStatus")
     $prg = $win.FindName("PrgGm")
     $btnAddExe = $win.FindName("BtnGmAddExe")
     $btnAddAll = $win.FindName("BtnGmAddAll")
     $btnRemoveAll = $win.FindName("BtnGmRemoveAll")
+    $btnRemoveGone = $win.FindName("BtnGmRemoveGone")
     $btnClose = $win.FindName("BtnGmClose")
     if (-not (Test-WindowsGameModeOn)) {
         $txtWarn = $win.FindName("TxtGmWarn")
@@ -19466,11 +21013,20 @@ $ThemeResources
     }
 
     # The rows, kept between redraws: typing in the search box only draws them again. Shown: the ones the search
-    # box leaves. Busy: Add all or Remove all added is working.
-    $st = @{ Rows = @(); Shown = @(); Busy = $false; Entries = @() }
+    # box leaves. Busy: Add all, Remove all added or Remove not installed is working.
+    $st = @{ Rows = @(); Shown = @(); Busy = $false; Entries = @(); Launcher = @{} }
+
+    # Test-GameLauncherProgram for each program on the list, worked out once while the window is open
+    $isLauncher = {
+        param([string]$Exe, [string]$Folder)
+        $key = $Exe.ToLowerInvariant()
+        if (-not $st.Launcher.ContainsKey($key)) { $st.Launcher[$key] = [bool](Test-GameLauncherProgram -ExePath $Exe -GameFolder $Folder) }
+        return [bool]$st.Launcher[$key]
+    }
 
     # Reads Windows' game list and makes one row per detected game. Group: 0 added by ZeroHook, 1 not on the list,
-    # 2 added by hand, 3 listed by Windows, 4 an Xbox app game that isn't on the list.
+    # 2 added by hand, 3 listed by Windows, 4 an Xbox app game that isn't on the list. NotInstalled: a program in no
+    # detected game's folder whose file is gone (Test-GameListProgramGone).
     $loadRows = {
         $entries = @(Get-WindowsGameListEntries)
         $st.Entries = $entries
@@ -19485,17 +21041,23 @@ $ThemeResources
             } catch { Write-DiagnosticSkip -Source "GAMEMODE" -Context "Forget entries that are no longer on Windows' game list" -Target $SettingsFile -ErrorRecord $_ }
         }
         $rows = [System.Collections.Generic.List[object]]::new()
+        # The drives Test-GameListProgramGone looked at, so each one is checked once
+        $drives = @{}
         foreach ($g in @($Script:DetectedStoreGames)) {
             if (-not $g -or [string]::IsNullOrWhiteSpace($g.InstallPath)) { continue }
             $gp = Normalize-DefenderPath $g.InstallPath
             if ([string]::IsNullOrWhiteSpace($gp)) { continue }
             [void]$rows.Add([PSCustomObject]@{
-                Name    = [string]$g.Name
-                Store   = [string]$g.Store
-                Folder  = $gp
-                Prefix  = ($gp + '\')
-                Entries = [System.Collections.Generic.List[object]]::new()
-                Group   = 1
+                Name         = [string]$g.Name
+                Store        = [string]$g.Store
+                Folder       = $gp
+                Prefix       = ($gp + '\')
+                Entries      = [System.Collections.Generic.List[object]]::new()
+                Group        = 1
+                NotInstalled = $false
+                # The entries that are the game's own programs, and its launchers (filled in below)
+                Programs     = @()
+                Launchers    = @()
             })
         }
         $gameCount = $rows.Count
@@ -19510,22 +21072,34 @@ $ThemeResources
             }
             if ($owner) { [void]$owner.Entries.Add($e) }
             elseif ($e.ByZeroHook -or $e.ByHand) {
-                # A program added by hand that is in no detected game's folder: listed so it can be removed
+                # A program added by hand that is in no detected game's folder: listed so it can be removed, and
+                # marked NOT INSTALLED when its file is gone
                 $single = [System.Collections.Generic.List[object]]::new()
                 [void]$single.Add($e)
                 [void]$rows.Add([PSCustomObject]@{
-                    Name    = [System.IO.Path]::GetFileName($e.ExePath)
-                    Store   = ""
-                    Folder  = ""
-                    Prefix  = ""
-                    Entries = $single
-                    Group   = $(if ($e.ByZeroHook) { 0 } else { 2 })
+                    Name         = [System.IO.Path]::GetFileName($e.ExePath)
+                    Store        = ""
+                    Folder       = ""
+                    Prefix       = ""
+                    Entries      = $single
+                    Group        = $(if ($e.ByZeroHook) { 0 } else { 2 })
+                    NotInstalled = (Test-GameListProgramGone -ExePath ([string]$e.ExePath) -DriveCache $drives)
+                    Programs     = $single.ToArray()
+                    Launchers    = @()
                 })
             }
         }
         for ($i = 0; $i -lt $gameCount; $i++) {
             $row = $rows[$i]
-            $mine = @($row.Entries)
+            # Only the game's own programs say where it stands; a launcher on the list gives the game no Game Mode
+            $programs = [System.Collections.Generic.List[object]]::new()
+            $launchers = [System.Collections.Generic.List[object]]::new()
+            foreach ($e in @($row.Entries)) {
+                if (& $isLauncher ([string]$e.ExePath) $row.Folder) { [void]$launchers.Add($e) } else { [void]$programs.Add($e) }
+            }
+            $row.Programs = $programs.ToArray()
+            $row.Launchers = $launchers.ToArray()
+            $mine = @($row.Programs)
             if ($mine.Count -eq 0) { if ($row.Store -eq "Xbox") { $row.Group = 4 } }
             elseif (@($mine | Where-Object { $_.ByZeroHook }).Count -gt 0) { $row.Group = 0 }
             elseif (@($mine | Where-Object { -not $_.ByHand }).Count -gt 0) { $row.Group = 3 }
@@ -19541,11 +21115,17 @@ $ThemeResources
         $search = $txtSearch.Text.Trim()
         # What is typed is looked for as it is: [ ] * and ? are not wildcards here
         $searchLike = "*" + [System.Management.Automation.WildcardPattern]::Escape($search) + "*"
-        $shown = @($rows | Where-Object { -not $search -or $_.Name -like $searchLike -or $_.Store -like $searchLike } | Sort-Object Group, Name)
+        # Programs that are no longer on the PC come last
+        $shown = @($rows | Where-Object { -not $search -or $_.Name -like $searchLike -or $_.Store -like $searchLike } | Sort-Object NotInstalled, Group, Name)
         $onList = @($rows | Where-Object { $_.Group -in @(0, 2, 3) }).Count
         $byZeroHook = @($rows | Where-Object { $_.Group -eq 0 }).Count
         $notListed = @($rows | Where-Object { $_.Group -eq 1 }).Count
-        $txtCount.Text = "$($rows.Count) GAMES AND PROGRAMS: $onList ON WINDOWS' LIST ($byZeroHook ADDED BY ZEROHOOK), $notListed NOT ON THE LIST"
+        $notInstalled = @($rows | Where-Object { $_.NotInstalled }).Count
+        $goneText = if ($notInstalled -gt 0) { ", $notInstalled NOT INSTALLED" } else { "" }
+        $txtCount.Text = "$($rows.Count) GAMES AND PROGRAMS: $onList ON WINDOWS' LIST ($byZeroHook ADDED BY ZEROHOOK$goneText), $notListed NOT ON THE LIST"
+        $txtGone.Visibility = if ($notInstalled -gt 0) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        $launcherOnly = @($rows | Where-Object { $_.Group -eq 1 -and @($_.Launchers).Count -gt 0 }).Count
+        $txtLauncher.Visibility = if ($launcherOnly -gt 0) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
         $st.Shown = $shown
         & $updateBulkButtons
 
@@ -19617,9 +21197,20 @@ $ThemeResources
                 }
             }
             [void]$top.Children.Add($statePill)
+            if ($r.NotInstalled) {
+                $gonePill = New-DefenderCompactPill "NOT INSTALLED" "#3F2312" "#FBBF24"
+                $gonePill.ToolTip = "No longer on your PC. Windows keeps a game on its list after it is uninstalled, and the entry does nothing while the program is gone. Remove takes it off, and Remove not installed takes off all of them."
+                [void]$top.Children.Add($gonePill)
+            }
+            if ($r.Group -eq 1 -and @($r.Launchers).Count -gt 0) {
+                $launcherNames = Join-NameList @($r.Launchers | ForEach-Object { [System.IO.Path]::GetFileName([string]$_.ExePath) })
+                $launcherPill = New-DefenderCompactPill "LAUNCHER LISTED" "#3F2312" "#FBBF24"
+                $launcherPill.ToolTip = "Windows' list has $launcherNames from this game's folder, but that only starts the game, which runs as another program. Windows turns Game Mode on per program, so Add puts the game's own program on the list."
+                [void]$top.Children.Add($launcherPill)
+            }
             if (@($r.Entries).Count -gt 1) {
                 $morePill = New-DefenderCompactPill "$(@($r.Entries).Count) PROGRAMS" "#27272A" "#D4D4D8"
-                $morePill.ToolTip = (@($r.Entries | ForEach-Object { Get-UserNameDisplayText $_.ExePath }) -join "`n")
+                $morePill.ToolTip = (@($r.Entries | ForEach-Object { "$(Get-UserNameDisplayText $_.ExePath)$(if (@($r.Launchers) -contains $_) { ' (launcher)' })" }) -join "`n")
                 [void]$top.Children.Add($morePill)
             }
             $nameTb = New-Object System.Windows.Controls.TextBlock
@@ -19631,8 +21222,9 @@ $ThemeResources
             [void]$top.Children.Add($nameTb)
             [void]$info.Children.Add($top)
 
-            # The program on the list (ZeroHook's own first), or the game's folder while it has none
-            $lineEntry = @(@($r.Entries | Where-Object { $_.ByZeroHook }) + @($r.Entries | Where-Object { -not $_.ByZeroHook })) | Select-Object -First 1
+            # The game's program on the list (ZeroHook's own first), or the game's folder while it has none, or only
+            # its launcher
+            $lineEntry = @(@($r.Programs | Where-Object { $_.ByZeroHook }) + @($r.Programs | Where-Object { -not $_.ByZeroHook })) | Select-Object -First 1
             $lineText = if ($lineEntry) { [string]$lineEntry.ExePath } else { [string]$r.Folder }
             $pathTb = New-Object System.Windows.Controls.TextBlock
             $pathTb.FontSize = 11
@@ -19671,6 +21263,8 @@ $ThemeResources
         $pick = [PSCustomObject]@{ Exe = ""; Running = $false; Found = 1 }
         $pick.Exe = if ($null -ne $Running) { [string](Get-RunningProgramInFolder -FolderPath $Row.Folder -Running $Running) }
                     else { [string](Get-RunningProgramInFolder -FolderPath $Row.Folder) }
+        # A launcher that is open while its game isn't running doesn't count (Test-GameLauncherProgram)
+        if ($pick.Exe -and (Test-GameLauncherProgram -ExePath $pick.Exe -GameFolder $Row.Folder)) { $pick.Exe = "" }
         if ($pick.Exe) {
             $pick.Running = $true
             return $pick
@@ -19696,6 +21290,9 @@ $ThemeResources
             return
         }
         $text = "Windows will treat this program as a game and turn Game Mode on while it is in front:`n`n  $(Get-UserNameDisplayText $exe)"
+        if (@($Row.Launchers).Count -gt 0) {
+            $text += "`n`nWindows' list has only $(Join-NameList @($Row.Launchers | ForEach-Object { [System.IO.Path]::GetFileName([string]$_.ExePath) })) from this game's folder, which only starts the game."
+        }
         if ($pick.Running) {
             $text += "`n`nIt is running right now from this game's folder."
         } elseif ($pick.Found -gt 1) {
@@ -19719,8 +21316,10 @@ $ThemeResources
             $targets = @($Row.Entries | Where-Object { $_.ByHand })
             if ($targets.Count -eq 0) { return }
             $listText = (@($targets | ForEach-Object { "  $(Get-UserNameDisplayText $_.ExePath)" }) -join "`n")
+            $afterText = if ($Row.NotInstalled) { "The program is no longer on your PC, so the entry does nothing now." }
+                         else { "Windows then no longer turns Game Mode on for it, unless it recognises the game by itself later." }
             $ok = Show-ZeroHookMessage -Title "Game Mode list" -Kind Question -Heading "Remove $($Row.Name) from Windows' game list?" `
-                -Text "ZeroHook didn't add this: it was put on the list with 'Remember this is a game' in Game Bar or by another tool.`n`n$listText`n`nWindows then no longer turns Game Mode on for it, unless it recognises the game by itself later." `
+                -Text "ZeroHook didn't add this: it was put on the list with 'Remember this is a game' in Game Bar or by another tool.`n`n$listText`n`n$afterText" `
                 -OkText "Remove" -CancelText "Cancel"
             if (-not $ok) { return }
         }
@@ -19752,7 +21351,8 @@ $ThemeResources
         return ((@($all | Select-Object -First $Max) -join ", ") + " and $($all.Count - $Max) more")
     }
 
-    # Add all and Remove all added work on the rows shown, and their buttons say how many rows that is
+    # Add all, Remove all added and Remove not installed work on the rows shown, and their buttons say how many rows
+    # that is. Remove not installed shows only while a program on the list is no longer on the PC.
     $updateBulkButtons = {
         $canAdd = @($st.Shown | Where-Object { $_.Group -eq 1 }).Count
         $canRemove = @($st.Shown | Where-Object { $_.Group -eq 0 }).Count
@@ -19760,9 +21360,15 @@ $ThemeResources
         $btnAddAll.IsEnabled = ($canAdd -gt 0 -and -not $st.Busy)
         $btnRemoveAll.Content = if ($canRemove -gt 0) { "Remove all added ($canRemove)" } else { "Remove all added" }
         $btnRemoveAll.IsEnabled = ($canRemove -gt 0 -and -not $st.Busy)
+        $canRemoveGone = @($st.Shown | Where-Object { $_.NotInstalled }).Count
+        $anyGone = (@(@($st.Rows) | Where-Object { $_.NotInstalled }).Count -gt 0)
+        $btnRemoveGone.Visibility = if ($anyGone) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+        $btnRemoveGone.Content = if ($canRemoveGone -gt 0) { "Remove not installed ($canRemoveGone)" } else { "Remove not installed" }
+        $btnRemoveGone.IsEnabled = ($canRemoveGone -gt 0 -and -not $st.Busy)
     }
 
-    # While Add all or Remove all added works, nothing else in the window can be clicked and it stays open
+    # While Add all, Remove all added or Remove not installed works, nothing else in the window can be clicked and it
+    # stays open
     $setBusy = {
         param([bool]$On)
         $st.Busy = $On
@@ -19771,8 +21377,8 @@ $ThemeResources
         & $updateBulkButtons
     }
 
-    # How far Add all or Remove all added is: the line and the bar in this window, and the bar above the activity
-    # log, which also lets the window repaint
+    # How far Add all, Remove all added or Remove not installed is: the line and the bar in this window, and the bar
+    # above the activity log, which also lets the window repaint
     $showStep = {
         param([string]$Text, [int]$Done, [int]$Total)
         & $setStatus "$Text... ($([Math]::Min($Done + 1, $Total)) of $Total)" "#9CA3AF"
@@ -19916,6 +21522,56 @@ $ThemeResources
         else { & $setStatus "Removed $(& $gamesWord $targets.Count) ZeroHook added from Windows' game list." "#4ADE80" }
     }
 
+    # Remove not installed: the programs marked NOT INSTALLED in the rows shown, entries added by hand or by ZeroHook
+    # whose file is gone. Windows' own entries never get a row of their own, so they stay.
+    $removeNotInstalled = {
+        $targets = @($st.Shown | Where-Object { $_.NotInstalled })
+        $gone = @($targets | ForEach-Object { $_.Entries })
+        $total = $gone.Count
+        if ($total -eq 0) { return }
+        $lines = @($gone | Select-Object -First 15 | ForEach-Object { "  $(Get-UserNameDisplayText $_.ExePath)" })
+        if ($total -gt 15) { $lines += "  and $($total - 15) more" }
+        $firstName = [System.IO.Path]::GetFileName([string]$gone[0].ExePath)
+        $heading = if ($total -eq 1) { "Remove $firstName from Windows' game list?" }
+                   else { "Remove the $total programs that aren't installed from Windows' game list?" }
+        $whatText = if ($total -eq 1) { "This program is no longer on your PC, but it is still on Windows' game list" }
+                    else { "These programs are no longer on your PC, but they are still on Windows' game list" }
+        $restText = if ($total -eq 1) { "The entry does nothing while the program is gone. If you install the game again, Add puts it back." }
+                    else { "The entries do nothing while the programs are gone. If you install one of the games again, Add puts it back." }
+        $text = "${whatText}: Windows keeps a game on its list after it is uninstalled.`n`n$($lines -join "`n")`n`n$restText"
+        if ($txtSearch.Text.Trim()) { $text += "`n`nOnly the programs that match your search are removed." }
+        $ok = Show-ZeroHookMessage -Title "Game Mode list" -Kind Question -Heading $heading -Text $text -OkText "Remove" -CancelText "Cancel"
+        if (-not $ok) { return }
+
+        $removed = 0
+        $errs = [System.Collections.Generic.List[string]]::new()
+        $removeSw = [System.Diagnostics.Stopwatch]::StartNew()
+        & $setBusy $true
+        Start-UiProgress -Text "Taking programs that aren't installed off Windows' game list" -Total $total
+        try {
+            $parentIndex = Get-WindowsGameListParentIndex
+            $done = 0
+            foreach ($entry in $gone) {
+                & $showStep "Taking programs that aren't installed off Windows' game list" $done $total
+                $res = Remove-WindowsGameListEntry -Guid $entry.Guid -ParentIndex $parentIndex
+                if ($res.Success) { $removed++ } else { [void]$errs.Add([string]$res.Message) }
+                $done++
+            }
+        } finally {
+            Stop-UiProgress
+            & $setBusy $false
+            & $loadRows
+            & $render
+            Update-GameModeButton
+        }
+        Write-DiagnosticLog -Level "INFO" -Source "GAMEMODE" -Message "Remove not installed: $removed of $total taken off Windows' game list, $($errs.Count) failed | $($removeSw.ElapsedMilliseconds) ms" -ForceTrim
+        if ($errs.Count -gt 0) { & $setStatus "Removed $removed of $total. $($errs[0])" "#F87171" }
+        else {
+            $whatDone = if ($total -eq 1) { $firstName } else { "the $total programs that aren't installed" }
+            & $setStatus "Removed $whatDone from Windows' game list." "#4ADE80"
+        }
+    }
+
     $txtSearch.Add_TextChanged({
         $txtHint.Visibility = if ($txtSearch.Text) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
         & $render
@@ -19933,8 +21589,9 @@ $ThemeResources
     })
     $btnAddAll.Add_Click({ Invoke-UiAction "Add all games to Windows' game list" { & $addAll } })
     $btnRemoveAll.Add_Click({ Invoke-UiAction "Remove all games ZeroHook added from Windows' game list" { & $removeAllAdded } })
+    $btnRemoveGone.Add_Click({ Invoke-UiAction "Remove the programs that aren't installed from Windows' game list" { & $removeNotInstalled } })
     $btnClose.Add_Click({ $win.Close() })
-    # Closing halfway through Add all or Remove all added would leave it half done
+    # Closing halfway through Add all, Remove all added or Remove not installed would leave it half done
     $win.Add_Closing({ if ($st.Busy) { $_.Cancel = $true } })
     $openSw = [System.Diagnostics.Stopwatch]::StartNew()
     & $loadRows
@@ -19944,7 +21601,8 @@ $ThemeResources
         $inGroup = { param([int]$Group) @(@($st.Rows) | Where-Object { $_.Group -eq $Group }).Count }
         $gameRows = @(@($st.Rows) | Where-Object { $_.Folder }).Count
         $otherRows = @($st.Rows).Count - $gameRows
-        Write-DiagnosticLog -Level "INFO" -Source "GAMEMODE" -Message "Game Mode list opened: $gameRows games$(if ($otherRows) { " and $otherRows other programs" }) | added by ZeroHook $(& $inGroup 0), listed by Windows $(& $inGroup 3), added by hand $(& $inGroup 2), not on the list $(& $inGroup 1), Xbox app games $(& $inGroup 4) | $(Get-GameModeStateText -Entries $st.Entries) | $openMs ms"
+        $goneRows = @(@($st.Rows) | Where-Object { $_.NotInstalled }).Count
+        Write-DiagnosticLog -Level "INFO" -Source "GAMEMODE" -Message "Game Mode list opened: $gameRows games$(if ($otherRows) { " and $otherRows other programs" }) | added by ZeroHook $(& $inGroup 0), listed by Windows $(& $inGroup 3), added by hand $(& $inGroup 2), not on the list $(& $inGroup 1), Xbox app games $(& $inGroup 4)$(if ($goneRows) { ", not installed $goneRows" }) | $(Get-GameModeStateText -Entries $st.Entries) | $openMs ms"
     } catch { Write-DiagnosticSkip -Source "GAMEMODE" -Context "Write what the Game Mode list shows to the log" -Target "Game Mode list" -ErrorRecord $_ }
     & $render
     [void]$win.ShowDialog()
@@ -20129,7 +21787,7 @@ function Add-RgbResultLog {
     $any = $false
     foreach ($r in $Results) {
         $any = $true
-        $color = switch ("$($r.Status)") { "APPLIED" { "Green" } "SKIPPED" { "Yellow" } default { "Red" } }
+        $color = switch ("$($r.Status)") { "APPLIED" { "Green" } "SKIPPED" { "Yellow" } "BLOCKED AGAIN" { "Yellow" } default { "Red" } }
         Add-Log -Badge "[RGB $($r.Status)] " -Message "$($r.Name) - $($r.Detail)" -BadgeColor $color -MsgColor $(if ("$($r.Status)" -eq "FAILED") { "Red" } else { "Gray" }) -NoScroll
     }
     if (-not $any) { Add-Log -Message "No ticked RGB app was found on this PC." -MsgColor "Muted" -NoScroll }
@@ -20239,7 +21897,7 @@ $ThemeResources
     & $addText "Their startup entries stay off the whole time, so a crash or power cut changes nothing."
 
     & $addHeading "WHAT TO EXPECT" "#FBBF24"
-    & $addText "Lighting your devices can hold on their own stays, usually a static colour on motherboard headers, RAM and fans."
+    & $addText "Lighting your devices can hold on their own stays, usually a static colour on motherboard headers, RAM and fans. That is also how it looks until RGB protector starts your apps after sign-in."
     & $addText "Animated effects, and devices that need the app running (many keyboards and mice), go back to their own default when the app closes."
     & $addText "Your lighting appears about a minute after sign-in, not straight away."
 
@@ -20487,12 +22145,29 @@ $ThemeResources
                         $results = @([PSCustomObject]@{ Name = "RGB protector"; Status = "FAILED"; Detail = "the test ended without a result (see Diagnostics > Open Logs)" })
                     }
                     Add-RgbResultLog $results
-                    Add-Log -Message "Your lights now show what your devices keep without the app. That is what you will see after sign-in." -MsgColor "Muted" -NoScroll
+                    # Only an app that was started and closed again shows what you get after sign-in; one that was already
+                    # running is left open (user report, GS 2026-12-04: Armoury Crate was open, and the test said it was done)
+                    $appliedCount = @($results | Where-Object { "$($_.Status)" -eq "APPLIED" }).Count
+                    $leftOpen = @($results | Where-Object { "$($_.Status)" -eq "SKIPPED" -and "$($_.Detail)" -like "*already running*" } | ForEach-Object { "$($_.Name)" })
+                    if ($appliedCount -gt 0) {
+                        Add-Log -Message "Your lights now show what your devices keep without the app. That is what you will see after sign-in." -MsgColor "Muted" -NoScroll
+                    } else {
+                        Add-Log -Message "Nothing was tested: no app was started and closed again, so your lights still show what they did before." -MsgColor "Yellow" -NoScroll
+                    }
+                    if ($leftOpen.Count -gt 0) {
+                        $oneOpen = ($leftOpen.Count -eq 1)
+                        $openIt = if ($oneOpen) { "it" } else { "them" }
+                        $testToo = if ($appliedCount -gt 0) { " to test $openIt too" } else { "" }
+                        Add-Log -Message "$(Join-NameList $leftOpen) $(if ($oneOpen) { 'was' } else { 'were' }) already running, so ZeroHook left $openIt open. Close $openIt and click Test now again$testToo." -MsgColor "Yellow" -NoScroll
+                    }
                     Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
                     try {
                         $failed = @($results | Where-Object { "$($_.Status)" -eq "FAILED" }).Count
-                        $status.Text = if ($failed) { "Test finished with $failed problem(s). See the activity log." } else { "Test finished. Your lights now show what you will get after sign-in." }
-                        $status.Foreground = $bc.ConvertFromString($(if ($failed) { "#F87171" } else { "#4ADE80" }))
+                        $statusText = "Test finished. Your lights now show what you will get after sign-in."; $statusColor = "#4ADE80"
+                        if ($failed) { $statusText = "Test finished with $failed problem(s). See the activity log."; $statusColor = "#F87171" }
+                        elseif ($appliedCount -eq 0) { $statusText = "Nothing was tested. See the activity log."; $statusColor = "#FBBF24" }
+                        $status.Text = $statusText
+                        $status.Foreground = $bc.ConvertFromString($statusColor)
                         $btnTest.IsEnabled = $true
                     } catch { }
                 }
@@ -21363,10 +23038,12 @@ function Show-DefenderRunningGamePicker {
         $store = Get-DefenderRunningGameStore -ExePath $pPath
         $isGame = (-not [string]::IsNullOrWhiteSpace($store)) -and ($p.ProcessName -notin $LauncherProcesses)
         if (-not $isGame) { [void]$notListed.Add("$($p.ProcessName) ($(if ($store) { 'a launcher' } else { 'not a detected game' }))"); continue }
+        # The game's name in the library, not its window's title, which games put in the language they run in
+        $libGame = Get-DetectedGameForPath -FilePath $pPath
         [void]$items.Add([PSCustomObject]@{
             Id     = [int]$p.Id
             Name   = [string]$p.ProcessName
-            Title  = [string]$p.MainWindowTitle
+            Title  = $(if ($libGame -and $libGame.Name) { [string]$libGame.Name } else { [string]$p.MainWindowTitle })
             Path   = $pPath
             Store  = $store
             IsGame = $isGame
@@ -22373,8 +24050,9 @@ function Invoke-ToggleAiServices {
 function Invoke-ToggleNvTelemetry {
     $enabled = [bool]$ChkBlockNvTelemetry.IsChecked
     # The NVIDIA app and GeForce Experience need the library: ask first, and restart NVIDIA's LocalSystem Container on
-    # tick and untick so the change applies right away (Restart-NvContainerService)
-    $nvApp = Test-NvidiaAppInstalled
+    # tick and untick so the change applies right away (Restart-NvContainerService). -ShowAllApps asks too (SHOW ALL
+    # APPS); the service is only restarted when something was blocked or put back.
+    $nvApp = [bool]($ShowAllApps -or (Test-NvidiaAppInstalled))
     if ($enabled -and $nvApp) {
         $ok = Show-ZeroHookMessage -Title "NVIDIA telemetry" -Kind Warning -Heading "This stops the NVIDIA app from opening until you untick it" `
             -Text "$NvAppTelemetryWarning`n`nBlock it anyway?" -OkText "Block it" -CancelText "Cancel"
@@ -22492,6 +24170,37 @@ function Invoke-ToggleAmdOverlay {
     Update-Dashboard -Filter "NONE"
 }
 
+function Invoke-ToggleBonjour {
+    $enabled = [bool]$ChkBlockBonjour.IsChecked
+    Set-BlockBonjour -Enabled $enabled
+    if ($enabled) {
+        Clear-Log "ACTIVITY LOG - BONJOUR BLOCKING ON"
+        Add-Log -Badge "[SETTING] " -Message "Blocking Bonjour's network name lookup add-on (mdnsNSP.dll) so Windows can't load it into your games..." -BadgeColor "Cyan" -NoScroll
+        $done = 0
+        $targets = @(Get-BlockTargets -Kinds @("DLL") -ExcludedIds @(Get-SavedExclusions) | Where-Object { Test-IsBonjourItem $_.Id })
+        foreach ($t in $targets) {
+            if ($t.IsExcluded) { Add-Log -Badge "[EXCLUDED / KEPT SAFE] " -Message $t.LogName -BadgeColor "Yellow" -NoScroll; continue }
+            try {
+                if (-not $t.IsBlocked) { Set-TargetBlocked -Target $t }
+                $done++
+                Add-Log -Badge "[$(Get-BlockBadge $t)][BONJOUR] " -Message $t.LogName -BadgeColor "Green" -NoScroll
+            } catch {
+                $errCtx = Write-DiagnosticError -Source "BONJOUR" -Context "Block DLL" -Target $t.Id -ErrorRecord $_
+                Add-Log -Badge "[FAILED DLL][BONJOUR] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag
+            }
+        }
+        if ($done -eq 0 -and -not $targets.Count) { Add-Log -Message "Bonjour's add-on wasn't found." -MsgColor "Muted" -NoScroll }
+        Add-Log -Message "Restart your games: a program that is running keeps the copy it already loaded. iTunes, iCloud and Bonjour printing keep working." -MsgColor "Muted" -NoScroll
+    } else {
+        Clear-Log "ACTIVITY LOG - BONJOUR BLOCKING OFF"
+        Add-Log -Badge "[SETTING] " -Message "Bonjour's add-on is no longer blocked. Restoring anything blocked earlier..." -BadgeColor "Cyan" -NoScroll
+        $n = Restore-BonjourTargets
+        if ($n -eq 0) { Add-Log -Message "Nothing was blocked." -MsgColor "Muted" -NoScroll }
+    }
+    Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
+    Update-Dashboard -Filter "NONE"
+}
+
 function Invoke-ToggleAmdSoftware {
     Invoke-ToggleOptionalCategory -Key "AMDSW" -Enabled ([bool]$ChkBlockAmdSoftware.IsChecked) -Title "AMD SOFTWARE" `
         -OnText "Stopping AMD Software starting with Windows, so its overlay hook (amdihk64.dll) is not loaded into your games..." `
@@ -22531,19 +24240,19 @@ function Get-WindowsExtrasNote {
     $items = @(Get-WindowsPolicyItems | Where-Object { $_.IsBlocked -and $_.Category -eq "WINDOWS" })
     $parts = @()
     if (@($items | Where-Object { $_.Id -in @("WidgetsPolicy", "FeedsPolicy") }).Count) { $parts += "Widgets" }
-    if (@($items | Where-Object { $_.Id -notin @("WidgetsPolicy", "FeedsPolicy", "SearchWebView2") }).Count) { $parts += "Phone Link" }
-    $note = if ($parts.Count -eq 2) { "Widgets and Phone Link changes take effect after you sign out or restart. " }
-            elseif ($parts.Count -eq 1) { "$($parts[0]) changes take effect after you sign out or restart. " }
-            else { "" }
-    if (@($items | Where-Object { $_.Id -eq "SearchWebView2" }).Count) { $note += "The Windows Search change takes effect after a restart. " }
+    if (@($items | Where-Object { $_.Id -notin @("WidgetsPolicy", "FeedsPolicy", "SearchWebView2", "SearchWebResults") }).Count) { $parts += "Phone Link" }
+    if (@($items | Where-Object { $_.Id -eq "SearchWebResults" }).Count) { $parts += "Bing web results in Windows Search" }
+    $note = if ($parts.Count) { "Changes to $(Join-NameList $parts) take effect after you sign out or restart. " } else { "" }
+    if (@($items | Where-Object { $_.Id -eq "SearchWebView2" }).Count) { $note += "Search's WebView2 processes stop after a restart. " }
     return "$($note)Untick this to put everything back."
 }
 
 function Invoke-ToggleWindowsExtras {
     Invoke-ToggleOptionalCategory -Key "WINDOWS" -Enabled ([bool]$ChkBlockWindows.IsChecked) -Title "WINDOWS EXTRAS" `
         -OnText {
-            if (Test-WidgetsPolicyAvailable) { "Turning off Windows telemetry, Widgets and news feed, Phone Link in the background, and Teams and the Microsoft Start feed at startup..." }
-            else { "Turning off Windows telemetry, Phone Link in the background, and Teams and the Microsoft Start feed at startup..." }
+            $web = if (@(Get-WindowsPolicyItems | Where-Object { $_.Id -eq "SearchWebResults" }).Count) { "Bing web results in Windows Search, " } else { "" }
+            if (Test-WidgetsPolicyAvailable) { "Turning off Windows telemetry, Widgets and news feed, $($web)Phone Link in the background, and Teams and the Microsoft Start feed at startup..." }
+            else { "Turning off Windows telemetry, $($web)Phone Link in the background, and Teams and the Microsoft Start feed at startup..." }
         } `
         -OnNote { Get-WindowsExtrasNote } `
         -NoneText "Nothing to change."
@@ -22552,7 +24261,10 @@ function Invoke-ToggleWindowsExtras {
 function Invoke-ToggleUpdaters {
     Invoke-ToggleOptionalCategory -Key "UPDATERS" -Enabled ([bool]$ChkBlockUpdaters.IsChecked) -Title "BACKGROUND UPDATERS" `
         -OnText "Turning off background updaters (Edge, Google, Brave, Opera, Vivaldi, Firefox and Zen Browser background update, AMD Install Manager, Office, OneDrive, Java) and the companion apps Windows installs for devices you plug in..." `
-        -OnNote "Firefox and Opera still update when opened. Chrome and Edge stop checking in the background: open their About page to update. Office updates from File > Account > Update Options. Or untick this." `
+        -OnNote {
+            $dell = if ($ShowAllApps -or (Get-Service -Name "DellClientManagementService" -ErrorAction SilentlyContinue)) { " Dell Update and SupportAssist need their service: untick this to use them." } else { "" }
+            "Firefox and Opera still update when opened. Chrome and Edge stop checking in the background: open their About page to update. Office updates from File > Account > Update Options.$dell Or untick this."
+        } `
         -NoneText "No background updaters found."
 }
 
@@ -22600,6 +24312,12 @@ function Invoke-BlockTargets {
             if ($evPut) { Add-Log -Badge $evPut.Badge -Message $evPut.Message -BadgeColor $evPut.Color -MsgColor $evPut.MsgColor -NoScroll -NoDiag }
         }
         $blockList = @(Get-BlockTargets -Kinds $Kinds -ExcludedIds $ExcludedIds)
+        # Block Overlay Hooks Only: RivaTuner's start with Windows goes with its hook DLLs (Test-RtssHookExcluded), or
+        # RTSS would show "Cannot load RTSSHooks.dll library!" at every sign-in
+        if (($Kinds -contains "DLL") -and -not ($Kinds -contains "TASK") -and
+            @($blockList | Where-Object { $_.Kind -eq "DLL" -and $_.App -eq "RTSS / RIVATUNER" }).Count) {
+            $blockList += @(Get-BlockTargets -Kinds @("RUN", "SHORTCUT", "TASK") -ExcludedIds $ExcludedIds | Where-Object { $_.App -eq "RTSS / RIVATUNER" })
+        }
     }
     Set-UiProgressTotal $blockList.Count
     $done = 0
@@ -22608,19 +24326,19 @@ function Invoke-BlockTargets {
         $done++
         if ($t.Kind -eq "SHORTCUT" -and $t.IsBlocked) { continue }
         if ($t.KeptWith) {
-            # Kept because the app still starts with Windows; put it back if an earlier block set it to Manual.
-            # One that was already Manual before ZeroHook stays the way its app set it.
+            # Kept with its app (Get-KeptLabel says why); put it back if an earlier block switched it off.
+            # One that was already off before ZeroHook stays the way its app set it.
             if ($t.IsBlocked -and (Test-TargetChangedByZeroHook -Target $t)) {
                 try {
                     $keptHow = Get-KeptServiceRestoreText -Target $t
                     [void](Set-TargetRestored -Target $t)
-                    Add-Log -Badge "[KEPT - APP STARTS WITH WINDOWS][$($t.App)] " -Message "$($t.LogName) - $keptHow" -BadgeColor "Yellow" -NoScroll
+                    Add-Log -Badge "[$(Get-KeptLabel $t)][$($t.App)] " -Message "$($t.LogName) - $keptHow" -BadgeColor "Yellow" -NoScroll
                 } catch {
-                    $errCtx = Write-DiagnosticError -Source "BLOCK" -Context "Restore kept service" -Target $t.Id -ErrorRecord $_
+                    $errCtx = Write-DiagnosticError -Source "BLOCK" -Context "Restore kept item" -Target $t.Id -ErrorRecord $_
                     Add-Log -Badge "[FAILED RESTORE][$($t.App)] " -Message "$($t.LogName) - $errCtx" -BadgeColor "Red" -MsgColor "Red" -NoScroll -NoDiag
                 }
             } else {
-                Add-Log -Badge "[KEPT - APP STARTS WITH WINDOWS][$($t.App)] " -Message $t.LogName -BadgeColor "Yellow" -NoScroll
+                Add-Log -Badge "[$(Get-KeptLabel $t)][$($t.App)] " -Message $t.LogName -BadgeColor "Yellow" -NoScroll
             }
             continue
         }
@@ -22663,8 +24381,10 @@ function Invoke-BlockOverlaysOnly {
     try {
         Invoke-BlockTargets -Kinds $OverlayTargetKinds
         Add-SteamClientTipToLog -NoScroll
+        Add-ControllerTipToLog -AfterBlock -NoScroll
         Set-UiProgressWaiting "Checking Auto-Run..."
-        Enable-AutoRunAfterBlock
+        # From now on Auto-Run re-applies only these (see AUTO-RUN SCOPE)
+        Enable-AutoRunAfterBlock -Scope "OverlaysOnly"
         Add-Log -Badge "`n=== OVERLAY HOOKS BLOCK COMPLETE ===" -BadgeColor "Cyan"
         Set-UiProgressWaiting "Refreshing status..."
         Update-Dashboard -Filter "NONE"
@@ -22687,31 +24407,46 @@ function Show-WelcomeWindow {
     <Window.Resources>
 $ThemeResources
     </Window.Resources>
-    <StackPanel Margin="22,18,22,18">
-        <TextBlock Text="Welcome to ZeroHook" FontSize="20" FontWeight="Bold" Foreground="#FFFFFF"/>
-        <TextBlock Text="A quick tip before you start" FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,0,10"/>
-        <StackPanel x:Name="WelcomePanel"/>
-        <DockPanel Margin="0,16,0,0" LastChildFill="False">
+    <Grid Margin="22,18,22,18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0">
+            <TextBlock Text="Welcome to ZeroHook" FontSize="20" FontWeight="Bold" Foreground="#FFFFFF"/>
+            <TextBlock Text="A few tips before you start" FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,0,10"/>
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="WelcomePanel"/>
+        </ScrollViewer>
+        <DockPanel Grid.Row="2" Margin="0,16,0,0" LastChildFill="False">
             <Button x:Name="BtnWelcomeOk" DockPanel.Dock="Right" Content="OK" Height="34" Width="96" FontWeight="SemiBold" IsDefault="True"/>
         </DockPanel>
-    </StackPanel>
+    </Grid>
 </Window>
 "@
     $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $WelcomeXaml))
     $win.Owner = $Window
+    # On a small screen the tips scroll instead of running off the bottom
+    try { $win.MaxHeight = [Math]::Max(420, [System.Windows.SystemParameters]::WorkArea.Height - 40) } catch { }
     Enable-DarkTitleBar $win
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
     $bc = New-Object System.Windows.Media.BrushConverter
     $panel = $win.FindName("WelcomePanel")
     $sections = @(
         @{ Head = "RECOMMENDED FIRST STEP"; Color = "#4ADE80"
-           Text = "Tick every option in the Block row under the buttons, then click Block Everything. It blocks overlay hooks, vendor services, startup apps and background tasks in one go, plus everything the options cover, and skips anything on your Exclusions List. Hover over an option to see what it turns off. Worth knowing: with Updaters ticked, Chrome and Edge no longer update in the background; open their About page to update them. If you use the NVIDIA app, leave NVIDIA telemetry unticked: the NVIDIA app doesn't open while it's on." },
+           Text = "Tick every option in the Block row under the buttons, then click Block Everything. It blocks overlay hooks, vendor services, startup apps and background tasks in one go, plus everything the options cover. Before it starts, it asks which overlays and apps you want to keep. Hover over an option to see what it turns off. Worth knowing: with Updaters ticked, Chrome and Edge no longer update in the background; open their About page to update them. NVIDIA telemetry is fine to tick as long as you don't need to open the NVIDIA app: while it's ticked, the app shows an error instead of opening. Untick it in ZeroHook to open the app again." },
         @{ Head = "AUTO-RUN TURNS ON WITH IT"; Color = "#C084FC"
            Text = "Block Everything also turns on Auto-Run, which re-applies your blocks a minute after every sign-in. Steam and app updates turn some of them back on, and Auto-Run keeps them blocked. Click Auto-Run (above the activity log) to turn it off." },
+        @{ Head = "USING RGB LIGHTING? TURN ON RGB PROTECTOR"; Color = "#F472B6"
+           Text = "Block Everything stops your RGB app starting with Windows. RGB protector (the button at the right end of the Block row) then starts it about a minute after you sign in, lets it set your lighting and closes it again. With no RGB app polling your hardware while you play, your 1% lows get a boost." },
         @{ Head = "THEN RESTART WINDOWS"; Color = "#38BDF8"
            Text = "After the restart, check that everything still works: RGB lighting, mouse and keyboard software, controllers." },
+        @{ Head = "YOU CAN CLOSE ZEROHOOK"; Color = "#2DD4BF"
+           Text = "Once it's set up, ZeroHook doesn't need to stay open or run in the background: just close it. Auto-Run does its work at every sign-in. With Install updates automatically ticked (bottom right), Auto-Run also updates ZeroHook at sign-in and applies any new blocks a new version adds." },
         @{ Head = "SOMETHING STOPPED WORKING?"; Color = "#FBBF24"
-           Text = "Nothing is deleted, so trying costs you nothing. Use Restore Selected to bring back just that item and add it to the Exclusions List, untick an option to put back what it changed, or Restore Everything to undo it all." }
+           Text = "Nothing is deleted, so trying costs you nothing. Use Restore Selected to bring back just that item and add it to the Exclusions List, untick an option to put back what it changed, or Restore Everything to undo it all. A PlayStation or Switch controller that stopped working in a Steam game needs the Steam overlay: keep it with Exclusions List > Steam overlay." }
     )
     foreach ($s in $sections) {
         $h = New-Object System.Windows.Controls.TextBlock
@@ -22725,6 +24460,355 @@ $ThemeResources
     $win.FindName("BtnWelcomeOk").Add_Click({ $win.Close() })
     [void]$win.ShowDialog()
     Write-DiagnosticLog -Level "INFO" -Source "APP" -Message "Welcome window shown."
+}
+
+# --- FIRST BLOCK EVERYTHING: WHAT TO KEEP ---
+# The first Block Everything on a PC asks which overlays and apps to keep before anything is blocked: a new user may not
+# know that the NVIDIA overlay or an FPS counter stops working, or that a PlayStation controller can stop working in some
+# Steam games without the Steam overlay. The groups ticked go on the Exclusions List. Shown once (KeepChoiceShown in
+# settings.json), and not where ZeroHook was used before (an Exclusions List, or something ZeroHook blocked: then it is
+# only marked as shown). What Block Overlay Hooks Only blocks doesn't count, so someone who started with that button is
+# still asked at their first Block Everything, the first to block services, startup apps and tasks. -ShowWelcome shows
+# it anyway, for testing; what is ticked there is saved as usual. Items ZeroHook already blocked are offered too and put
+# back when kept, as the Exclusions List does (on a first run, at most what Block Overlay Hooks Only blocked).
+# Each group picks from what Block Everything would block now, with the quick selects' tests (Get-AppQuickSelectPresets).
+# A group with two or more apps (AppOf names an item's app; by default its App) lists them once it is ticked, all
+# ticked, so single apps can be left out; Get-KeepAppLabel names them. AllApps: the group's apps, all shown with
+# -ShowAllApps (see SHOW ALL APPS), the ones this PC doesn't have marked as not on this PC.
+function Get-KeepChoiceGroups {
+    return @(
+        @{ Label = "Steam overlay"
+           Text = "Shift+Tab in games, screenshots and chat. Keep it too if you play Steam games with a PlayStation, Switch or other non-Xbox controller: Steam Input needs the overlay in games that only support Xbox controllers."
+           Match = { param($c) $c.App -eq "STEAM" -and $c.Kind -in @("DLL", "VULKAN") -and -not (Test-IsSteamFossilizeItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id) }
+           AllApps = @("STEAM") },
+        @{ Label = "Discord overlay"
+           Text = "Discord's voice chat and notifications in games."
+           Match = { param($c) $c.App -eq "DISCORD" -and $c.Kind -in @("DLL", "VULKAN") }
+           AllApps = @("DISCORD") },
+        # The NVIDIA app's overlay DLLs, and its update tasks when Updaters is ticked (listed under BACKGROUND UPDATERS).
+        # NVIDIA telemetry has its own option, which decides whether the app opens.
+        @{ Label = "NVIDIA app and overlay"
+           Text = "The NVIDIA app's overlay (Alt+Z): Instant Replay, recording, screenshots and its performance overlay, and with Updaters ticked the app's update checks. The app itself only opens while NVIDIA telemetry is unticked."
+           Match = { param($c) ($c.App -eq "NVIDIA" -and $c.Kind -eq "DLL" -and -not (Test-IsNvTelemetryItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id)) -or
+                               ($c.Kind -eq "TASK" -and "$($c.Id)" -match '(?i)^TASK\|\\(NVIDIA App SelfUpdate|NvDriverUpdateCheckDaily)') }
+           AppOf = { param($c) "NVIDIA" }
+           AllApps = @("NVIDIA") },
+        @{ Label = "AMD overlay"
+           Text = "AMD Software's in-game overlay: recording, Instant Replay and its metrics."
+           Match = { param($c) $c.App -eq "AMD" -and $c.Kind -eq "DLL" -and -not (Test-IsDeepDvcItem $c.Id) }
+           AllApps = @("AMD") },
+        @{ Label = "RTSS app and overlay"
+           Text = "RivaTuner Statistics Server (RTSS): the on-screen FPS counter and frame limiter that MSI Afterburner uses, and RTSS starting with Windows."
+           Match = { param($c) $c.App -in @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS") }
+           AllApps = @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS") },
+        @{ Label = "Recording & streaming"
+           Text = "OBS and Streamlabs game capture, and Xbox Game Bar's recording and the controller's Xbox button."
+           Match = { param($c) $c.App -eq "OBS / STREAMLABS" -or ($c.App -eq "XBOX" -and $c.Kind -eq "GAMEBAR") }
+           AllApps = @("OBS / STREAMLABS", "XBOX") },
+        @{ Label = "Overwolf"
+           Text = "Overwolf and the in-game apps that run on it."
+           Match = { param($c) $c.App -eq "OVERWOLF" }
+           AllApps = @("OVERWOLF") },
+        @{ Label = "RGB & peripherals"
+           Text = "Lighting, mouse and keyboard software (macros, DPI). Only need the lighting? Leave this unticked and turn on RGB protector instead."
+           Match = { param($c) $c.App -in $RgbPeripheralApps }
+           AllApps = $RgbPeripheralApps },
+        @{ Label = "Controller software"
+           Text = "DualSense and other controller tools: adaptive triggers, haptics, remapping."
+           Match = { param($c) $c.App -eq "SONY / DUALSENSE" }
+           AllApps = @("SONY / DUALSENSE") },
+        @{ Label = "Cloud storage"
+           Text = "OneDrive, Dropbox and Google Drive starting with Windows, so your files sync right after sign-in."
+           Match = { param($c) $c.App -in @("ONEDRIVE", "DROPBOX", "GOOGLE DRIVE") }
+           AllApps = @("ONEDRIVE", "DROPBOX", "GOOGLE DRIVE") }
+    )
+}
+
+# A friendlier name for an app group in the window asking what to keep (the others keep their own: MSI, ASUS, NZXT)
+function Get-KeepAppLabel {
+    param([string]$App)
+    $labels = @{
+        "OBS / STREAMLABS" = "OBS and Streamlabs"; "XBOX" = "Xbox Game Bar"; "CORSAIR" = "Corsair"; "GIGABYTE" = "Gigabyte"
+        "ASROCK" = "ASRock"; "LOGITECH" = "Logitech"; "KINGSTON" = "Kingston"; "G.SKILL" = "G.Skill"; "STEELSERIES" = "SteelSeries"
+        "OPENRGB / SIGNALRGB" = "OpenRGB and SignalRGB"; "RAZER" = "Razer"; "ATK / VGN" = "ATK and VGN"; "HYPERX" = "HyperX"
+        "ONEDRIVE" = "OneDrive"; "DROPBOX" = "Dropbox"; "GOOGLE DRIVE" = "Google Drive"
+        "RTSS / RIVATUNER" = "RivaTuner (RTSS)"; "FPS / OVERLAY HOOKS" = "Other FPS counters"
+    }
+    if ($labels.ContainsKey($App)) { return $labels[$App] }
+    return $App
+}
+
+# Returns $null when Block Everything would block nothing from any group (the window isn't shown), else Ok (Block
+# Everything clicked), Kept (what to keep: a Label and the Items of each group ticked; in a group with two or more
+# apps (Choose) only the apps left ticked, named in the Label when some were unticked) and Offered (the groups shown)
+function Show-KeepChoiceWindow {
+    param($Candidates)
+    $groups = @()
+    foreach ($g in @(Get-KeepChoiceGroups)) {
+        $match = $g.Match
+        # What Block Everything blocks: not on the Exclusions List, and active or blocked by ZeroHook. An item that was off
+        # before ZeroHook isn't offered.
+        $items = @(@($Candidates) | Where-Object { -not $_.IsExcluded -and (& $match $_) -and ((-not $_.IsBlocked) -or (Test-TargetChangedByZeroHook -Target $_)) })
+        if ($items.Count -eq 0 -and -not $ShowAllApps) { continue }
+        # The group's apps
+        $appOf = if ($g.AppOf) { $g.AppOf } else { { param($c) [string]$c.App } }
+        $byApp = [ordered]@{}
+        foreach ($it in $items) {
+            $key = [string](& $appOf $it)
+            if (-not $byApp.Contains($key)) { $byApp[$key] = [System.Collections.Generic.List[object]]::new() }
+            [void]$byApp[$key].Add($it)
+        }
+        # -ShowAllApps (testing): the group's apps this PC doesn't have are listed too, with nothing in them
+        if ($ShowAllApps) {
+            foreach ($known in @($g.AllApps)) { if ($known -and -not $byApp.Contains($known)) { $byApp[$known] = [System.Collections.Generic.List[object]]::new() } }
+        }
+        $apps = @(@($byApp.Keys) | ForEach-Object { [PSCustomObject]@{ Label = (Get-KeepAppLabel $_); Items = $byApp[$_].ToArray(); Check = $null } } | Sort-Object Label)
+        $groups += [PSCustomObject]@{ Label = $g.Label; Text = $g.Text; Items = $items; Apps = $apps; Choose = ($apps.Count -gt 1); Check = $null; AppPanel = $null }
+    }
+    if ($groups.Count -eq 0) { return $null }
+    [xml]$KeepXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Before you block everything - ZeroHook"
+        Width="700" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        Background="#131316" Foreground="#E4E4E7"
+        FontFamily="Segoe UI" UseLayoutRounding="True">
+    <Window.Resources>
+$ThemeResources
+    </Window.Resources>
+    <Grid Margin="22,16,22,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0">
+            <TextBlock Text="Anything you want to keep?" FontSize="20" FontWeight="Bold" Foreground="#FFFFFF"/>
+            <TextBlock FontSize="13" Foreground="#D4D4D8" TextWrapping="Wrap" LineHeight="19" Margin="0,6,0,0"
+                       Text="Block Everything blocks all of these on this PC. Tick the ones you use and want to keep: they go on your Exclusions List and keep working. In a group with several apps, you can then untick the ones you don't use. Exclusions List... changes this any time."/>
+            <Border Background="#2A2410" BorderBrush="#A16207" BorderThickness="1" CornerRadius="6" Padding="12,8" Margin="0,10,0,2">
+                <TextBlock FontSize="13" Foreground="#FBBF24" TextWrapping="Wrap" LineHeight="19"
+                           Text="Keep in mind: everything you keep stays hooked into your games or keeps running next to them, and that costs 1% lows. The more you keep, the less of ZeroHook's gain you'll see."/>
+            </Border>
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
+            <StackPanel x:Name="KeepPanel"/>
+        </ScrollViewer>
+        <DockPanel Grid.Row="2" Margin="0,12,0,0" LastChildFill="False">
+            <Button x:Name="BtnKeepCancel" DockPanel.Dock="Right" Content="Cancel" Height="34" MinWidth="96" Padding="16,0" Margin="8,0,0,0" IsCancel="True"/>
+            <Button x:Name="BtnKeepBlock" DockPanel.Dock="Right" Content="Block Everything" Height="34" MinWidth="140" Padding="16,0" FontWeight="SemiBold" IsDefault="True"
+                    Background="#15803D" BorderBrush="#16A34A"/>
+        </DockPanel>
+    </Grid>
+</Window>
+"@
+    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $KeepXaml))
+    $win.Owner = $Window
+    # It opens at the height of its list, at most 700 (less on a small screen), and keeps that size: the apps of a group
+    # that is ticked open inside the list, which scrolls, so ticking many groups doesn't make the window grow
+    try { $win.MaxHeight = [Math]::Min(700, [Math]::Max(420, [System.Windows.SystemParameters]::WorkArea.Height - 40)) } catch { }
+    $win.Add_ContentRendered({
+        try {
+            $openHeight = $win.ActualHeight
+            $win.SizeToContent = [System.Windows.SizeToContent]::Manual
+            $win.Height = $openHeight
+        } catch { }
+    })
+    [void](Enable-DarkTitleBar $win)
+    if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
+    $bc = New-Object System.Windows.Media.BrushConverter
+    $panel = $win.FindName("KeepPanel")
+    foreach ($g in $groups) {
+        $box = New-Object System.Windows.Controls.StackPanel
+        $box.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
+        $chk = New-Object System.Windows.Controls.CheckBox
+        $chk.VerticalContentAlignment = [System.Windows.VerticalAlignment]::Top
+        $chk.Tag = $g
+        $body = New-Object System.Windows.Controls.StackPanel
+        $head = New-Object System.Windows.Controls.TextBlock
+        $head.FontSize = 14; $head.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $head.Foreground = $bc.ConvertFromString("#FFFFFF")
+        $head.Inlines.Add([System.Windows.Documents.Run]::new($g.Label))
+        $countText = if ($g.Items.Count) { "   $($g.Items.Count) item$(if ($g.Items.Count -ne 1) { 's' })" } else { "   not on this PC" }
+        $count = [System.Windows.Documents.Run]::new($countText)
+        $count.FontSize = 12; $count.FontWeight = [System.Windows.FontWeights]::Normal
+        $count.Foreground = $bc.ConvertFromString("#71717A")
+        $head.Inlines.Add($count)
+        $desc = New-Object System.Windows.Controls.TextBlock
+        $desc.Text = $g.Text; $desc.FontSize = 12; $desc.LineHeight = 17
+        $desc.TextWrapping = [System.Windows.TextWrapping]::Wrap
+        $desc.Foreground = $bc.ConvertFromString("#A1A1AA"); $desc.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
+        [void]$body.Children.Add($head); [void]$body.Children.Add($desc)
+        $chk.Content = $body
+        [void]$box.Children.Add($chk)
+        $g.Check = $chk
+        if ($g.Choose) {
+            # Ticking the group lists its apps in one wrapping row after "Keep:", all ticked; unticking them all unticks
+            # the group
+            $appBox = New-Object System.Windows.Controls.WrapPanel
+            $appBox.Margin = [System.Windows.Thickness]::new(26, 4, 0, 0)
+            $appBox.Visibility = [System.Windows.Visibility]::Collapsed
+            $hint = New-Object System.Windows.Controls.TextBlock
+            $hint.Text = "Keep:"
+            $hint.FontSize = 12
+            $hint.Foreground = $bc.ConvertFromString("#A1A1AA")
+            $hint.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+            $hint.Margin = [System.Windows.Thickness]::new(0, 3, 10, 0)
+            [void]$appBox.Children.Add($hint)
+            foreach ($a in $g.Apps) {
+                $appChk = New-Object System.Windows.Controls.CheckBox
+                $appChk.Margin = [System.Windows.Thickness]::new(0, 3, 16, 0)
+                $appChk.IsChecked = $true
+                $appChk.Tag = $g
+                $appText = New-Object System.Windows.Controls.TextBlock
+                $appText.FontSize = 12
+                $appText.Foreground = $bc.ConvertFromString("#E4E4E7")
+                $appText.Inlines.Add([System.Windows.Documents.Run]::new($a.Label))
+                $appCount = [System.Windows.Documents.Run]::new($(if (@($a.Items).Count) { "  $(@($a.Items).Count)" } else { "  not on this PC" }))
+                $appCount.Foreground = $bc.ConvertFromString("#71717A")
+                $appText.Inlines.Add($appCount)
+                $appChk.Content = $appText
+                $appChk.Add_Unchecked({
+                    param($s)
+                    $grp = $s.Tag
+                    if (@($grp.Apps | Where-Object { $_.Check.IsChecked -eq $true }).Count -eq 0) { $grp.Check.IsChecked = $false }
+                })
+                [void]$appBox.Children.Add($appChk)
+                $a.Check = $appChk
+            }
+            [void]$box.Children.Add($appBox)
+            $g.AppPanel = $appBox
+            $chk.Add_Checked({
+                param($s)
+                foreach ($a in @($s.Tag.Apps)) { $a.Check.IsChecked = $true }
+                $s.Tag.AppPanel.Visibility = [System.Windows.Visibility]::Visible
+                # Scrolls the list so the apps just shown are in view
+                try { $s.Tag.AppPanel.UpdateLayout(); $s.Tag.AppPanel.BringIntoView() } catch { }
+            })
+            $chk.Add_Unchecked({ param($s) $s.Tag.AppPanel.Visibility = [System.Windows.Visibility]::Collapsed })
+        }
+        [void]$panel.Children.Add($box)
+    }
+    $state = [PSCustomObject]@{ Ok = $false }
+    $win.FindName("BtnKeepBlock").Add_Click({ $state.Ok = $true; $win.Close() })
+    $win.FindName("BtnKeepCancel").Add_Click({ $win.Close() })
+    [void]$win.ShowDialog()
+    $kept = [System.Collections.Generic.List[object]]::new()
+    foreach ($g in $groups) {
+        if ($g.Check.IsChecked -ne $true) { continue }
+        # An app this PC doesn't have (listed only with -ShowAllApps) has nothing to keep
+        $present = @($g.Apps | Where-Object { @($_.Items).Count -gt 0 })
+        $chosen = @(if ($g.Choose) { $present | Where-Object { $_.Check.IsChecked -eq $true } } else { $present })
+        if ($chosen.Count -eq 0) { continue }
+        $label = if ($chosen.Count -lt $present.Count) { "$($g.Label) ($(Join-NameList @($chosen | ForEach-Object { $_.Label })))" } else { $g.Label }
+        [void]$kept.Add([PSCustomObject]@{ Label = $label; Items = @($chosen | ForEach-Object { @($_.Items) }) })
+    }
+    return [PSCustomObject]@{
+        Ok = [bool]$state.Ok
+        Kept = $kept.ToArray()
+        Offered = @($groups)
+    }
+}
+
+# Before the first Block Everything: returns Continue ($false when the window was cancelled), Kept (the names of the
+# groups put on the Exclusions List), Restore (kept items ZeroHook had blocked, for Invoke-BlockEverything to put
+# back) and First (the first Block Everything on this PC: Invoke-BlockEverything then offers RGB protector, see
+# Show-RgbProtectorOffer). Anything that goes wrong here lets Block Everything go ahead as before.
+function Invoke-FirstBlockKeepChoice {
+    $result = [PSCustomObject]@{ Continue = $true; Kept = @(); Restore = @(); First = $false }
+    try {
+        if (-not $ShowWelcome) {
+            $s = Read-ZeroHookSettings
+            if ($s -and $s.PSObject.Properties['KeepChoiceShown'] -and [bool]$s.KeepChoiceShown) { return $result }
+        }
+        $saved = @(Get-SavedExclusions)
+        $usedBefore = ($saved.Count -gt 0)
+        $candidates = @()
+        [void](Start-UiProgress "Looking at what Block Everything would block...")
+        try {
+            $candidates = @(Get-BlockTargets -ExcludedIds $saved)
+            if (-not $usedBefore) {
+                # What Block Overlay Hooks Only blocks doesn't count (see FIRST BLOCK EVERYTHING)
+                $rtssHooks = Test-HasRtssHookTargets $candidates
+                foreach ($t in $candidates) {
+                    if ($t.IsBlocked -and -not (Test-OverlayHooksTarget -Target $t -RtssHooks $rtssHooks) -and (Test-TargetChangedByZeroHook -Target $t)) { $usedBefore = $true; break }
+                }
+            }
+        } finally { [void](Stop-UiProgress) }
+        if ($usedBefore -and -not $ShowWelcome) {
+            Save-ZeroHookSetting -Name "KeepChoiceShown" -Value $true
+            Write-DiagnosticLog -Level "INFO" -Source "APP" -Message "First Block Everything: not asking what to keep, ZeroHook was used on this PC before."
+            return $result
+        }
+        $result.First = $true
+        $choice = Show-KeepChoiceWindow -Candidates $candidates
+        if ($null -eq $choice) {
+            Save-ZeroHookSetting -Name "KeepChoiceShown" -Value $true
+            Write-DiagnosticLog -Level "INFO" -Source "APP" -Message "First Block Everything: nothing to offer to keep on this PC."
+            return $result
+        }
+        $offered = (@($choice.Offered) | ForEach-Object { "$($_.Label) $(@($_.Items).Count)" }) -join ", "
+        if (-not $choice.Ok) {
+            Write-DiagnosticLog -Level "INFO" -Source "APP" -Message "First Block Everything: the window asking what to keep was cancelled, nothing was blocked | offered $offered."
+            Add-Log -Badge "[CANCELLED] " -Message "Nothing was blocked." -BadgeColor "Yellow" -NoDiag
+            $result.Continue = $false
+            return $result
+        }
+        Save-ZeroHookSetting -Name "KeepChoiceShown" -Value $true
+        $kept = @($choice.Kept)
+        if ($kept.Count) {
+            $ids = @($kept | ForEach-Object { @($_.Items) } | ForEach-Object { [string]$_.Id })
+            Save-Exclusions -Ids (@($saved) + @($ids))
+            $result.Kept = @($kept | ForEach-Object { $_.Label })
+            $result.Restore = @($kept | ForEach-Object { @($_.Items) } | Where-Object { $_.IsBlocked })
+        }
+        $keptText = if ($kept.Count) { (@($kept) | ForEach-Object { "$($_.Label) $(@($_.Items).Count)" }) -join ", " } else { "nothing" }
+        Write-DiagnosticLog -Level "INFO" -Source "APP" -Message "First Block Everything: kept $keptText | offered $offered."
+    } catch {
+        Write-DiagnosticSkip -Source "APP" -Context "First Block Everything: ask what to keep" -Target "Block Everything" -ErrorRecord $_
+    }
+    return $result
+}
+
+# --- RGB PROTECTOR AFTER THE FIRST BLOCK EVERYTHING ---
+# Right after the first Block Everything on a PC (see FIRST BLOCK EVERYTHING), a window offers RGB protector, once
+# (RgbProtectorOfferShown in settings.json), when RGB apps it can start are on the PC and not on the Exclusions List
+# (the ones kept in the keep window don't count) and it isn't on. Block Everything has just stopped them from starting
+# with Windows, and until RGB protector starts them after sign-in, the lighting is only what the devices hold on their
+# own. Block Overlay Hooks Only doesn't offer it: it leaves the RGB apps alone, and so does the Auto-Run it turns on
+# (see AUTO-RUN SCOPE). Set up RGB protector ticks those apps, where no app is ticked yet, and opens its window, where
+# it is turned on; Not now leaves a tip in the activity log. -ShowWelcome shows it again; -ShowAllApps also without
+# such an app and with RGB protector on (see SHOW ALL APPS).
+function Show-RgbProtectorOffer {
+    try {
+        if (-not ($ShowWelcome -or $ShowAllApps)) {
+            $s = Read-ZeroHookSettings
+            if ($s -and $s.PSObject.Properties['RgbProtectorOfferShown'] -and [bool]$s.RgbProtectorOfferShown) { return }
+        }
+        if ((Get-RgbProtectorEnabled) -and -not $ShowAllApps) { return }
+        [void](Start-UiProgress "Looking for RGB apps...")
+        try { $apps = @(Get-RgbProtectorApps | Where-Object { $_.Installed -and -not $_.Excluded }) } finally { [void](Stop-UiProgress) }
+        if ($apps.Count -eq 0 -and -not $ShowAllApps) {
+            Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "First Block Everything: no RGB app for RGB protector to start, so it wasn't offered."
+            return
+        }
+        $names = if ($apps.Count) { Join-NameList @($apps | ForEach-Object { $_.Name }) } else { "your RGB apps" }
+        $text = "Block Everything stopped $names from starting with Windows. RGB apps left running keep polling your hardware while you play, so this gives your 1% lows a boost, but after a restart your lighting is only what your devices hold on their own.`n`n" +
+                "RGB protector gets your lighting back: about a minute after you sign in, it starts your RGB apps, lets them set your lighting and closes them again.`n`n" +
+                "Set up RGB protector opens its window with your RGB apps ticked: turn it on at the top. Test now shows the result before you restart."
+        try { Save-ZeroHookSetting -Name "RgbProtectorOfferShown" -Value $true } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save RGB protector offer flag" -Target $SettingsFile -ErrorRecord $_ }
+        $ok = Show-ZeroHookMessage -Title "RGB protector - ZeroHook" -Kind Question -Heading "Using RGB lighting? Turn on RGB protector" -Text $text -OkText "Set up RGB protector" -CancelText "Not now"
+        Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "First Block Everything: RGB protector offered for $(if ($apps.Count) { @($apps | ForEach-Object { $_.Key }) -join ', ' } else { 'no app (-ShowAllApps)' }) | $(if ($ok) { 'set up' } else { 'not now' })."
+        if (-not $ok) {
+            Add-Log -Badge "[TIP] " -Message "Using RGB lighting? RGB protector, the button at the right end of the Block row, sets it after every sign-in: it starts your RGB apps, lets them set the lighting and closes them again." -BadgeColor "Yellow" -NoScroll -NoDiag
+            return
+        }
+        if ($apps.Count -and @(Get-RgbProtectorSelectedKeys).Count -eq 0) {
+            Save-ZeroHookSetting -Name "RgbProtectorApps" -Value @($apps | ForEach-Object { $_.Key })
+        }
+        Show-RgbProtectorWindow
+    } catch { Write-DiagnosticSkip -Source "RGB" -Context "Offer RGB protector after the first Block Everything" -Target "RGB protector" -ErrorRecord $_ }
 }
 
 # True when ZeroHook has never run on this PC (no settings, exclusions, Auto-Run task or startup backup).
@@ -22742,12 +24826,34 @@ function Test-ZeroHookFirstLaunch {
 
 # After a Block action: blocks do not last without Auto-Run (Steam turns its Vulkan layers back on at every
 # start, app updates re-enable services and tasks), so Block Everything and Block Overlay Hooks Only turn it on
-# (Block Selected doesn't: Auto-Run re-applies every block, not only the selected ones). Someone who turned
-# Auto-Run off with its button keeps it off and only gets a reminder. It is the Auto-Run of the account ZeroHook
-# works for: another account's task doesn't re-apply this one's blocks (see AUTO-RUN TASKS).
+# (Block Selected doesn't: Auto-Run re-applies a whole Block, not only the selected items). -Scope: the button used,
+# which Auto-Run re-applies from now on (see AUTO-RUN SCOPE). It is saved also while Auto-Run is off, and the activity
+# log says when it changes. Someone who turned Auto-Run off with its button keeps it off and only gets a reminder. It
+# is the Auto-Run of the account ZeroHook works for: another account's task doesn't re-apply this one's blocks (see
+# AUTO-RUN TASKS).
 function Enable-AutoRunAfterBlock {
+    param([ValidateSet("Everything", "OverlaysOnly")][string]$Scope = "Everything")
+    $scopeBefore = Get-AutoRunScope
+    try { Set-AutoRunScope -Scope $Scope } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save what Auto-Run re-applies" -Target $SettingsFile -ErrorRecord $_ }
+    $scopeNow = Get-AutoRunScope
+    $overlaysOnly = ($scopeNow -eq "OverlaysOnly")
+    $scopeChanged = ($scopeNow -ne $scopeBefore)
+    if ($scopeChanged) {
+        Write-DiagnosticLog -Level "INFO" -Source "SETTINGS" -Message "Auto-Run re-applies $(if ($overlaysOnly) { 'only the overlay hooks (Block Overlay Hooks Only was used)' } else { 'everything (Block Everything was used)' }) from now on; before: $(if ($overlaysOnly) { 'everything' } else { 'only the overlay hooks' })." -ForceTrim
+    }
     $autoRunTasks = @(Get-AutoRunTasks)
-    if (Get-AccountAutoRunTask -Tasks $autoRunTasks) { return }
+    if (Get-AccountAutoRunTask -Tasks $autoRunTasks) {
+        if ($scopeChanged) {
+            Update-AutoRunToggleButton
+            $scopeMsg = if ($overlaysOnly) {
+                "From your next sign-in, Auto-Run re-applies only the overlay hooks, like Block Overlay Hooks Only, and leaves services, startup apps and tasks as they are. Block Everything makes it re-apply everything again."
+            } else {
+                "From your next sign-in, Auto-Run re-applies everything again, like Block Everything, not only the overlay hooks."
+            }
+            Add-Log -Badge "`n[AUTO-RUN] " -Message $scopeMsg -BadgeColor "Cyan" -NoScroll
+        }
+        return
+    }
     $offByUser = $false
     try { $offByUser = Get-AutoRunOffByUser } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Read Auto-Run choice" -Target $SettingsFile -ErrorRecord $_ }
     if ($offByUser) {
@@ -22757,7 +24863,12 @@ function Enable-AutoRunAfterBlock {
     try {
         $targetPath = Register-AutoBlockTask -Tasks $autoRunTasks
         Update-AutoRunToggleButton
-        Add-Log -Badge "`n[AUTO-RUN ON] " -Message "Your blocks are re-applied a minute after every sign-in, because Steam and app updates turn some of them back on. Click Auto-Run (above this log) to turn it off." -BadgeColor "Green" -MsgColor "Green" -NoScroll
+        $onMsg = if ($overlaysOnly) {
+            "The overlay hooks are blocked again a minute after every sign-in, because Steam and app updates turn some of them back on. Like Block Overlay Hooks Only, it leaves services, startup apps and tasks alone. Click Auto-Run (above this log) to turn it off."
+        } else {
+            "Your blocks are re-applied a minute after every sign-in, because Steam and app updates turn some of them back on. Click Auto-Run (above this log) to turn it off."
+        }
+        Add-Log -Badge "`n[AUTO-RUN ON] " -Message $onMsg -BadgeColor "Green" -MsgColor "Green" -NoScroll
     } catch {
         $errCtx = Write-DiagnosticError -Source "TASK" -Context "Turn on Auto-Run after Block" -Target $TaskName -ErrorRecord $_ -ForceTrim
         Add-Log -Badge "`n[AUTO-RUN IS OFF] " -Message "Could not turn Auto-Run on ($errCtx). Click Auto-Run (above this log) to try again." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll -NoDiag
@@ -22778,18 +24889,31 @@ function Invoke-ReapplyVulkanBlock {
 }
 
 function Invoke-BlockEverything {
+    # The first Block Everything on a PC asks what to keep first (see FIRST BLOCK EVERYTHING); Cancel blocks nothing
+    $keep = @(Invoke-FirstBlockKeepChoice)[-1]
+    if ($keep -and -not $keep.Continue) { return }
     Clear-Log "ACTIVITY LOG - BLOCKING EVERYTHING"
     Add-Log -Badge "[BLOCK ALL] " -Message "Applying full overlay, Vulkan, Game Bar, service, and startup blocks (respecting exclusions)..." -BadgeColor "Green" -NoScroll
+    if ($keep -and @($keep.Kept).Count) {
+        Add-Log -Badge "[KEPT] " -Message "$(Join-NameList @($keep.Kept)): on your Exclusions List now, so they keep working. Exclusions List... changes this." -BadgeColor "Yellow" -NoScroll
+    }
+    if ($keep -and @($keep.Restore).Count) {
+        Start-UiProgress "Putting back what you keep..."
+        try { Invoke-RestoreTargets -Targets @($keep.Restore) -FailBadge "FAILED UNEXCLUDE" } finally { Stop-UiProgress }
+    }
     Start-UiProgress "Finding what to block..."
     try {
         Invoke-BlockTargets -Kinds $AllTargetKinds
         Add-SteamClientTipToLog -NoScroll
+        Add-ControllerTipToLog -AfterBlock -NoScroll
         Set-UiProgressWaiting "Checking Auto-Run..."
-        Enable-AutoRunAfterBlock
+        # From now on Auto-Run re-applies everything (see AUTO-RUN SCOPE)
+        Enable-AutoRunAfterBlock -Scope "Everything"
         Add-Log -Badge "`n=== BLOCK COMPLETE ===" -BadgeColor "Cyan"
         Set-UiProgressWaiting "Refreshing status..."
         Update-Dashboard -Filter "NONE"
     } finally { Stop-UiProgress }
+    if ($keep -and $keep.First) { Show-RgbProtectorOffer }
 }
 
 function Invoke-RestoreEverything {
@@ -22819,8 +24943,8 @@ function Invoke-RestoreEverything {
     $wasOff = @()
     $stale = @()
     $legacyCount = 0
-    # Every account's Auto-Run task is removed (see AUTO-RUN TASKS): another account's would block everything again
-    # at its next sign-in. They are read here, because the window says so when other accounts have Auto-Run on.
+    # Every account's Auto-Run task is removed (see AUTO-RUN TASKS): another account's would re-apply its blocks at
+    # its next sign-in. They are read here, because the window says so when other accounts have Auto-Run on.
     $autoRunTasks = @()
     $otherAutoRun = 0
     Start-UiProgress "Finding what to restore..."
@@ -22873,7 +24997,7 @@ function Invoke-RestoreEverything {
     }
     $autoRunText = if ($ours.Count -eq 0) { "Restore Everything still turns Auto-Run off." } else { "This also turns Auto-Run off." }
     if ($otherAutoRun -gt 0) {
-        $autoRunText += " That goes for every Windows account on this PC: $otherAutoRun other account$(if ($otherAutoRun -ne 1) { 's have' } else { ' has' }) Auto-Run on, and $(if ($otherAutoRun -ne 1) { 'they' } else { 'it' }) would block everything again at the next sign-in. What belongs to another account alone (its startup apps, Game DVR and the settings Windows keeps per account) stays as it is until ZeroHook is opened in that account."
+        $autoRunText += " That goes for every Windows account on this PC: $otherAutoRun other account$(if ($otherAutoRun -ne 1) { 's have' } else { ' has' }) Auto-Run on, which would re-apply $(if ($otherAutoRun -ne 1) { 'their' } else { 'its' }) blocks at $(if ($otherAutoRun -ne 1) { 'their' } else { 'its' }) next sign-in. What belongs to another account alone (its startup apps, Game DVR and the settings Windows keeps per account) stays as it is until ZeroHook is opened in that account."
     }
     $alsoOff = [PSCustomObject]@{ Checked = $false }
     $Confirm = Show-ZeroHookMessage -Title "Restore Everything" -Kind Danger -Heading "Restore everything?" `
@@ -23245,6 +25369,9 @@ function Invoke-ToggleTask {
             try { Set-AutoRunOffByUser -Off $false } catch { Write-DiagnosticSkip -Source "SETTINGS" -Context "Save Auto-Run choice" -Target $SettingsFile -ErrorRecord $_ }
             Clear-Log "ACTIVITY LOG - STARTUP TASK CREATED"
             Add-Log -Badge "[CREATED] " -Message "Scheduled task '$(Hide-Username "$Script:LastAutoRunTaskName")' will re-apply your blocks 60 s after each sign-in (respects the Exclusions List)." -BadgeColor "Green"
+            if ((Get-AutoRunScope) -eq "OverlaysOnly") {
+                Add-Log -Badge "[OVERLAY HOOKS ONLY] " -Message "Your last Block was Block Overlay Hooks Only, so Auto-Run re-applies only the overlay hooks and leaves services, startup apps and tasks alone. Block Everything makes it re-apply everything." -BadgeColor "Cyan"
+            }
             Add-Log -Badge "[TARGET] " -Message (Hide-Username $targetPath) -BadgeColor "Cyan"
         } catch {
             $errCtx = Write-DiagnosticError -Source "TASK" -Context "Register scheduled task" -Target $taskShown -ErrorRecord $_ -ForceTrim
@@ -23401,16 +25528,10 @@ foreach ($diagBtn in @($BtnSaveBugReport, $BtnOpenLogs)) {
     $diagBtn.Add_Click({ $PopDiagnostics.IsOpen = $false })
 }
 
-$CopyLabelTimer = New-Object System.Windows.Threading.DispatcherTimer
-$CopyLabelTimer.Interval = [TimeSpan]::FromMilliseconds(1500)
-$CopyLabelTimer.Add_Tick({
-    $CopyLabelTimer.Stop()
-    $BtnCopyBugReport.Content = "Copy Log for Dev"
-})
-
-# Save Report and Copy Log for Dev: the bar above the log shows each step while the report is made (a few seconds),
-# and the window keeps responding. When another action is using the bar, the report is still made, without the bar,
-# so an action that never finishes can't stop a bug report. These buttons don't go through Invoke-UiAction for the same reason.
+# Save Report: the bar above the log shows each step while the report is made (a few seconds), and the window keeps
+# responding. When another action is using the bar, the report is still made, without the bar, so an action that never
+# finishes can't stop a bug report. The button doesn't go through Invoke-UiAction for the same reason. (Copy Log for Dev,
+# which copied the same report to the clipboard, was removed in 1.2.4: Discord cut its pastes short.)
 $Script:BugReportRunning = $false
 function Invoke-BugReportAction {
     param([scriptblock]$Action)
@@ -23430,24 +25551,6 @@ function Invoke-BugReportAction {
     }
 }
 
-$BtnCopyBugReport.Add_Click({
-    Invoke-BugReportAction {
-        try {
-            $BtnCopyBugReport.Content = "Copying..."
-            $chars = Copy-BugReportToClipboard -FallbackTitle $TxtLogHeader.Text
-            $BtnCopyBugReport.Content = "Copied!"
-            $CopyLabelTimer.Start()
-            Add-Log -Badge "[COPIED] " -Message "Bug report & recent diagnostics copied to clipboard for GS ($chars characters)." -BadgeColor "Green" -NoDiag
-            if ($chars -gt 2000) {
-                Add-Log -Badge "[TIP] " -Message "This report is too long for a single Discord message. Use 'Save Report' and attach the file instead." -BadgeColor "Yellow" -NoDiag
-            }
-        } catch {
-            $BtnCopyBugReport.Content = "Copy Log for Dev"
-            $errCtx = Write-DiagnosticError -Source "REPORT" -Context "Copy bug report" -Target "Clipboard" -ErrorRecord $_ -ForceTrim
-            [void](Show-ZeroHookMessage -Title "ZeroHook error" -Kind Error -Heading "Could not copy the bug report" -Text "$errCtx`n`nTry Save Report instead.")
-        }
-    }
-})
 $BtnSaveBugReport.Add_Click({
     Invoke-BugReportAction {
         try {
@@ -23564,10 +25667,27 @@ $ChkBlockNvTelemetry.Add_Click({ Invoke-UiAction "Toggle NVIDIA telemetry blocki
 $ChkBlockDeepDvc.IsChecked = [bool](Get-BlockDeepDvc)
 if ($ChkBlockDeepDvc.IsChecked -or (Test-DeepDvcInstalled)) { $ChkBlockDeepDvc.Visibility = "Visible" }
 $ChkBlockDeepDvc.Add_Click({ Invoke-UiAction "Toggle RTX Dynamic Vibrance blocking" { Invoke-ToggleDeepDvc } })
+$ChkBlockBonjour.IsChecked = [bool](Get-BlockBonjour)
+if ($ChkBlockBonjour.IsChecked -or @(Find-BonjourNspFiles).Count) { $ChkBlockBonjour.Visibility = "Visible" }
+$ChkBlockBonjour.Add_Click({ Invoke-UiAction "Toggle Bonjour blocking" { Invoke-ToggleBonjour } })
 $ChkBlockAmdSoftware.Add_Click({ Invoke-UiAction "Toggle AMD Software at startup" { Invoke-ToggleAmdSoftware } })
 # Shown, and ticked by default, by Initialize-AmdEventsAtLaunch once the screens have been looked at
 $ChkBlockAmdEvents.IsChecked = [bool](Get-BlockAmdEvents)
 $ChkBlockAmdEvents.Add_Click({ Invoke-UiAction "Toggle AMD External Events Utility" { Invoke-ToggleAmdEvents } })
+
+# --- SHOW ALL APPS ---
+# -ShowAllApps, for testing on a PC without these programs: the options for AMD, NVIDIA and Bonjour are shown, every
+# quick select in the Exclusions List, Restore Selected and Block Selected (Show-ItemPicker), every group and app in the
+# window asking what to keep (Show-KeepChoiceWindow), the RGB protector offer after the first Block Everything
+# (Show-RgbProtectorOffer), Dell's note on Updaters and the NVIDIA app's question on NVIDIA telemetry. They still act
+# only on what is on the PC, so nothing more is blocked or kept. RGB protector, the game launchers and Overlay status
+# list every app anyway. Auto-Run doesn't take the switch.
+if ($ShowAllApps) {
+    foreach ($optionBox in @($ChkBlockAmdSoftware, $ChkBlockAmdOverlay, $ChkBlockAmdEvents, $ChkBlockNvTelemetry, $ChkBlockDeepDvc, $ChkBlockBonjour)) {
+        $optionBox.Visibility = "Visible"
+    }
+    Write-DiagnosticLog -Level "INFO" -Source "APP" -Message "-ShowAllApps: showing the options, quick selects and keep-window groups of programs this PC may not have."
+}
 Update-GameLaunchersButton
 $BtnGameLaunchers.Add_Click({ Invoke-UiAction "Show game launchers" { Show-GameLaunchersWindow } })
 Update-RgbProtectorButton
@@ -24094,6 +26214,9 @@ $Window.Add_ContentRendered({
         try { Show-SignedInAccountNotice } catch { Write-DiagnosticSkip -Source "APP" -Context "Say that ZeroHook runs as another account" -Target "Activity log" -ErrorRecord $_ }
         try { Show-AmdSoftwareDefaultNotice } catch { Write-DiagnosticSkip -Source "AMD" -Context "Say that AMD Software at startup or AMD overlay is on by default" -Target "Activity log" -ErrorRecord $_ }
         try { Show-AmdEventsNotice } catch { Write-DiagnosticSkip -Source "AMD" -Context "Say what ZeroHook did with AMD External Events Utility" -Target "Activity log" -ErrorRecord $_ }
+        if ($ShowAllApps) {
+            Add-Log -Badge "[TEST] " -Message "-ShowAllApps: the options, quick selects and keep-window groups of programs this PC doesn't have are shown too. What isn't on this PC is never blocked or kept." -BadgeColor "Yellow" -NoScroll -NoDiag
+        }
         try { Show-AutoRunOtherAccountsNotice -Task $Script:ScanData.Task -Tasks $launchAutoRunTasks } catch { Write-DiagnosticSkip -Source "APP" -Context "Say that Auto-Run is on for another account only" -Target "Activity log" -ErrorRecord $_ }
         Add-HookLog -Badge "[READY] " -Message "Choose a game from the list, or click 'Pick game window (3s)' and switch to the game. Then click 'Start watching' or 'Scan once'." -BadgeColor "Cyan"
         Write-DiagnosticLog -Level "INFO" -Source "APP" -Message "Window ready $($launchSw.ElapsedMilliseconds)ms after first paint (store games: $(if ($cacheAge -ge 0) { 'from cache' } else { 'scanned' }))."
