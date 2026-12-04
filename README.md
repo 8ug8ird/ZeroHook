@@ -93,7 +93,7 @@ Each test was run without ZeroHook and with it: built-in game benchmarks, a CapF
 | Windows at idle (Ryzen 7 9800X3D, 64 GB) | 6.2 GB less memory in use (-55.9%), 112 fewer processes | GS |
 
 <details>
-<summary><h2>Click to see all 9 benchmarks: screenshots and full tables</h2></summary>
+<summary><h2>$\textcolor{#D97706}{\textsf{Click to see all 9 benchmarks: screenshots and full tables}}$</h2></summary>
 
 Each image shows the same test without ZeroHook (Vanilla, left) and with ZeroHook (right).
 
