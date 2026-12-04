@@ -85,7 +85,7 @@ Each test was run without ZeroHook and with it: built-in game benchmarks, a CapF
 | Assassin's Creed Shadows (4K, RTX 4090) | +8.3% average FPS, +8.1% 1% lows | Reknok |
 | Assassin's Creed Valhalla (4K, RTX 5080) | +7.2% average FPS, +8.2% 1% lows | GS |
 | Assassin's Creed Valhalla (4K, RTX 4090) | +10.1% average FPS, +19.7% 1% lows | Reknok |
-| Avowed (CapFrameX capture) | +4.6% average FPS, +8.3% 1% lows | GS |
+| Avowed (RTX 5080, CapFrameX capture) | +4.6% average FPS, +8.3% 1% lows | GS |
 | Red Dead Redemption 2 (Vulkan, Block Everything only) | +33.7% average FPS | Sofyan |
 | Assassin's Creed Shadows (1440p, RTX 4080, only a few blocks on) | +0.8% average FPS, +4.1% 1% lows | bubthebozo |
 | Windows at idle (16 GB laptop) | 2.4 GB less memory in use (-23.8%) | GS |
@@ -155,11 +155,11 @@ Benchmark by Reknok. 3840x2160, Ultra High, borderless, VSync off. Ryzen 7 9800X
 
 ### Avowed
 
-#### CapFrameX capture, 60 seconds
+#### Ryzen 7 9800X3D + RTX 5080, CapFrameX capture
 
-![Vanilla vs ZeroHook: Avowed, CapFrameX capture, 60 seconds](assets/benchmarks/avowed.jpg)
+![Vanilla vs ZeroHook: Avowed, Ryzen 7 9800X3D + RTX 5080, CapFrameX capture](assets/benchmarks/avowed.jpg)
 
-Benchmark by GS. Captured with CapFrameX, 60 seconds each. The screenshots don't show the PC or the game's settings. Resizable BAR, Windows Game Mode and HAGS on in both runs.
+Benchmark by GS. Captured with CapFrameX, 60 seconds each, on a Ryzen 7 9800X3D, RTX 5080 and 64 GB of RAM (2x32 GB, 6000 MT/s). The game's settings aren't shown. Resizable BAR, Windows Game Mode and HAGS on in both runs.
 
 |                            |  Vanilla | ZeroHook |       Difference |
 |:---------------------------|---------:|---------:|-----------------:|
