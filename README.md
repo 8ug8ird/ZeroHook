@@ -24,7 +24,7 @@
 
 ZeroHook is a free, open-source PowerShell utility for Windows 10 and 11 that finds and blocks third-party overlay DLLs, Vulkan implicit layers, Xbox Game Bar capture, telemetry, and the RGB, motherboard and other vendor software that keeps running in the background while you play. It also shows you, live, which hook DLLs are actually loaded inside a running game or program, explains your PC's crashes and driver errors in plain words, and can add your games to Windows Defender's exclusions.
 
-- **Smoother frame pacing and better 1% lows:** no overlay hooks sitting in your game's frames, and no RGB suite or motherboard app polling your sensors in the background while you play (and yes, your RGB lighting still works with the **RGB protector** setting). In the [benchmarks](#benchmarks) below, 1% lows went up 4-8% and average FPS 1-8%.
+- **Smoother frame pacing and better 1% and 0.1% lows:** no overlay hooks sitting in your game's frames, and no RGB suite or motherboard app polling your sensors in the background while you play (and yes, your RGB lighting still works with the **RGB protector** setting). In the [benchmarks](#benchmarks) below, 1% lows went up 4-8%, 0.1% lows 7-16% and average FPS 1-8%.
 - **More free RAM:** about 1 to 5 GB more at idle on PCs with 16 to 64 GB of RAM. How much you get depends on what's installed (RGB suites, motherboard software, launchers, Widgets, Copilot); see the [benchmarks](#benchmarks).
 - **Less background work for the CPU and GPU:** fewer programs waking up the CPU, and fewer hidden web apps (Microsoft Edge WebView2) using the GPU next to your game. In the [benchmarks](#benchmarks), one PC ran 113 processes at idle instead of 225.
 - **Faster startup:** with fewer services, startup apps and tasks starting with Windows, Windows can start noticeably faster, up to twice as fast. How much depends on what's installed.
@@ -88,10 +88,10 @@ Each test was run without ZeroHook and with it: built-in game benchmarks, a CapF
 
 | Benchmark | With ZeroHook | By |
 |:--|:--|:--|
-| Assassin's Creed Shadows (4K, RTX 4090) | +8.3% average FPS, +8.1% 1% lows | Reknok |
-| Assassin's Creed Valhalla (4K, RTX 5080) | +7.2% average FPS, +8.2% 1% lows | GS |
-| Avowed (RTX 5080, CapFrameX capture) | +4.6% average FPS, +8.3% 1% lows | GS |
-| Assassin's Creed Shadows (1440p, RTX 4080, only a few blocks on) | +0.8% average FPS, +4.1% 1% lows | bubthebozo |
+| Assassin's Creed Shadows (4K, RTX 4090) | +8.3% average FPS, +8.1% 1% lows, +7.3% 0.1% lows | Reknok |
+| Assassin's Creed Valhalla (4K, RTX 5080) | +7.2% average FPS, +8.2% 1% lows, +7.2% 0.1% lows | GS |
+| Avowed (RTX 5080, CapFrameX capture) | +4.6% average FPS, +8.3% 1% lows, +15.6% 0.1% lows | GS |
+| Assassin's Creed Shadows (1440p, RTX 4080, only a few blocks on) | +0.8% average FPS, +4.1% 1% lows, +7.9% 0.1% lows | bubthebozo |
 | Windows at idle (Ryzen 7 9800X3D, 64 GB) | 6.2 GB less memory in use (-55.9%), 112 fewer processes | GS |
 | Windows at idle (16 GB laptop) | 2.4 GB less memory in use (-23.8%) | GS |
 | Windows at idle (32 GB PC) | 5.2 GB less memory in use (-44.8%) | a ZeroHook user |
