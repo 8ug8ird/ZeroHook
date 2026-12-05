@@ -20,6 +20,8 @@
 
 </details>
 
+---
+
 ZeroHook is a free, open-source PowerShell utility for Windows 10 and 11 that finds and blocks third-party overlay DLLs, Vulkan implicit layers, Xbox Game Bar capture, telemetry, and the RGB, motherboard and other vendor software that keeps running in the background while you play. It also shows you, live, which hook DLLs are actually loaded inside a running game or program, explains your PC's crashes and driver errors in plain words, and can add your games to Windows Defender's exclusions.
 
 - **Smoother frame pacing and better 1% lows:** no overlay hooks sitting in your game's frames, and no RGB suite or motherboard app polling your sensors in the background while you play (and yes, your RGB lighting still works with the **RGB protector** setting). In the [benchmarks](#benchmarks) below, 1% lows went up 4-20% and average FPS 1-10%.
