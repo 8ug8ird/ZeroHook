@@ -90,6 +90,7 @@ Each test was run without ZeroHook and with it: built-in game benchmarks, a CapF
 |:--|:--|:--|
 | Assassin's Creed Shadows (4K, RTX 4090) | +8.3% average FPS, +8.1% 1% lows, +7.3% 0.1% lows | Reknok |
 | Assassin's Creed Valhalla (4K, RTX 5080) | +7.2% average FPS, +8.2% 1% lows, +7.2% 0.1% lows | GS |
+| Shadow of the Tomb Raider (4K, RTX 5080) | +5.6% average FPS, +4.5% GPU 95% FPS | GS |
 | Avowed (RTX 5080, CapFrameX capture) | +4.6% average FPS, +8.3% 1% lows, +15.6% 0.1% lows | GS |
 | Assassin's Creed Shadows (1440p, RTX 4080, only a few blocks on) | +0.8% average FPS, +4.1% 1% lows, +7.9% 0.1% lows | bubthebozo |
 | Windows at idle (Ryzen 7 9800X3D, 64 GB) | 6.2 GB less memory in use (-55.9%), 112 fewer processes | GS |
@@ -97,7 +98,7 @@ Each test was run without ZeroHook and with it: built-in game benchmarks, a CapF
 | Windows at idle (32 GB PC) | 5.2 GB less memory in use (-44.8%) | a ZeroHook user |
 
 <details>
-<summary><h2>$\textcolor{#D97706}{\textsf{Click to see all 7 benchmarks: screenshots and full tables}}$</h2></summary>
+<summary><h2>$\textcolor{#D97706}{\textsf{Click to see all 8 benchmarks: screenshots and full tables}}$</h2></summary>
 
 Each image shows the same test without ZeroHook (Vanilla, left) and with ZeroHook (right).
 
@@ -139,6 +140,26 @@ Benchmark by GS. 3840x2160, Ultra High, borderless, VSync off. The shader cache 
 | CPU frame time (avg / min / max) | 8 / 3 / 15 ms | 8 / 3 / 15 ms |        same |
 | GPU frame time (avg / min / max) | 8 / 7 / 10 ms | 7 / 7 / 10 ms |   avg -1 ms |
 | VRAM used                        |      6,684 MB |      6,684 MB |        same |
+
+### Shadow of the Tomb Raider
+
+#### Ryzen 7 9800X3D + RTX 5080, 4K
+
+![Vanilla vs ZeroHook: Shadow of the Tomb Raider, Ryzen 7 9800X3D + RTX 5080, 4K](assets/benchmarks/shadow-of-the-tomb-raider-9800x3d-rtx5080-2160p.jpg)
+
+Benchmark by GS. 3840x2160, DirectX 12, Custom preset, DLSS Quality, borderless fullscreen, VSync off, HDR on. Ryzen 7 9800X3D, RTX 5080 (driver 621.35), Windows 11.
+
+|                                        |               Vanilla |              ZeroHook |                                                         Difference |
+|:---------------------------------------|----------------------:|----------------------:|-------------------------------------------------------------------:|
+| Average FPS                            |                   125 |                   132 |                                                         +7 (+5.6%) |
+| GPU 95% FPS                            |                   110 |                   115 |                                                         +5 (+4.5%) |
+| GPU Min FPS                            |                   108 |                   113 |                                                         +5 (+4.6%) |
+| GPU Max FPS                            |                   175 |                   190 |                                                        +15 (+8.6%) |
+| GPU Average FPS                        |                   126 |                   133 |                                                         +7 (+5.6%) |
+| CPU Game FPS (avg / 95% / min / max)   | 401 / 290 / 275 / 548 | 409 / 301 / 290 / 552 |   avg +8 (+2.0%), 95% +11 (+3.8%), min +15 (+5.5%), max +4 (+0.7%) |
+| CPU Render FPS (avg / 95% / min / max) | 345 / 229 / 215 / 647 | 353 / 219 / 200 / 723 | avg +8 (+2.3%), 95% -10 (-4.4%), min -15 (-7.0%), max +76 (+11.7%) |
+| Frames rendered                        |                19,471 |                20,742 |                                                     +1,271 (+6.5%) |
+| GPU Bound                              |                  100% |                  100% |                                                               same |
 
 ### Avowed
 
