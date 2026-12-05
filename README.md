@@ -22,6 +22,20 @@
 
 ---
 
+## Quick Start
+
+Open **PowerShell as Administrator** and run:
+
+```powershell
+$p = "$env:TEMP\ZeroHook.ps1"; irm "https://github.com/GS-ZeroHook/ZeroHook/releases/latest/download/ZeroHook.ps1" -OutFile $p; powershell -NoProfile -ExecutionPolicy Bypass -File $p
+```
+
+To open it again later, pin it to the taskbar or tick **Start menu shortcut** at the bottom of the window. Both keep working after the file in Temp is gone and ask for admin rights with one UAC prompt.
+
+Prefer a portable app? Download **`ZeroHook.exe`** from the [Releases](../../releases) page.
+
+---
+
 ZeroHook is a free, open-source PowerShell utility for Windows 10 and 11 that finds and blocks third-party overlay DLLs, Vulkan implicit layers, Xbox Game Bar capture, telemetry, and the RGB, motherboard and other vendor software that keeps running in the background while you play. It also shows you, live, which hook DLLs are actually loaded inside a running game or program, explains your PC's crashes and driver errors in plain words, and can add your games to Windows Defender's exclusions.
 
 - **Smoother frame pacing and better 1% and 0.1% lows:** no overlay hooks sitting in your game's frames, and no RGB suite or motherboard app polling your sensors in the background while you play (and yes, your RGB lighting still works with the **RGB protector** setting). In the [benchmarks](#benchmarks) below, 1% lows went up 4-8%, 0.1% lows 7-16% and average FPS 1-8%.
@@ -55,20 +69,6 @@ Every one of them is listed in [What ZeroHook Blocks](#what-zerohook-blocks), wi
 
 ---
 
-## Quick Start
-
-Open **PowerShell as Administrator** and run:
-
-```powershell
-$p = "$env:TEMP\ZeroHook.ps1"; irm "https://github.com/GS-ZeroHook/ZeroHook/releases/latest/download/ZeroHook.ps1" -OutFile $p; powershell -NoProfile -ExecutionPolicy Bypass -File $p
-```
-
-To open it again later, pin it to the taskbar or tick **Start menu shortcut** at the bottom of the window. Both keep working after the file in Temp is gone and ask for admin rights with one UAC prompt.
-
-Prefer a portable app? Download **`ZeroHook.exe`** from the [Releases](../../releases) page.
-
----
-
 ## First Run
 
 1. Tick every option in the **Block** row under the buttons, then click **Block Everything** *(recommended)*. It blocks overlay hooks, vendor services, startup apps and background tasks in one go, plus everything the options cover. The first time, it asks which overlays and apps you want to keep (the Steam and Discord overlays, the NVIDIA app, RivaTuner (RTSS), RGB software and more; in a group with several apps, just the ones you use); each one you keep costs some 1% lows. On the very first launch, ZeroHook suggests this in a short welcome window. **NVIDIA telemetry** is fine to tick as long as you don't need to open the NVIDIA app: while it's ticked, the app shows an error instead of opening. Untick it in ZeroHook to open the app again.
@@ -92,7 +92,7 @@ Each test was run without ZeroHook and with it: built-in game benchmarks, a CapF
 | Assassin's Creed Valhalla (4K, RTX 5080) | +7.2% average FPS, +8.2% 1% lows, +7.2% 0.1% lows | GS |
 | Shadow of the Tomb Raider (4K, RTX 5080) | +5.6% average FPS, +4.5% GPU 95% FPS | GS |
 | Avowed (RTX 5080, CapFrameX capture) | +4.6% average FPS, +8.3% 1% lows, +15.6% 0.1% lows | GS |
-| Assassin's Creed Shadows (1440p, RTX 4080, only a few blocks on) | +0.8% average FPS, +4.1% 1% lows, +7.9% 0.1% lows | bubthebozo |
+| Assassin's Creed Shadows (1440p, RTX 4080, $\textcolor{#D97706}{\textsf{only a few blocks on}}$) | +0.8% average FPS, +4.1% 1% lows, +7.9% 0.1% lows | bubthebozo |
 | Windows at idle (Ryzen 7 9800X3D, 64 GB) | 6.2 GB less memory in use (-55.9%), 112 fewer processes | GS |
 | Windows at idle (16 GB laptop) | 2.4 GB less memory in use (-23.8%) | GS |
 | Windows at idle (32 GB PC) | 5.2 GB less memory in use (-44.8%) | a ZeroHook user |
@@ -180,7 +180,7 @@ Benchmark by GS. Captured with CapFrameX, 60 seconds each, on a Ryzen 7 9800X3D,
 | PC latency                 |  43.7 ms |  41.6 ms |  -2.1 ms (-4.8%) |
 | VRAM used (average)        | 11.35 GB | 10.78 GB | -0.57 GB (-5.0%) |
 
-### Assassin's Creed Shadows, with only a few of ZeroHook's blocks on
+### Assassin's Creed Shadows, $\textcolor{#D97706}{\textsf{with only a few of ZeroHook's blocks on}}$
 
 #### Ryzen 7 5800X3D + RTX 4080, 1440p
 
