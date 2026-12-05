@@ -1560,7 +1560,7 @@ $RgbProtectorProfiles = [ordered]@{
                      Processes = @("ArmouryCrate"); Exes = @(); Args = ""; Wait = 30; NoLaunch = $true; Tested = $true }
     "OPENRGB"   = @{ Name = "OpenRGB"; Match = "openrgb"; Processes = @("OpenRGB");
                      Exes = @("$env:ProgramFiles\OpenRGB\OpenRGB.exe", "${env:ProgramFiles(x86)}\OpenRGB\OpenRGB.exe", "$UserLocalAppData\Programs\OpenRGB\OpenRGB.exe");
-                     Args = "--startminimized"; Wait = 20; NoLaunch = $false }
+                     Args = "--startminimized"; Wait = 20; NoLaunch = $false; Tested = $true }
     # MSI's LEDKeeper2 is started at sign-in by MSI's own task ("MSI Task Host - LEDKeeper2_Host") and stays running.
     # Block Everything turns that task off like any other startup item. AdoptRunning: if it is already running
     # (the first sign-in before the task was blocked), it is closed instead of being skipped.
