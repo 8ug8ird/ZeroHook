@@ -36,18 +36,11 @@ jobs:
           }
           Write-Host "Building ZeroHook $expected"
 
-      - name: Install PS2EXE
-        shell: powershell
-        run: |
-          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null
-          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-          Install-Module ps2exe -Scope CurrentUser -Force
-
       - name: Build ZeroHook.exe
         shell: powershell
         run: |
           New-Item -ItemType Directory -Path out -Force | Out-Null
-          .\Build-ZeroHook.ps1 -OutputFile (Join-Path $PWD 'out\ZeroHook.exe')
+          .\Build-ZeroHook.ps1 -OutputFile (Join-Path $PWD 'out\ZeroHook.exe') -RequireRoslyn
 
       - name: Upload the unsigned exe
         id: upload-unsigned
