@@ -16,7 +16,7 @@ param(
     [switch]$DebugLog,
     # Started by 'Test now' in the RGB protector window: applies the RGB apps once, writes the result, exits
     [switch]$RgbTest,
-    # Started by ZeroHook_LauncherReapply 20s after Steam, Epic or GOG Galaxy starts: re-applies their overlay/Vulkan blocks, then exits
+    # Started by ZeroHook_LauncherReapply 20s after Steam, Epic, GOG Galaxy or Discord starts: re-applies their overlay/Vulkan blocks, then exits
     [switch]$ReapplyLaunchers,
     # Testing only: shows the first-launch welcome window even if ZeroHook was used before
     [switch]$ShowWelcome,
@@ -242,7 +242,7 @@ if (($AutoBlock -or $ReapplyLaunchers) -and $DataDir) {
 $TaskName = "ZeroHook_AutoBlock"
 $LauncherReapplyTaskName = "ZeroHook_LauncherReapply"
 $LegacySteamReapplyTaskName = "ZeroHook_SteamReapply"
-$LauncherReapplyTaskDescription = "ZeroHook Auto-Run: re-applies Steam, Epic and GOG Galaxy overlay and Vulkan layer blocks 20 seconds after they start."
+$LauncherReapplyTaskDescription = "ZeroHook Auto-Run: re-applies Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks 20 seconds after they start."
 # Process Creation audit subcategory GUID (language-independent; emits Security Event ID 4688 for launcher starts)
 $ProcessCreationAuditGuid = "{0CCE922B-69AE-11D9-BED3-505054503030}"
 
@@ -512,6 +512,8 @@ $LauncherProcesses = @(
     "GameBar", "GameBarFTServer",
     # AMD Ryzen Master left open: it keeps reading the CPU's sensors through its driver while it runs
     "AMD Ryzen Master",
+    # MSI Afterburner left open: shown only, never blocked, to warn about GPU Power percent sensor polling
+    "MSIAfterburner",
     # Windows Widgets board and its news feed, still running when Windows doesn't let ZeroHook turn Widgets off
     "WidgetBoard", "MicrosoftStartFeedProvider"
 )
@@ -540,6 +542,7 @@ $BaseSearchPaths = @(
     "$env:ProgramFiles\obs-studio",
     "$env:ProgramFiles\Streamlabs OBS",
     "$env:ProgramData\obs-studio-hook",
+    "$UserLocalAppData\Medal",
     "${env:ProgramFiles(x86)}\RivaTuner Statistics Server",
     "$env:ProgramFiles\NVIDIA Corporation",
     "$env:ProgramData\NVIDIA Corporation",
@@ -581,6 +584,8 @@ $TargetDLLs = @(
     "ow-obs-vulkan32.dll", "ow-obs-vulkan64.dll",
     "graphics-hook32.dll", "graphics-hook64.dll",
     "obs-vulkan32.dll", "obs-vulkan64.dll",
+    "medal-hook32.dll", "medal-hook64.dll",
+    "medal-vulkan32.dll", "medal-vulkan64.dll", "medal-vulkan64-v2.dll",
     "RTSSHooks.dll", "RTSSHooks64.dll",
     "RTSSVkLayer32.dll", "RTSSVkLayer64.dll",
     "nvspcap.dll", "nvspcap64.dll", "amddvr64.dll",
@@ -636,6 +641,12 @@ $LiveHookMap = @{
     "graphics-hook64.dll"                      = "OBS"
     "obs-vulkan32.dll"                         = "OBS"
     "obs-vulkan64.dll"                         = "OBS"
+
+    "medal-hook32.dll"                         = "Medal"
+    "medal-hook64.dll"                         = "Medal"
+    "medal-vulkan32.dll"                       = "Medal"
+    "medal-vulkan64.dll"                       = "Medal"
+    "medal-vulkan64-v2.dll"                    = "Medal"
 
     "rtsshooks.dll"                            = "RTSS"
     "rtsshooks64.dll"                          = "RTSS"
@@ -765,6 +776,7 @@ $OverlayHookCategories = @(
     "GOG",
     "Overwolf",
     "OBS",
+    "Medal",
     "RTSS",
     "NVIDIA",
     "AMD",
@@ -1141,6 +1153,12 @@ $LiveHookFeatures = [ordered]@{
         Cost    = "Game Capture source will go blank during capture/streaming."
         Restart = "Close OBS normally if needed, then restart the game."
     }
+    Medal = @{
+        Label   = "Medal Game Capture / Overlay"
+        Off     = "In Medal > Settings > Overlay, disable the in-game overlay, or close Medal before starting the game."
+        Cost    = "Medal clipping and in-game overlay stop working while blocked."
+        Restart = "Restart the game after changing Medal settings or blocking its hooks."
+    }
     RTSS = @{
         Label   = "RivaTuner Statistics Server (RTSS)"
         Off     = "Open RTSS, select/add the game executable, and set Application detection level to None."
@@ -1342,7 +1360,7 @@ $Script:ExcludedScanDirs = $null
 # registry value names the program folder (C:\Program Files\EVGA\Precision X1) instead of a .json file, and the
 # Vulkan loader then loads every .json file in that folder. Uninstalling Precision X1 can leave the value behind;
 # blocked, the loader no longer looks in the folder.
-$BlockedLayerKeywords = @("steam", "discord", "epic", "eos", "obs", "overwolf", "rtss", "rivatuner", "razer", "galaxy_overlay", "precision x1")
+$BlockedLayerKeywords = @("steam", "discord", "epic", "eos", "obs", "medal", "overwolf", "rtss", "rivatuner", "razer", "galaxy_overlay", "precision x1")
 # Still matched against the whole path: Overwolf's manifests (ow-graphics-vulkan64.json, ow-vulkan-overlay64.json)
 # don't carry its name, and Precision X1's value is its folder
 $BlockedLayerPathKeywords = @("overwolf", "precision x1")
@@ -1352,7 +1370,8 @@ $TargetServicePatterns = @(
     "Kingston*", "FuryCtrl*", "FURYcontroller*", "FURY_controller*", "KCCService*",
     "SamsungMagician*", "Samsung Magician*",
     # ROG Live Service: Armoury Crate's service, named with spaces ("ROGLiveService*" never matched it). Kept on a ROG Ally (see ROG ALLY).
-    "ArmouryCrate*", "AsusCertService", "ASUS*", "LightingService*", "ROGLiveService*", "ROG Live Service*", "Aac3572MbHal*",
+    # GameSDK Service: Armoury Crate's in-game RGB sync service; SONiXDDRService: ASUS Aura DDR RAM lighting plugin (Aac_SnDDR).
+    "ArmouryCrate*", "AsusCertService", "ASUS*", "LightingService*", "ROGLiveService*", "ROG Live Service*", "Aac3572MbHal*", "GameSDK Service", "SONiXDDRService",
     "Corsair*", "iCUE*",
     "Gigabyte*", "GBT_*", "RGBFusion*", "SelLed*",
     "ASRock*", "AsrPolychrome*",
@@ -1369,7 +1388,9 @@ $TargetServicePatterns = @(
     # HP laptop helpers for the myHP / HP Support apps, recovery and HP Print and Scan Doctor (HPPrintScanDoctorService,
     # and HPAppPrintScanDoctorService for its newer version, whose Printer Health Monitor tasks match 'hp print scan doctor')
     "HPAppHelperCap", "HPDiagsCap", "HPNetworkCap", "HPSysInfoCap", "HP Comm Recover", "HPPrintScanDoctorService",
-    "HPAppPrintScanDoctorService"
+    "HPAppPrintScanDoctorService",
+    # AOC G-Menu (Portrait Displays): monitor OSD, Light FX RGB and macro companion service
+    "AOCDTAOCGMenuService"
 )
 
 # --- AI ASSISTANT SERVICES (OPT-IN) ---
@@ -1486,8 +1507,8 @@ $PackagedStartupApps = @(
 
 # --- GAME LAUNCHERS AT STARTUP (OPT-IN, PER LAUNCHER) ---
 # The user picks which launchers may not start with Windows ('Game launchers' button). Games open their
-# launcher when needed, so nothing breaks. With Auto-Run on, ZeroHook_LauncherReapply turns Steam, Epic
-# and GOG Galaxy overlay and Vulkan layers off again 20s after they start, so Steam no longer needs to
+# launcher when needed, so nothing breaks. With Auto-Run on, ZeroHook_LauncherReapply turns Steam, Epic,
+# GOG Galaxy and Discord overlay and Vulkan layers off again 20s after they start, so Steam no longer needs to
 # start with Windows. Keys from $GameLauncherProfiles blocked by default (none).
 $DefaultBlockedGameLaunchers = @()
 
@@ -1556,7 +1577,7 @@ $RgbProtectorProfiles = [ordered]@{
                      Exes = @("$env:ProgramFiles\Corsair\Corsair iCUE5 Software\iCUE.exe", "$env:ProgramFiles\Corsair\CORSAIR iCUE 4 Software\iCUE.exe",
                               "${env:ProgramFiles(x86)}\Corsair\CORSAIR iCUE Software\iCUE.exe"); Args = ""; Wait = 45; NoLaunch = $false }
     "ARMOURY"   = @{ Name = "ASUS Armoury Crate / Aura"; Match = "armourycrate|armoury crate|lightingservice|aac3572|(?<![a-z])aura(?![a-z])";
-                     HelperServices = @("asComSvc", "AsusCertService");
+                     HelperServices = @("asComSvc", "AsusCertService", "SONiXDDRService");
                      Processes = @("ArmouryCrate"); Exes = @(); Args = ""; Wait = 30; NoLaunch = $true; Tested = $true }
     "OPENRGB"   = @{ Name = "OpenRGB"; Match = "openrgb"; Processes = @("OpenRGB");
                      Exes = @("$env:ProgramFiles\OpenRGB\OpenRGB.exe", "${env:ProgramFiles(x86)}\OpenRGB\OpenRGB.exe", "$UserLocalAppData\Programs\OpenRGB\OpenRGB.exe");
@@ -1878,7 +1899,9 @@ $OptionalBlockCategories = [ordered]@{
                      # Command | Update and SupportAssist share, which checks for and installs Dell's driver, BIOS and app
                      # updates in the background (about 60 MB while it runs). Those apps need it running, so the Updaters
                      # note says to untick the option before using them.
-                     "DellClientManagementService")
+                     "DellClientManagementService",
+                     # EaseUS background update notification service (ensserver.exe)
+                     "EaseUS UPDATE SERVICE")
         Run      = @("GoogleUpdaterTaskUser*", "*\GoogleUpdater\*\updater.exe*",
                      "BrotherSoftwareUpdateNotification", "*\Brother\SoftwareUpdateNotification\*",
                      "CometUpdaterTaskUser*",
@@ -1892,7 +1915,10 @@ $OptionalBlockCategories = [ordered]@{
                      "SunJavaUpdateSched", "*\Java\Java Update\jusched.exe*",
                      # HidHide's updater (Nefarius' vicius, named <publisher>_<product>_Updater): checks for a new HidHide
                      # version at every sign-in and once a day. HidHide keeps working; a new version can still be installed by hand.
-                     "nefarius_*_Updater", "*\Nefarius Software Solutions\*_Updater.exe*")
+                     "nefarius_*_Updater", "*\Nefarius Software Solutions\*_Updater.exe*",
+                     # Gaijin.Net Updater (gjagent.exe): background P2P updater for War Thunder / Enlisted / Crossout.
+                     # Games still update normally through the launcher or Steam.
+                     "Gaijin.Net Updater", "*\Gaijin\*\gjagent.exe*")
         # \MicrosoftEdgeUpdate*: Edge Update's tasks, including MicrosoftEdgeUpdateBrowserReplacementTask, which runs Edge's updater at every boot
         Tasks    = @("\MicrosoftEdgeUpdate*", "\GoogleSystem\GoogleUpdater\*", "\GoogleUser\GoogleUpdater\*",
                      "\GoogleUpdateTask*", "\Mozilla\Firefox Background Update*", "\Opera GX scheduled*", "\Opera scheduled*",
@@ -1925,7 +1951,9 @@ $OptionalBlockCategories = [ordered]@{
                      "\FxSound\Update", "\GyazoUpdateTask*",
                      # Alienware Command Center's weekly automatic update (InstallShield's IMSilentUpdate.exe for its Install
                      # Manager). AWCC still updates from its settings page, Alienware Update / SupportAssist or Dell's installer.
-                     "\AWCC\Update")
+                     "\AWCC\Update",
+                     # Nefarius VirtualPad Driver Runtime updater task (driver service itself stays untouched)
+                     "\NefariusVirtualPadDriverServiceUpdater*")
     }
     WINDOWS = @{
         Label    = "Block Windows extras"
@@ -2115,7 +2143,7 @@ $StartupUtilityKeywords = @(
     # Google Drive for desktop: its startup entry GoogleDriveFS, in Program Files\Google\Drive File Stream
     "googledrivefs", "drive file stream",
     "vgn hub", "vgnhub", "atk hub", "atkhub",
-    "bluestacks services", "bluestacksservices",
+    "bluestacks services", "bluestacksservices", "bluestackshelper",
     # MuseHub (Muse Group's store for Muse Sounds, MuseScore and Audacity add-ons): its tray app starts with Windows from
     # the all-users Run key and stays in memory (about 110 MB). It only needs to run to install or update; installed
     # sounds work without it. Its services are left alone.
@@ -2134,6 +2162,8 @@ $StartupUtilityKeywords = @(
     # LG Monitor App Installer: Windows installs it by itself when an LG monitor is plugged in (the monitor's Store app),
     # and it starts from the Startup folder and shows McAfee ads. Block background updaters stops new installs.
     "lg monitor app installer",
+    # AOC G-Menu (Portrait Displays): monitor OSD, Light FX RGB and macro companion app (DisplayTune.exe)
+    "aoc g-menu", "displaytune",
     # XboxStat: part of Microsoft Xbox 360 Accessories (2009). It starts with Windows from the all-users Run key
     # (XboxStat.exe silentrun) only to show controller status. Windows 10 and 11 don't need it for Xbox controllers,
     # and it is known to end itself at sign-in (0x40000015). Listed under XBOX; the Exclusions List keeps it.
@@ -2230,7 +2260,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.2.5"
+$AppVersion             = "1.2.6"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -2254,6 +2284,25 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.2.6"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "Medal.tv overlay and capture blocking: Block Everything and Block Overlay Hooks Only now block Medal's five hook DLLs (medal-hook32.dll, medal-hook64.dll, medal-vulkan32.dll, medal-vulkan64.dll, medal-vulkan64-v2.dll) and its Vulkan implicit layers, Live DLL Hooks detects them, and Exclusions List entries survive Medal updates across versioned folders. Medal is also included under Recording & streaming in quick selects and the first-run Keep window.",
+                "Auto-Run launcher re-apply now covers Discord (Discord, DiscordPTB and DiscordCanary via Update.exe) alongside Steam, Epic Games / EOS and GOG Galaxy: ZeroHook_LauncherReapply re-applies Discord's overlay DLL blocks and Vulkan implicit layers 20 seconds after Discord starts or self-updates, respecting your Exclusions List. Existing tasks upgrade automatically the next time you open ZeroHook.",
+                "New default items: ASUS GameSDK Service (Aura in-game RGB sync) and SONiXDDRService (ASUS Aura DDR RAM RGB plugin; RGB protector also starts and stops it cleanly around LightingService for ASUS Armoury Crate / Aura), AOC G-Menu (AOCDTAOCGMenuService and AOC G-Menu / DisplayTune startup entries and tasks, grouped under AOC in RGB & peripherals), and BlueStacks' BlueStacksHelper scheduled task (\BlueStacksHelper_nxt).",
+                "Block: Updaters now also covers EaseUS UPDATE SERVICE, Gaijin.Net Updater (gjagent.exe) and NefariusVirtualPadDriverServiceUpdater."
+            )
+            "Improved" = @(
+                "RGB protector: OpenRGB is now marked as tested, after a user confirmed it works, and '(experimental)' was removed from the main window's RGB protector button.",
+                "Windows tweaks: the three tweaks that require a restart (Fault Tolerant Heap, MMCSS and NIC power-saving) now highlight 'needs restart' in yellow, show a live yellow reminder at the bottom whenever you toggle one of them, and show a 'Restart your PC' notice after Save when any of them changed.",
+                "Discord Clips tip: when Discord is running, the activity log now shows a tip under DISCORD to keep Clips off (Settings > Clips > Enable Clipping), plus a new 'Discord settings worth turning off' card in Guide > Tips & files explaining why Clips captures games through Windows Graphics Capture even while Discord's overlay DLLs are blocked.",
+                "MSI Afterburner & hardware monitoring tip: MSI Afterburner is now listed under MSI AFTERBURNER when running (never blocked) with a tip to turn off GPU Power percent polling (untick the checkmark to the left of Power percent in Settings > Monitoring, not just Show in On-Screen Display), plus a new 'MSI Afterburner & hardware monitoring' card in Guide > Tips & files covering Power percent vs Power (W), Afterburner's built-in Show profiler panel, closing Afterburner when you don't need an OSD or custom fan curve, and HWiNFO's GPU Power sensors.",
+                "First-run Keep window and quick selects: clarified Controller software (and Controller / gamepad tooltips) to note that it only covers DualSense/controller tools and that Steam Input for PlayStation, Switch and other non-Xbox controllers in Steam games uses the Steam overlay option."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.2.5"
         Date     = "December 2026"
@@ -4698,6 +4747,8 @@ $AppFolderSources = @(
     @{ Group = "OBS / STREAMLABS"; Uninstall = '^OBS Studio$|^Streamlabs (OBS|Desktop)'; Layer = '(?<![a-z])obs(?![a-z])'
        Processes = @{ "obs64" = 2; "obs32" = 2; "Streamlabs OBS" = 0 }
        Registry = @(@{ Path = "HKLM:\SOFTWARE\OBS Studio"; Names = @("(default)") }) },
+    @{ Group = "MEDAL"; Uninstall = '^Medal$'; Layer = '(?<![a-z])medal(?![a-z])'
+       Processes = @{ "Medal" = 1; "MedalEncoder" = 1 } },
     @{ Group = "RTSS / RIVATUNER"; Uninstall = 'RivaTuner Statistics Server'; Layer = 'rtss|rivatuner'; LayerRootMarker = "RTSS.exe"
        Processes = @{ "RTSS" = 0; "RTSSHooksLoader64" = 0 } }
 )
@@ -5110,7 +5161,7 @@ function Get-AppGroupName {
     if ($s -match "(?<![a-z])sysmain(?![a-z])|superfetch|\\power efficiency diagnostics\\analyzesystem") { return "WINDOWS TWEAKS" }
     if ($s -match "diagtrack|mapsbroker|downloaded maps manager|(?<![a-z])widgetboard|microsoftstartfeedprovider|compatibility appraiser|programdataupdater|customer experience improvement|\\feedback\\siuf|\\flighting\\featureconfig\\usagedatareporting|\\autochk\\proxy|diskdiagnosticdatacollector|\\softlanding\\") { return "WINDOWS" }
     if ($s -match "googleuserpeh|platform_experience_helper|default browser agent|officetelemetryagent|office performance monitor|operfmon|office clicktorun service monitor|(?<![a-z])nvtmrep|hptouchpointanalytics|autodesk cer|cer_service|consent manager launcher|(?<![a-z])af_(counter|uuid)_|(?<![a-z])auep|startauep|amdinstalluep|udcservice|universal device client|\\lenovo\\udc\\|ijplm|extended survey program") { return "TELEMETRY" }
-    if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|zen background update|vivaldiupdatecheck|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|bravesoftware update|braveupdatecore|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller|nefarius_[a-z0-9]+_updater|hidhide_updater|fxsound\\update|gyazoupdatetask|cloudflarewarpupdater|warp-updater|dellclientmanagementservice|dell client management service|\\awcc\\update(?![a-z])") { return "BACKGROUND UPDATERS" }
+    if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|zen background update|vivaldiupdatecheck|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|bravesoftware update|braveupdatecore|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller|nefarius_[a-z0-9]+_updater|hidhide_updater|nefariusvirtualpaddriverserviceupdater|fxsound\\update|gyazoupdatetask|cloudflarewarpupdater|warp-updater|dellclientmanagementservice|dell client management service|\\awcc\\update(?![a-z])|easeus update service|gaijin\.net updater|gjagent\.exe") { return "BACKGROUND UPDATERS" }
     if ($s -match "(?<![a-z])gemini(?![a-z])") { return "GEMINI" }
     if ($s -match "microsoft\.copilot_|microsoft copilot \(store app") { return "COPILOT" }
     # Microsoft Teams' startup task. Checked before STEAM, because its package name (MSTeams) contains "steam".
@@ -5137,7 +5188,9 @@ function Get-AppGroupName {
     if ($s -match "(?<![a-z])gog(?![a-z])|galaxy") { return "GOG GALAXY" }
     if ($s -match "overwolf|(?<![a-z])ow(client|explorer|utils|-)[a-z0-9_-]*\.dll") { return "OVERWOLF" }
     if ($s -match "(?<![a-z])obs(?![a-z])|streamlabs|graphics-hook") { return "OBS / STREAMLABS" }
+    if ($s -match "(?<![a-z])medal(?![a-z])|medal-hook|medal-vulkan") { return "MEDAL" }
     if ($s -match "rtss|rivatuner") { return "RTSS / RIVATUNER" }
+    if ($s -match "msiafterburner|afterburner") { return "MSI AFTERBURNER" }
     # EVGA Precision X1's Vulkan layer: its registry value names the program folder (see $BlockedLayerKeywords)
     if ($s -match "precision ?x1") { return "EVGA PRECISION X1" }
     if ($s -match "nvidia|nvspcap") { return "NVIDIA" }
@@ -5147,10 +5200,11 @@ function Get-AppGroupName {
     if ($s -match "microsoftedgeautolaunch") { return "MICROSOFT EDGE" }
     if ($s -match "googlechromeautolaunch") { return "GOOGLE CHROME" }
     if ($s -match "lg monitor app installer") { return "LG MONITOR APP" }
+    if ($s -match "aoc g-menu|aocdtaocgmenuservice|displaytune") { return "AOC" }
     if ($s -match "razer|synapse|cortex") { return "RAZER" }
     if ($s -match "sony|dualsense|ps5controller") { return "SONY / DUALSENSE" }
     if ($s -match "(?<![a-z])msi(?![a-z])|msicenter|mystic|dragon center|lightkeeper|voicecontrolservice|gamingintelligence|monitormicrokey|weatherdetector|osdappautostartup|osdpopuphandler|windowdetector") { return "MSI" }
-    if ($s -match "asus|armoury|aura|rog live|asuscert|lightingservice|aac3572") { return "ASUS" }
+    if ($s -match "asus|armoury|aura|rog live|asuscert|lightingservice|aac3572|gamesdk|sonixddr|aac_snddr") { return "ASUS" }
     if ($s -match "corsair|icue") { return "CORSAIR" }
     if ($s -match "gigabyte|gbt_|rgbfusion|easytune|selled|gbtecservice|oleddisplayservice") { return "GIGABYTE" }
     if ($s -match "asrock|polychrome") { return "ASROCK" }
@@ -5781,6 +5835,10 @@ function Get-ExclusionKey {
         $key = $key -replace '\\app-\d+(\.\d+)+\\', '\app-*\'
         $key = $key -replace '\\\d+(\.\d+){2,}(-\d+)?\\', '\*\'
         $key = $key -replace '\\discord_hook\\[0-9a-f]{8,}\\', '\discord_hook\*\'
+        $key = $key -replace '\\recorder-\d+(\.\d+)+\\', '\recorder-*\'
+    }
+    if ($key.StartsWith("dll|") -or $key.StartsWith("vulkan|")) {
+        $key = $key -replace '\\medalhook_vulkan_\d+\\', '\medalhook_vulkan_*\'
     }
     # An item read from another account's registry (HKU:\<SID>: see WHOSE ACCOUNT, and runs under SYSTEM) compares
     # like the account's own (HKCU), which is how the list is saved
@@ -12864,8 +12922,8 @@ function Find-SteamExePath {
     return ""
 }
 
-# Discovers installed Steam, Epic Games / Epic Online Services, and GOG Galaxy executables (for Event 4688 triggers)
-# and their overlay DLL folders (for fast targeted re-apply without scanning game libraries).
+# Discovers installed Steam, Epic Games / Epic Online Services, GOG Galaxy and Discord executables (for Event 4688
+# triggers) and their overlay DLL folders (for fast targeted re-apply without scanning game libraries).
 function Find-LauncherReapplyTargets {
     $exePaths = New-Object 'System.Collections.Generic.List[string]'
     $exeSeen  = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
@@ -12875,6 +12933,8 @@ function Find-LauncherReapplyTargets {
     $epicDirSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $gogDirs  = New-Object 'System.Collections.Generic.List[string]'
     $gogDirSeen  = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $discordDirs = New-Object 'System.Collections.Generic.List[string]'
+    $discordDirSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
     $addExe = {
         param([string]$Path)
@@ -12976,6 +13036,26 @@ function Find-LauncherReapplyTargets {
         } catch { }
     }
 
+    $discordCandidateRoots = New-Object 'System.Collections.Generic.List[string]'
+    $localAppRoots = New-Object 'System.Collections.Generic.List[string]'
+    if ($UserLocalAppData) { [void]$localAppRoots.Add($UserLocalAppData) }
+    if ($env:LOCALAPPDATA) { [void]$localAppRoots.Add($env:LOCALAPPDATA) }
+    if ($Script:OwnDataDir -and ($Script:OwnDataDir -match '(?i)^(.+\\AppData\\Local)\\ZeroHook$')) {
+        [void]$localAppRoots.Add($Matches[1])
+    }
+    foreach ($sid in $hkuSids) {
+        try {
+            $lad = [string](Get-ItemProperty -LiteralPath "HKU:\$sid\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders" -Name "Local AppData" -ErrorAction Stop).'Local AppData'
+            if ($lad) { [void]$localAppRoots.Add($lad) }
+        } catch { }
+    }
+    foreach ($lr in ($localAppRoots | Select-Object -Unique)) {
+        if (-not $lr) { continue }
+        foreach ($dName in @("Discord", "DiscordPTB", "DiscordCanary")) {
+            [void]$discordCandidateRoots.Add((Join-Path $lr $dName))
+        }
+    }
+
     $runKeys = New-Object 'System.Collections.Generic.List[string]'
     [void]$runKeys.Add("HKCU:\Software\Microsoft\Windows\CurrentVersion\Run")
     [void]$runKeys.Add("$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Run")
@@ -12998,6 +13078,8 @@ function Find-LauncherReapplyTargets {
                     }
                 } elseif ($val -match '(?i)([a-z]:\\[^"]*?GalaxyClient\.exe)') {
                     [void]$gogCandidateRoots.Add([System.IO.Path]::GetDirectoryName($Matches[1]))
+                } elseif ($val -match '(?i)([a-z]:\\[^"]*?\\Discord(?:PTB|Canary)?\\Update\.exe)') {
+                    [void]$discordCandidateRoots.Add([System.IO.Path]::GetDirectoryName($Matches[1]))
                 }
             }
         } catch { }
@@ -13042,12 +13124,22 @@ function Find-LauncherReapplyTargets {
     }
     if ($gogFound) { [void]$labels.Add("GOG Galaxy") }
 
+    # 4. Discord (Discord, DiscordPTB, DiscordCanary via fixed Update.exe bootstrapper)
+    $discordFound = $false
+    foreach ($dr in ($discordCandidateRoots | Select-Object -Unique)) {
+        if (-not $dr) { continue }
+        & $addDirTo $dr $discordDirs $discordDirSeen
+        if (& $addExe (Join-Path $dr "Update.exe")) { $discordFound = $true }
+    }
+    if ($discordFound) { [void]$labels.Add("Discord") }
+
     return [PSCustomObject]@{
-        ExePaths = $exePaths.ToArray()
-        Labels   = $labels.ToArray()
-        SteamDir = $steamDir
-        EpicDirs = $epicDirs.ToArray()
-        GogDirs  = $gogDirs.ToArray()
+        ExePaths    = $exePaths.ToArray()
+        Labels      = $labels.ToArray()
+        SteamDir    = $steamDir
+        EpicDirs    = $epicDirs.ToArray()
+        GogDirs     = $gogDirs.ToArray()
+        DiscordDirs = $discordDirs.ToArray()
     }
 }
 
@@ -13091,6 +13183,7 @@ function Get-LauncherReapplyDiagInfo {
             if ($sub -match '(?i)\\steam\.exe') { if (-not $watchLabels.Contains("Steam")) { [void]$watchLabels.Add("Steam") } }
             elseif ($sub -match '(?i)\\(EpicGamesLauncher|EpicOnlineServicesHost)\.exe') { if (-not $watchLabels.Contains("Epic")) { [void]$watchLabels.Add("Epic") } }
             elseif ($sub -match '(?i)\\GalaxyClient\.exe') { if (-not $watchLabels.Contains("GOG Galaxy")) { [void]$watchLabels.Add("GOG Galaxy") } }
+            elseif ($sub -match '(?i)\\Discord(?:PTB|Canary)?\\Update\.exe') { if (-not $watchLabels.Contains("Discord")) { [void]$watchLabels.Add("Discord") } }
         }
         return [PSCustomObject]@{
             State          = "$($t.State)"
@@ -13105,7 +13198,7 @@ function Get-LauncherReapplyDiagInfo {
     }
 }
 
-# Fast handler run silently as SYSTEM 20s after Steam, Epic/EOS or GOG Galaxy starts: re-applies only their
+# Fast handler run silently as SYSTEM 20s after Steam, Epic/EOS, GOG Galaxy or Discord starts: re-applies only their
 # overlay/Fossilize DLLs and Vulkan implicit layers, respecting Exclusions List and the Steam Fossilize option.
 # Never runs RGB protector.
 function Invoke-LauncherReapply {
@@ -13181,7 +13274,19 @@ function Invoke-LauncherReapply {
             }
         }
 
-        # 4. Vulkan implicit layers across machine keys and every loaded user hive (running as SYSTEM, HKCU is S-1-5-18)
+        # 4. Discord DLLs (including newly extracted app-*\modules\discord_hook-*\... folders)
+        if (@($targets.DiscordDirs).Count -gt 0) {
+            $discordNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($n in @("DiscordHook.dll", "DiscordHook32.dll", "DiscordHook64.dll", "DiscordOverlay.dll")) { [void]$discordNames.Add($n) }
+            foreach ($dir in @($targets.DiscordDirs)) {
+                if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+                foreach ($hit in @(Find-TargetFiles -Root $dir -Names $discordNames -MaxDepth 7)) {
+                    if ($hit) { & $blockOneDll $hit.FullName "DISCORD" }
+                }
+            }
+        }
+
+        # 5. Vulkan implicit layers across machine keys and every loaded user hive (running as SYSTEM, HKCU is S-1-5-18)
         $vkKeys = New-Object 'System.Collections.Generic.List[string]'
         [void]$vkKeys.Add("HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers")
         [void]$vkKeys.Add("HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers")
@@ -13212,6 +13317,8 @@ function Invoke-LauncherReapply {
                         $appLabel = "EPIC / EOS"
                     } elseif ($leaf -match '(?i)galaxy_overlay' -and $leaf -match '(?i)\.json$') {
                         $appLabel = "GOG GALAXY"
+                    } elseif ($leaf -match '(?i)discord' -and $leaf -match '(?i)\.json$') {
+                        $appLabel = "DISCORD"
                     }
                     if (-not $appLabel) { continue }
                     if (Test-ItemExcluded -Id "VULKAN|$vkKey|$valName" -ExcludedIds $ExcludedIds) { $stats.Excluded++; continue }
@@ -14230,7 +14337,7 @@ $ThemeResources
                         <Button x:Name="BtnWindowsTweaks" DockPanel.Dock="Right" Content="Windows tweaks: Off" Height="28" Padding="10,0" Margin="10,0,0,0" FontWeight="SemiBold" Foreground="#38BDF8" VerticalAlignment="Top"
                                 ToolTip="Optional, reversible Windows tweaks (all off by default): Fault Tolerant Heap (FTH) off, Sleep Study diagnostics off, MMCSS CPU reserve (20% -> 10%), Windows Dynamic Lighting off, network adapter (NIC) power-saving off, and SysMain off (SSDs only, mostly 8-16 GB RAM). Click to view explanations and choose any you want."/>
                         <Button x:Name="BtnGameLaunchers" DockPanel.Dock="Right" Content="Game launchers: Off" Height="28" Padding="10,0" Margin="10,0,0,0" FontWeight="SemiBold" Foreground="#38BDF8" VerticalAlignment="Top"
-                                ToolTip="Choose which game launchers (Steam, EA app, Epic, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar, Xbox app, Playnite, Discord) may not start with Windows. Games still open their launcher when you start them. With Auto-Run on, Steam, Epic and GOG Galaxy overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
+                                ToolTip="Choose which game launchers (Steam, EA app, Epic, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar, Xbox app, Playnite, Discord) may not start with Windows. Games still open their launcher when you start them. With Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
                         <Button x:Name="BtnGameMode" DockPanel.Dock="Right" Content="Game Mode list" Height="28" Padding="10,0" Margin="10,0,0,0" FontWeight="SemiBold" Foreground="#38BDF8" VerticalAlignment="Top"
                                 ToolTip="Windows turns Game Mode on only for the games on its own list. This window shows which of your games are on it and adds the ones that aren't, one at a time or all at once, the same way as 'Remember this is a game' in Game Bar. Remove takes a game off again. Game Mode's own switch in Windows Settings isn't changed. Worth it most on a Ryzen 9 with two CCDs (7900X3D, 7950X3D, 9900X, 9950X, 9900X3D, 9950X3D, 9950X3D2, 7945HX3D), where AMD's driver keeps a game on one CCD only in Game Mode. On other CPUs the gain is small. Add games only, not tools or launchers."/>
                         <TextBlock DockPanel.Dock="Left" Text="Block:" VerticalAlignment="Top" Margin="0,3,10,0" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
@@ -14771,7 +14878,9 @@ $AppFilterOptions = @(
     "GOG GALAXY",
     "OVERWOLF",
     "OBS / STREAMLABS",
+    "MEDAL",
     "RTSS / RIVATUNER",
+    "MSI AFTERBURNER",
     "FPS / OVERLAY HOOKS",
     "NVIDIA",
     "RTX DYNAMIC VIBRANCE",
@@ -14788,6 +14897,7 @@ $AppFilterOptions = @(
     "KINGSTON",
     "SAMSUNG",
     "LG MONITOR APP",
+    "AOC",
     "STEELSERIES",
     "OPENRGB / SIGNALRGB",
     "ONEDRIVE",
@@ -17033,6 +17143,8 @@ $OverlayApps = @(
        Folders = @("${env:ProgramFiles(x86)}\Overwolf", "$env:ProgramFiles\Overwolf", "$UserLocalAppData\Overwolf") },
     @{ Name = "OBS / Streamlabs"; Group = "OBS / STREAMLABS"; Files = @("graphics-hook32.dll", "graphics-hook64.dll", "obs-vulkan32.dll", "obs-vulkan64.dll")
        Folders = @("$env:ProgramFiles\obs-studio", "$env:ProgramFiles\Streamlabs OBS", "$env:ProgramData\obs-studio-hook") },
+    @{ Name = "Medal"; Group = "MEDAL"; Files = @("medal-hook32.dll", "medal-hook64.dll", "medal-vulkan32.dll", "medal-vulkan64.dll", "medal-vulkan64-v2.dll")
+       Folders = @("$UserLocalAppData\Medal") },
     @{ Name = "RTSS / RivaTuner"; Group = "RTSS / RIVATUNER"; Files = @("RTSSHooks.dll", "RTSSHooks64.dll", "RTSSVkLayer32.dll", "RTSSVkLayer64.dll")
        Folders = @("${env:ProgramFiles(x86)}\RivaTuner Statistics Server") },
     @{ Name = "NVIDIA"; Group = "NVIDIA"; Files = @("nvspcap.dll", "nvspcap64.dll")
@@ -17358,7 +17470,7 @@ $ThemeResources
     Add-GuideTerms $opt "Game launchers (none by default)" @(
         "Turns off:", "the launchers you tick starting with Windows: $(@($GameLauncherProfiles.Values | ForEach-Object { $_.Name }) -join ', '). Click the Game launchers button at the right of the options.",
         "In the window:", "each launcher shows whether it starts with Windows now, and if it doesn't, why: it has no startup entry, its entry is empty, or its entry is switched off. Save also switches off a ticked launcher that started with Windows again, and so do Block Everything and Auto-Run.",
-        "Keep in mind:", "games still open their launcher when you start them, and you can open any launcher yourself. With Auto-Run on, Steam, Epic and GOG Galaxy overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."
+        "Keep in mind:", "games still open their launcher when you start them, and you can open any launcher yourself. With Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."
     ) -Pill (New-GuideStatePill (@(Get-BlockedGameLaunchers).Count -gt 0))
     Add-GuideTerms $opt "Windows tweaks (none by default)" @(
         "What it holds:", "six optional, 100% reversible Windows tweaks in the Windows tweaks button at the right of the Block row: Fault Tolerant Heap (FTH) off (x64), Sleep Study and Power Efficiency Diagnostics off, MMCSS background CPU reserve (20% -> 10%), Windows 11 Dynamic Lighting off, PCI network adapter (NIC) power-saving off, and SysMain (SuperFetch) service off (SSDs only; mostly 8-16 GB RAM).",
@@ -17569,6 +17681,16 @@ $ThemeResources
         "In Steam, Settings > Interface > Advanced (needs a Steam restart): Enable smooth scrolling in web views, Enable GPU accelerated rendering in web views, and Enable hardware video decoding, if supported.",
         "What GPU accelerated rendering costs: in a test, Steam's web helper (steamwebhelper.exe) did GPU work for every frame the game showed, 104.5 times a second uncapped and 90.2 at a 90 FPS cap, about 0.24 ms each. That is 2.55% of the GPU's time uncapped.",
         "Steam turns its Vulkan layers back on every time it starts. With Auto-Run on, ZeroHook turns them off again after sign-in and 20 seconds after Steam starts (even when you restart Steam later or don't start it with Windows)."
+    )
+    Add-GuideCard $tips "Discord settings worth turning off" @(
+        "In Discord, Settings > Clips: turn off Enable Clipping (and Auto Clips, if shown).",
+        "Why it matters: even while ZeroHook blocks Discord's overlay DLLs, Discord Clips captures borderless and windowed games through Windows Graphics Capture and continuously encodes a rolling clip buffer in the background, which can cause periodic microstutters and uneven frame pacing.",
+        "ZeroHook can't block Clips directly because Discord stores that switch in its synced local storage and runs Clips through the same module as voice chat."
+    )
+    Add-GuideCard $tips "MSI Afterburner & hardware monitoring" @(
+        "In MSI Afterburner, Settings > Monitoring > Active hardware monitoring graphs: untick the checkmark to the left of Power percent (and Power if you don't need GPU wattage). Simply unticking 'Show in On-Screen Display' does not stop polling - Afterburner still queries every checked graph in the background while open or minimized to the tray.",
+        "Why it matters: GPU Power percent polling can stall the GPU driver for 10+ ms on every polling cycle (every 1000 ms by default), causing regular microstutters and lower 1% / 0.1% lows. If you still want to watch wattage, absolute Power (W) is typically much lighter (often under 1-2 ms). You can check your own sensors in Afterburner's Hardware Monitor: right-click the graphs and turn on 'Show profiler panel' to see each sensor's polling time in ms.",
+        "Only using Afterburner for an overclock, undervolt or power limit (no OSD or software fan curve)? You can close Afterburner completely after applying: your clocks and undervolt stay active until restart with zero polling overhead. If you leave HWiNFO open while gaming, disable its GPU Power sensors (right-click > Disable Monitoring) or close it before playing."
     )
     Add-GuideCard $tips "Controllers in Steam games" @(
         "Steam Input, Steam's controller support, works through the Steam overlay. While ZeroHook blocks the overlay, Xbox controllers keep working, but a PlayStation, Switch or other controller can stop working in games that only support Xbox controllers. If that happens, put the Steam overlay on your Exclusions List.",
@@ -21247,7 +21369,7 @@ function Test-QuickSelectItem {
     if (-not $Script:QuickSelectBlockedOnly) { return $true }
     return ([bool]$Candidate.IsBlocked -and -not ($Candidate.PSObject.Properties['WasOff'] -and $Candidate.WasOff))
 }
-$RgbPeripheralApps = @("MSI", "ASUS", "CORSAIR", "GIGABYTE", "ASROCK", "NZXT", "LOGITECH", "KINGSTON", "G.SKILL", "STEELSERIES", "OPENRGB / SIGNALRGB", "RAZER", "ATK / VGN", "HYPERX")
+$RgbPeripheralApps = @("MSI", "ASUS", "CORSAIR", "GIGABYTE", "ASROCK", "NZXT", "LOGITECH", "KINGSTON", "G.SKILL", "STEELSERIES", "OPENRGB / SIGNALRGB", "RAZER", "ATK / VGN", "HYPERX", "AOC")
 function Get-AppQuickSelectPresets {
     param([string]$Verb = "Keep")
     $when = if ($Verb -eq "Block") { "unless" } else { "if" }
@@ -21255,13 +21377,13 @@ function Get-AppQuickSelectPresets {
         @{ Label = "RGB & peripherals"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in $RgbPeripheralApps) }
            Tip = "RGB, mouse and keyboard software (MSI, ASUS, Corsair, Razer, Logitech, SteelSeries, SignalRGB ...). $Verb these $when you need their lighting, macros or DPI settings." },
         @{ Label = "Controller / gamepad"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "SONY / DUALSENSE") }
-           Tip = "DualSense and other controller software. $Verb it $when you use adaptive triggers, haptics or remapping." },
+           Tip = "DualSense and other controller software (does not include the Steam overlay; Steam Input uses Steam overlay). $Verb it $when you use adaptive triggers, haptics or remapping." },
         @{ Label = "Steam overlay"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "STEAM" -and $c.Kind -in @("DLL", "VULKAN") -and -not (Test-IsSteamFossilizeItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id)) }
            Tip = "Steam's in-game overlay (Shift+Tab chat, screenshots, purchases). PlayStation, Switch and other non-Xbox controllers need it too in Steam games that only support Xbox controllers (Steam Input). $Verb it $when you use either." },
         @{ Label = "Discord overlay"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "DISCORD" -and $c.Kind -in @("DLL", "VULKAN")) }
            Tip = "Discord's in-game overlay (voice chat display and notifications in game). $Verb it $when you use it." },
-        @{ Label = "Recording & streaming"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "OBS / STREAMLABS" -or ($c.App -eq "XBOX" -and $c.Kind -eq "GAMEBAR") -or ($c.Kind -eq "DLL" -and $c.App -in @("NVIDIA", "AMD") -and -not (Test-IsNvTelemetryItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id))) }
-           Tip = "OBS and Streamlabs game capture, NVIDIA and AMD recording and overlay hooks, and Xbox Game Bar (recording and the controller's Xbox button). $Verb these $when you record or stream games." },
+        @{ Label = "Recording & streaming"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in @("OBS / STREAMLABS", "MEDAL") -or ($c.App -eq "XBOX" -and $c.Kind -eq "GAMEBAR") -or ($c.Kind -eq "DLL" -and $c.App -in @("NVIDIA", "AMD") -and -not (Test-IsNvTelemetryItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id))) }
+           Tip = "OBS, Streamlabs and Medal game capture, NVIDIA and AMD recording and overlay hooks, and Xbox Game Bar (recording and the controller's Xbox button). $Verb these $when you record or stream games." },
         @{ Label = "FPS counter"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS")) }
            Tip = "RivaTuner (RTSS) and other on-screen FPS counters, often used with MSI Afterburner. $Verb these $when you want an FPS counter in games." },
         @{ Label = "Cloud storage"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in @("ONEDRIVE", "DROPBOX", "GOOGLE DRIVE")) }
@@ -21917,6 +22039,9 @@ function Render-PerAppSummary {
             if (@($procNames | Where-Object { $_ -match '(?i)^(NVIDIA Overlay|nvsphelper64)' }).Count) {
                 Add-Log -Badge "  [TIP] " -Message "NVIDIA Overlay runs outside your games. To stop it, turn off NVIDIA Overlay in the NVIDIA app (Settings > Features). Blocking NVIDIA's capture DLL already keeps it out of games." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
+            if (@($procNames | Where-Object { $_ -match '(?i)^Discord(PTB|Canary)?$' }).Count) {
+                Add-Log -Badge "  [TIP] " -Message "Keep Discord Clips off (Discord > Settings > Clips > Enable Clipping): Clips captures games through Windows Graphics Capture even with Discord's overlay blocked, and its continuous background recording buffer can cause periodic microstutters." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+            }
             # Game Bar running while Game Bar background is ticked looks like the option didn't work: say what it does
             if (@($procNames | Where-Object { $_ -match '(?i)^GameBar(FTServer)?$' }).Count) {
                 $gbBackground = Get-GameBarBackgroundState -Policies @($D.WindowsPolicies)
@@ -21936,6 +22061,9 @@ function Render-PerAppSummary {
             }
             if (@($procNames | Where-Object { $_ -match '(?i)^AMD Ryzen Master' }).Count) {
                 Add-Log -Badge "  [TIP] " -Message "AMD Ryzen Master keeps reading your CPU's sensors while it is open, even minimized. Those constant reads can cost 1% lows, so close it before you play. Settings you applied in it stay on after you close it." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+            }
+            if (@($procNames | Where-Object { $_ -match '(?i)^MSIAfterburner$' }).Count) {
+                Add-Log -Badge "  [TIP] " -Message "Turn off GPU power percent polling in MSI Afterburner (Settings > Monitoring): untick the checkmark to the left of 'Power percent' (and 'Power' if you don't need wattage) - unticking 'Show in On-Screen Display' alone does not stop polling. Power percent queries can stall the GPU driver for 10+ ms each second and cause microstutters and lower 1% lows (absolute 'Power' in watts is much lighter if you want to watch wattage). Only using Afterburner for an overclock or undervolt with no OSD or custom fan curve? Close it after applying: your settings stay active until restart." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
             # Adobe's apps start these helpers themselves, so the tip about startup entries below isn't about them
             $adobeHelpersOnly = $false
@@ -23271,7 +23399,7 @@ $ThemeResources
         <TextBlock Text="Tick the launchers that should not start with Windows." FontSize="12" Foreground="{StaticResource Muted}" Margin="0,3,0,12"/>
         <StackPanel x:Name="GlPanel"/>
         <TextBlock FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="17" Margin="0,12,0,0"
-                   Text="Games still open their launcher when you start them, and you can open any launcher yourself. With Auto-Run on, Steam, Epic and GOG Galaxy overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
+                   Text="Games still open their launcher when you start them, and you can open any launcher yourself. With Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
         <DockPanel Margin="0,16,0,0" LastChildFill="False">
             <Button x:Name="BtnGlClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0"/>
             <Button x:Name="BtnGlSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" FontWeight="SemiBold"/>
@@ -23437,11 +23565,14 @@ $ThemeResources
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel x:Name="WtPanel"/>
         </ScrollViewer>
-        <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
-            <Button x:Name="BtnWtClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0"/>
-            <Button x:Name="BtnWtSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" FontWeight="SemiBold"/>
-            <TextBlock Text="Block Everything and Auto-Run follow your ticked tweaks. Exclusions List is respected." FontSize="11.5" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
-        </DockPanel>
+        <StackPanel Grid.Row="2" Margin="0,12,0,0">
+            <TextBlock x:Name="TxtWtRestartNotice" FontSize="12" Foreground="#FBBF24" TextWrapping="Wrap" Margin="0,0,0,10" Visibility="Collapsed"/>
+            <DockPanel LastChildFill="False">
+                <Button x:Name="BtnWtClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4" Margin="8,0,0,0"/>
+                <Button x:Name="BtnWtSave" DockPanel.Dock="Right" Content="Save" Height="32" MinWidth="88" Padding="18,4" FontWeight="SemiBold"/>
+                <TextBlock Text="Block Everything and Auto-Run follow your ticked tweaks. Exclusions List is respected." FontSize="11.5" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+            </DockPanel>
+        </StackPanel>
     </Grid>
 </Window>
 "@
@@ -23451,6 +23582,8 @@ $ThemeResources
     if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
     $bc = [System.Windows.Media.BrushConverter]::new()
     $panel = $win.FindName("WtPanel")
+    $txtWtRestartNotice = $win.FindName("TxtWtRestartNotice")
+    $restartKeys = @("FTH", "MMCSS", "NICPOWER")
     $selected = @(Get-EnabledWindowsTweaks)
     Start-UiProgress -Text "Reading Windows tweaks..."
     try {
@@ -23515,11 +23648,23 @@ $ThemeResources
         [System.Windows.Controls.DockPanel]::SetDock($stBlock, [System.Windows.Controls.Dock]::Right)
 
         $tagBlock = New-Object System.Windows.Controls.TextBlock
-        $tagBlock.Text = "($($prof.ShortNote))"
         $tagBlock.FontSize = 11.5
         $tagBlock.Foreground = $bc.ConvertFromString("#9CA3AF")
         $tagBlock.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $tagBlock.Margin = [System.Windows.Thickness]::new(8, 0, 0, 0)
+        $shortNote = [string]$prof.ShortNote
+        $nrMatch = [regex]::Match($shortNote, '(?i)needs restart')
+        if ($nrMatch.Success) {
+            $rPre = New-Object System.Windows.Documents.Run ("(" + $shortNote.Substring(0, $nrMatch.Index))
+            $rMid = New-Object System.Windows.Documents.Run $nrMatch.Value
+            $rMid.Foreground = $bc.ConvertFromString("#FBBF24")
+            $rPost = New-Object System.Windows.Documents.Run ($shortNote.Substring($nrMatch.Index + $nrMatch.Length) + ")")
+            [void]$tagBlock.Inlines.Add($rPre)
+            [void]$tagBlock.Inlines.Add($rMid)
+            [void]$tagBlock.Inlines.Add($rPost)
+        } else {
+            $tagBlock.Text = "($shortNote)"
+        }
         [System.Windows.Controls.DockPanel]::SetDock($tagBlock, [System.Windows.Controls.Dock]::Right)
 
         $chk = New-Object System.Windows.Controls.CheckBox
@@ -23564,7 +23709,27 @@ $ThemeResources
 
         $card.Child = $stack
         [void]$panel.Children.Add($card)
-        $rows += [PSCustomObject]@{ Key = $key; Check = $chk; Available = $available }
+        $rows += [PSCustomObject]@{ Key = $key; Name = $prof.Name; Check = $chk; Available = $available }
+    }
+
+    $updateWtRestartNotice = {
+        $pending = @($rows | Where-Object {
+            $_.Available -and ($restartKeys -contains $_.Key) -and ([bool]$_.Check.IsChecked -ne ($selected -contains $_.Key))
+        } | ForEach-Object { $_.Name })
+        if ($pending.Count -gt 0) {
+            $changeWord = if ($pending.Count -eq 1) { "this change" } else { "these changes" }
+            $txtWtRestartNotice.Text = "Restart Windows after saving for $changeWord to take full effect: $($pending -join ', ')."
+            $txtWtRestartNotice.Visibility = [System.Windows.Visibility]::Visible
+        } else {
+            $txtWtRestartNotice.Text = ""
+            $txtWtRestartNotice.Visibility = [System.Windows.Visibility]::Collapsed
+        }
+    }
+    foreach ($r in $rows) {
+        if ($r.Available -and ($restartKeys -contains $r.Key)) {
+            $r.Check.Add_Checked($updateWtRestartNotice)
+            $r.Check.Add_Unchecked($updateWtRestartNotice)
+        }
     }
 
     $wtSaveState = @{ Saved = $false; After = @() }
@@ -23600,6 +23765,7 @@ $ThemeResources
         }
         $changed = 0
         $needsRestart = $false
+        $restartNames = [System.Collections.Generic.List[string]]::new()
         if ($plan.Count -gt 0) {
             Start-UiProgress -Text "Applying Windows tweaks..." -Total $plan.Count
             try {
@@ -23613,15 +23779,15 @@ $ThemeResources
                     if ($stepItem.Action -eq "ON") {
                         Add-Log -Badge "[TWEAK ON] " -Message "$name" -BadgeColor "Cyan" -NoScroll
                         [void](Invoke-BlockOptionalTargets -Key "TWEAK_$key" -Targets $targets -SkipBrowserDns); $changed++
-                        if ($key -in @("FTH", "MMCSS", "NICPOWER")) { $needsRestart = $true }
+                        if ($restartKeys -contains $key) { $needsRestart = $true; [void]$restartNames.Add($name) }
                     } elseif ($stepItem.Action -eq "OFF") {
                         Add-Log -Badge "[TWEAK OFF] " -Message "$name - putting back how it was before ZeroHook." -BadgeColor "Cyan" -NoScroll
                         [void](Restore-OptionalTargets -Key "TWEAK_$key" -Targets $targets -SkipBrowserDns); $changed++
-                        if ($key -in @("FTH", "MMCSS", "NICPOWER")) { $needsRestart = $true }
+                        if ($restartKeys -contains $key) { $needsRestart = $true; [void]$restartNames.Add($name) }
                     } else {
                         Add-Log -Badge "[TWEAK RE-APPLIED] " -Message "$name was back on default; applied again." -BadgeColor "Cyan" -NoScroll
                         [void](Invoke-BlockOptionalTargets -Key "TWEAK_$key" -Targets $targets -SkipBrowserDns); $changed++
-                        if ($key -in @("FTH", "MMCSS", "NICPOWER")) { $needsRestart = $true }
+                        if ($restartKeys -contains $key) { $needsRestart = $true; [void]$restartNames.Add($name) }
                     }
                     Invoke-UiYield
                 }
@@ -23633,6 +23799,11 @@ $ThemeResources
             } finally {
                 Stop-UiProgress
             }
+            if ($restartNames.Count -gt 0) {
+                $listText = ($restartNames | ForEach-Object { "- $_" }) -join "`n"
+                $changeWord = if ($restartNames.Count -eq 1) { "this change" } else { "these changes" }
+                [void](Show-ZeroHookMessage -Title "Windows tweaks" -Heading "Restart your PC" -Kind "Warning" -Text "Your Windows tweaks were saved. Restart Windows for $changeWord to take full effect:`n`n$listText")
+            }
         } else {
             Add-Log -Message "Nothing changed." -MsgColor "Muted" -NoScroll
             Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
@@ -23643,7 +23814,7 @@ $ThemeResources
 
 function Update-RgbProtectorButton {
     $on = [bool](Get-RgbProtectorEnabled)
-    $BtnRgbProtector.Content = "RGB protector (experimental): $(if ($on) { 'On' } else { 'Off' })"
+    $BtnRgbProtector.Content = "RGB protector: $(if ($on) { 'On' } else { 'Off' })"
     $BtnRgbProtector.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($(if ($on) { "#4ADE80" } else { "#C084FC" }))
 }
 
@@ -26625,9 +26796,9 @@ function Get-KeepChoiceGroups {
            Match = { param($c) $c.App -in @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS") }
            AllApps = @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS") },
         @{ Label = "Recording & streaming"
-           Text = "OBS and Streamlabs game capture, and Xbox Game Bar's recording and the controller's Xbox button."
-           Match = { param($c) $c.App -eq "OBS / STREAMLABS" -or ($c.App -eq "XBOX" -and $c.Kind -eq "GAMEBAR") }
-           AllApps = @("OBS / STREAMLABS", "XBOX") },
+           Text = "OBS, Streamlabs and Medal game capture, and Xbox Game Bar's recording and the controller's Xbox button."
+           Match = { param($c) $c.App -in @("OBS / STREAMLABS", "MEDAL") -or ($c.App -eq "XBOX" -and $c.Kind -eq "GAMEBAR") }
+           AllApps = @("OBS / STREAMLABS", "MEDAL", "XBOX") },
         @{ Label = "Overwolf"
            Text = "Overwolf and the in-game apps that run on it."
            Match = { param($c) $c.App -eq "OVERWOLF" }
@@ -26637,7 +26808,7 @@ function Get-KeepChoiceGroups {
            Match = { param($c) $c.App -in $RgbPeripheralApps }
            AllApps = $RgbPeripheralApps },
         @{ Label = "Controller software"
-           Text = "DualSense and other controller tools: adaptive triggers, haptics, remapping."
+           Text = "DualSense and other controller tools: adaptive triggers, haptics, remapping. For Steam Input (PlayStation, Switch and other non-Xbox controllers in Steam games), tick Steam overlay above too."
            Match = { param($c) $c.App -eq "SONY / DUALSENSE" }
            AllApps = @("SONY / DUALSENSE") },
         @{ Label = "Cloud storage"
@@ -26651,9 +26822,9 @@ function Get-KeepChoiceGroups {
 function Get-KeepAppLabel {
     param([string]$App)
     $labels = @{
-        "OBS / STREAMLABS" = "OBS and Streamlabs"; "XBOX" = "Xbox Game Bar"; "CORSAIR" = "Corsair"; "GIGABYTE" = "Gigabyte"
+        "OBS / STREAMLABS" = "OBS and Streamlabs"; "MEDAL" = "Medal"; "XBOX" = "Xbox Game Bar"; "CORSAIR" = "Corsair"; "GIGABYTE" = "Gigabyte"
         "ASROCK" = "ASRock"; "LOGITECH" = "Logitech"; "KINGSTON" = "Kingston"; "G.SKILL" = "G.Skill"; "STEELSERIES" = "SteelSeries"
-        "OPENRGB / SIGNALRGB" = "OpenRGB and SignalRGB"; "RAZER" = "Razer"; "ATK / VGN" = "ATK and VGN"; "HYPERX" = "HyperX"
+        "OPENRGB / SIGNALRGB" = "OpenRGB and SignalRGB"; "RAZER" = "Razer"; "ATK / VGN" = "ATK and VGN"; "HYPERX" = "HyperX"; "AOC" = "AOC G-Menu"
         "ONEDRIVE" = "OneDrive"; "DROPBOX" = "Dropbox"; "GOOGLE DRIVE" = "Google Drive"
         "RTSS / RIVATUNER" = "RivaTuner (RTSS)"; "FPS / OVERLAY HOOKS" = "Other FPS counters"
     }
@@ -27378,7 +27549,7 @@ function Restore-ProcessCreationAuditIfNeeded {
 }
 
 # Registers (or updates) ZeroHook_LauncherReapply: one task with one Event ID 4688 trigger per installed launcher
-# executable (Steam, Epic Games Launcher, EpicOnlineServicesHost, GOG Galaxy), 20s delay, running hidden as SYSTEM.
+# executable (Steam, Epic Games Launcher, EpicOnlineServicesHost, GOG Galaxy, Discord), 20s delay, running hidden as SYSTEM.
 function Register-LauncherReapplyTask {
     param([string]$TargetPath = "", [string]$DataFolder = "")
     $targets = Find-LauncherReapplyTargets
@@ -27733,7 +27904,7 @@ function Invoke-ToggleTask {
                 Clear-Log "ACTIVITY LOG - STARTUP TASK CREATED"
                 Add-Log -Badge "[CREATED] " -Message "Scheduled task '$(Hide-Username "$Script:LastAutoRunTaskName")' will re-apply your blocks 60 s after each sign-in (respects the Exclusions List)." -BadgeColor "Green"
                 if ($Script:LastLauncherReapplyRegistered) {
-                    $lblText = if (@($Script:LastLauncherReapplyLabels).Count -gt 0) { ($Script:LastLauncherReapplyLabels -join ", ") } else { "Steam, Epic and GOG Galaxy" }
+                    $lblText = if (@($Script:LastLauncherReapplyLabels).Count -gt 0) { ($Script:LastLauncherReapplyLabels -join ", ") } else { "Steam, Epic, GOG Galaxy and Discord" }
                     Add-Log -Badge "[CREATED] " -Message "Scheduled task '$LauncherReapplyTaskName' will re-apply $lblText overlay and Vulkan layer blocks 20 s after they start." -BadgeColor "Green"
                 }
                 if ((Get-AutoRunScope) -eq "OverlaysOnly") {
