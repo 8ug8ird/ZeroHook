@@ -1,6 +1,6 @@
 # ZeroHook
 
-[Download the latest release](https://github.com/GS-ZeroHook/ZeroHook/releases/latest) · [Discord](https://discord.gg/ultraplace) · [Documentation](docs/ZeroHook-Documentation.pdf)
+[Download the latest release](https://github.com/GS-ZeroHook/ZeroHook/releases/latest) · [Discord](https://discord.gg/ultraplace) · [Documentation](docs/ZeroHook-Documentation.pdf) · [Benchmarks](#benchmarks)
 
 **Stop overlays and background bloat from hooking into your games.**
 
