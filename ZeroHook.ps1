@@ -2300,7 +2300,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.2.7"
+$AppVersion             = "1.2.8"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -2324,6 +2324,23 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.2.8"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "Bottom-left FPS cost button and two-tab FPS cost window: added an FPS cost button in the bottom-left footer of the main window (alongside the first-run Keep window and Exclusions List...) that opens instantly from cached scan data. The window is now organized into two tabs - Overlays & hooks (8 cards) and Motherboard & background (6 cards: Motherboard software, RGB & peripheral suites, Windows extras / AI / telemetry / updaters, Hardware monitors, Background game launchers, and Cloud storage) - with unified 'On this PC' detection across both tabs."
+            )
+            "Improved" = @(
+                "FPS cost details and tips: added a dedicated MSI Afterburner Power percent row (10-30+ ms GPU driver stalls each polling tick) and a clickable ReLimiter recommendation note on the RTSS app and overlay card; expanded the NVIDIA app and overlay tip (Alt+R Statistics HUD off or Basic/FPS instead of Advanced GPU power/sensor polling) and the AMD overlay tip (Instant Replay and Ctrl+Shift+O Metrics overlay off when unused); and rephrased the RGB & peripheral suites and Recording & streaming tips so they read cleanly from every window.",
+                "Discord Game Overlay tips: expanded the Discord advice across FPS cost, Guide > Tips & files and the activity log's DISCORD tip to recommend turning off Enable Overlay and Enable Legacy Overlay under Discord > Settings > Game Overlay (or turning off Overlay Notifications and unpinning the Voice widget if you keep it) alongside Clips > Enable Clipping, since Discord's newer out-of-process overlay widget still draws over borderless games even while DiscordHook64.dll is blocked."
+            )
+            "Fixed" = @(
+                "Launcher relaunch re-apply (ZeroHook_LauncherReapply) on French and other non-English Windows: checking Windows Process Creation auditing (Event ID 4688) previously parsed localized auditpol /get /r text against a short deny-list (missing French 'Pas d'audit' / 'Aucun' and many other Windows languages), causing it to falsely treat auditing as already On, skip enabling it, and leave ZeroHook_LauncherReapply unable to trigger after restarting Steam, Epic, GOG Galaxy or Discord. It now reads Microsoft's language-independent numeric Setting Value (0/1/2/3) via auditpol /backup (with an expanded /get /r fallback only if /backup cannot write a temp file), repairs any stale launcher-audit-undo.txt when enabling auditing from Off, and checks auditpol /set's exit code. Affected PCs self-heal automatically the next time ZeroHook opens.",
+                "FPS cost -> Controller software row: fixed a PowerShell single-row array flattening bug that displayed garbled characters ('D u' / '~ 0') instead of DualSense / remapping tools (~0-1% avg + light USB/HID polling, ~30-120 MB RAM), and guarded single-row card rendering so it cannot happen again."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.2.7"
         Date     = "December 2026"
@@ -13957,17 +13974,46 @@ function Find-LauncherReapplyTargets {
     }
 }
 
-# Language-independent check of Windows Process Creation (Event ID 4688) Success auditing
+# Language-independent check of Windows Process Creation (Event ID 4688) Success auditing.
+# Primary: auditpol /backup exports numeric Setting Value (0=Off, 1=Success, 2=Failure, 3=Success+Failure) on every OS language.
+# Fallback: auditpol /get /r if writing or reading the temporary CSV fails.
 function Get-ProcessCreationAuditState {
     try {
         $auditpol = Join-Path ([Environment]::SystemDirectory) "auditpol.exe"
+        $tmpCsv = Join-Path ([System.IO.Path]::GetTempPath()) ("zerohook-audit-" + [Guid]::NewGuid().ToString("N") + ".csv")
+        try {
+            $bRes = Invoke-HiddenProcess -FilePath $auditpol -Arguments "/backup /file:`"$tmpCsv`"" -CaptureOutput
+            if ($bRes.ExitCode -eq 0 -and (Test-Path -LiteralPath $tmpCsv -PathType Leaf)) {
+                $lines = @(Get-Content -LiteralPath $tmpCsv -ErrorAction Stop)
+                foreach ($line in $lines) {
+                    if ("$line" -notmatch '0CCE922B-69AE-11D9-BED3-505054503030') { continue }
+                    $cols = "$line" -split ','
+                    if ($cols.Count -lt 6) { continue }
+                    # Skip per-user audit rows (Policy Target is a user SID or DOMAIN\User)
+                    if ($cols[1].Trim().Trim('"') -match '^(S-1-|.*\\)') { continue }
+                    $valStr = $cols[$cols.Count - 1].Trim().Trim('"')
+                    if ($valStr -match '^[0-3]$') {
+                        return $(if (([int]$valStr -band 1) -ne 0) { "On" } else { "Off" })
+                    }
+                }
+            }
+        } catch { }
+        finally {
+            try { if (Test-Path -LiteralPath $tmpCsv -PathType Leaf) { Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue } } catch { }
+        }
+
+        # Fallback: /get /r (only reached if /backup could not write/read the temp CSV)
         $res = Invoke-HiddenProcess -FilePath $auditpol -Arguments "/get /subcategory:`"$ProcessCreationAuditGuid`" /r" -CaptureOutput
         $raw = @("$($res.StdOut)" -split "`r?`n")
         $dataLine = @($raw | Where-Object { "$_" -match '0CCE922B-69AE-11D9-BED3-505054503030' }) | Select-Object -First 1
         if (-not $dataLine) { return "Unknown" }
         $cols = "$dataLine" -split ','
-        $inc = if ($cols.Count -ge 5) { $cols[4].Trim() } else { "" }
-        if (-not $inc -or $inc -match '(?i)^(No Auditing|Brak inspekcji|Aucun audit|Keine .berwachung|Sin auditor.*|Nessun.*|Failure|Niepowodzenie|.chec|Fehler|Error)$') {
+        $guidIdx = -1
+        for ($i = 0; $i -lt $cols.Count; $i++) {
+            if ($cols[$i] -match '0CCE922B-69AE-11D9-BED3-505054503030') { $guidIdx = $i; break }
+        }
+        $inc = if ($guidIdx -ge 0 -and ($guidIdx + 1) -lt $cols.Count) { $cols[$guidIdx + 1].Trim().Trim('"') } else { "" }
+        if (-not $inc -or $inc -match '(?i)^(No Auditing|Brak inspekcji|Pas d.audit|Aucun(\s+audit)?|Keine .berwachung|Sin auditor.*|Nessun.*|Sem auditor.*|Nenhuma auditor.*|Geen controle|Failure|Niepowodzenie|.chec|Fehler|Errore?|Falha|Mislukt)$') {
             return "Off"
         }
         return "On"
@@ -15052,18 +15098,22 @@ $ThemeResources
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
-            <CheckBox x:Name="ChkStartMenu" Content="Start menu shortcut" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0" Visibility="Collapsed"
-                      ToolTip="Add ZeroHook to your Start menu, to open it from there and pin it to Start or the taskbar like other apps. The shortcut starts ZeroHook's own copy in C:\ProgramData\ZeroHook, which only administrators can change and ZeroHook keeps up to date, so it keeps working after the file you ran is deleted. It asks for administrator rights straight away: one UAC prompt. Untick to remove it. Shown when ZeroHook runs as a script."/>
-            <CheckBox x:Name="ChkCheckUpdates" Content="Check for updates on start" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0"
-                      ToolTip="When ZeroHook opens, ask GitHub whether a newer version exists (nothing about you or your PC is sent). Untick to never contact GitHub unless you click 'Check for updates' at the top."/>
-            <CheckBox x:Name="ChkAutoUpdate" Content="Install updates automatically" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0"
-                      ToolTip="When ZeroHook opens and a newer version is on GitHub, install it and restart without asking. Auto-Run also keeps its own copy up to date at sign-in (checked at most every 12 hours), so new blocks apply even if you don't open ZeroHook. Off by default: ZeroHook shows 'Update available' and asks first."/>
-            <Button x:Name="BtnAboutInfo" Content="Guide" Padding="10,2" FontSize="11" Foreground="#38BDF8" Margin="0,0,8,0"
-                    ToolTip="How ZeroHook works and everything it can block"/>
-            <Button x:Name="BtnPatchNotes" Padding="10,2" FontSize="11"
-                    Content="Patch notes" Foreground="#9CA3AF" ToolTip="What's new in this version"/>
-        </StackPanel>
+        <DockPanel Grid.Row="2" Margin="0,6,0,0" LastChildFill="False">
+            <Button x:Name="BtnFpsCost" DockPanel.Dock="Left" Content="FPS cost" Padding="10,2" FontSize="11" Foreground="#38BDF8"
+                    ToolTip="See how much keeping each overlay or background app typically costs in FPS, frame time and 1% lows"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <CheckBox x:Name="ChkStartMenu" Content="Start menu shortcut" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0" Visibility="Collapsed"
+                          ToolTip="Add ZeroHook to your Start menu, to open it from there and pin it to Start or the taskbar like other apps. The shortcut starts ZeroHook's own copy in C:\ProgramData\ZeroHook, which only administrators can change and ZeroHook keeps up to date, so it keeps working after the file you ran is deleted. It asks for administrator rights straight away: one UAC prompt. Untick to remove it. Shown when ZeroHook runs as a script."/>
+                <CheckBox x:Name="ChkCheckUpdates" Content="Check for updates on start" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0"
+                          ToolTip="When ZeroHook opens, ask GitHub whether a newer version exists (nothing about you or your PC is sent). Untick to never contact GitHub unless you click 'Check for updates' at the top."/>
+                <CheckBox x:Name="ChkAutoUpdate" Content="Install updates automatically" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0"
+                          ToolTip="When ZeroHook opens and a newer version is on GitHub, install it and restart without asking. Auto-Run also keeps its own copy up to date at sign-in (checked at most every 12 hours), so new blocks apply even if you don't open ZeroHook. Off by default: ZeroHook shows 'Update available' and asks first."/>
+                <Button x:Name="BtnAboutInfo" Content="Guide" Padding="10,2" FontSize="11" Foreground="#38BDF8" Margin="0,0,8,0"
+                        ToolTip="How ZeroHook works and everything it can block"/>
+                <Button x:Name="BtnPatchNotes" Padding="10,2" FontSize="11"
+                        Content="Patch notes" Foreground="#9CA3AF" ToolTip="What's new in this version"/>
+            </StackPanel>
+        </DockPanel>
 
         <DockPanel Grid.Row="0" Margin="0,0,0,12" LastChildFill="True">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -15594,6 +15644,7 @@ $ChkCheckUpdates      = $Window.FindName("ChkCheckUpdates")
 $ChkStartMenu         = $Window.FindName("ChkStartMenu")
 $BtnDebugMode         = $Window.FindName("BtnDebugMode")
 $BtnAboutInfo         = $Window.FindName("BtnAboutInfo")
+$BtnFpsCost           = $Window.FindName("BtnFpsCost")
 $BtnOverlayStatus     = $Window.FindName("BtnOverlayStatus")
 $BtnRefresh           = $Window.FindName("BtnRefresh")
 $CardTask             = $Window.FindName("CardTask")
@@ -18572,8 +18623,9 @@ $ThemeResources
     )
     Add-GuideCard $tips "Discord settings worth turning off" @(
         "In Discord, Settings > Clips: turn off Enable Clipping (and Auto Clips, if shown).",
-        "Why it matters: even while ZeroHook blocks Discord's overlay DLLs, Discord Clips captures borderless and windowed games through Windows Graphics Capture and continuously encodes a rolling clip buffer in the background, which can cause periodic microstutters and uneven frame pacing.",
-        "ZeroHook can't block Clips directly because Discord stores that switch in its synced local storage and runs Clips through the same module as voice chat."
+        "In Discord, Settings > Game Overlay: turn off Enable Overlay and Enable Legacy Overlay (if shown). Discord's newer out-of-process widget overlay still draws voice widgets and popups over borderless games even while ZeroHook blocks DiscordHook64.dll. If you keep the overlay, turn off Overlay Notifications and unpin the Voice widget in-game (Shift+~) to avoid animating overlays and frame-time dips; Settings > Accessibility > Enable Reduced Motion also cuts UI animations.",
+        "Why Clips matters: even while ZeroHook blocks Discord's overlay DLLs, Discord Clips captures borderless and windowed games through Windows Graphics Capture and continuously encodes a rolling clip buffer in the background, which can cause periodic microstutters and uneven frame pacing.",
+        "ZeroHook can't block Clips or the out-of-process widget overlay directly because Discord stores those switches in its synced local storage and runs them through the same app process as voice chat."
     )
     Add-GuideCard $tips "MSI Afterburner & hardware monitoring" @(
         "In MSI Afterburner, Settings > Monitoring > Active hardware monitoring graphs: untick the checkmark to the left of Power percent (and Power if you don't need GPU wattage). Simply unticking 'Show in On-Screen Display' does not stop polling - Afterburner still queries every checked graph in the background while open or minimized to the tray.",
@@ -22052,7 +22104,8 @@ function Get-PickerItemText {
 
 function Get-KeepCostInfoEntries {
     return @(
-        @{ Label = "Steam overlay"
+        # --- Tab 1: Overlays & hooks ---
+        @{ Tab = "Overlays"; Label = "Steam overlay"
            Badge = "Low-Medium"; BadgeBg = "#132638"; BadgeBorder = "#1E4B6E"; BadgeFg = "#38BDF8"
            Rows = @(
                @("Hook + Vulkan layer active", "~1-3% avg (~0.1-0.3 ms/frame), higher in Vulkan & high-FPS games"),
@@ -22060,7 +22113,7 @@ function Get-KeepCostInfoEntries {
            )
            Why = "gameoverlayrenderer64.dll and Steam's Vulkan layer wrap every frame's Present() call; even if you never press Shift+Tab, the hook stays in the game's render path."
            Tip = "Keep only if you use Shift+Tab, Steam screenshots, or Steam Input for PlayStation, Switch or other non-Xbox controllers." },
-        @{ Label = "Discord overlay"
+        @{ Tab = "Overlays"; Label = "Discord overlay"
            Badge = "Medium"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
            Rows = @(
                @("Hook + Vulkan layer idle", "~0.5-2% avg (~0.1-0.25 ms/frame)"),
@@ -22068,8 +22121,8 @@ function Get-KeepCostInfoEntries {
                @("Discord Clips enabled", "Continuous capture overhead via Windows Graphics Capture")
            )
            Why = "DiscordHook64.dll hooks DirectX/Vulkan Present() and syncs with Discord's Chromium process; animated speaking indicators and popups add frame-time spikes."
-           Tip = "Whether you keep the overlay or block it, turn off Discord > Settings > Clips > Enable Clipping unless you actively use Clips." },
-        @{ Label = "NVIDIA app and overlay"
+           Tip = "Whether you keep or block the overlay, turn off Discord > Settings > Clips > Enable Clipping unless you use Clips, and under Settings > Game Overlay turn off Enable Overlay and Enable Legacy Overlay (or turn off Overlay Notifications and unpin the Voice widget if you keep it)." },
+        @{ Tab = "Overlays"; Label = "NVIDIA app and overlay"
            Badge = "Low idle / High active"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
            Rows = @(
                @("Overlay off, nvspcap64.dll loaded", "~0-1.5% avg (~0.05-0.2 ms/frame)"),
@@ -22078,8 +22131,8 @@ function Get-KeepCostInfoEntries {
                @("Game Filters & Photo Mode on", "~2-15% avg (~0.3-1.5+ ms), worst on older app builds; active RTX HDR / Dynamic Vibrance ~3-8%")
            )
            Why = "nvspcap64.dll sits on the game's Present() path; sensor polling, NVENC capture copies, temp disk writes and filter hooks cause 1% and 0.1% low spikes (worse with Desktop Capture on)."
-           Tip = "If you keep it, turn off Game Filters and Photo Mode in NVIDIA App Settings unless you use RTX HDR or filters, and disable Instant Replay when not clipping." },
-        @{ Label = "AMD overlay"
+           Tip = "If you keep it, turn off Game Filters and Photo Mode in NVIDIA App Settings unless you use RTX HDR or filters, disable Instant Replay when not clipping, and keep the Alt+R Statistics HUD off (or on Basic/FPS instead of Advanced GPU power/sensor polling)." },
+        @{ Tab = "Overlays"; Label = "AMD overlay"
            Badge = "Medium"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
            Rows = @(
                @("Overlay off, amddvr64 / amdihk64", "~0-2% avg (~0.05-0.25 ms/frame)"),
@@ -22087,16 +22140,21 @@ function Get-KeepCostInfoEntries {
                @("Instant Replay / recording on", "~2-5% avg (~0.2-0.6 ms) + ~300-500 MB VRAM")
            )
            Why = "amdihk64.dll and amddvr64.dll hook Present() while AMD Software runs, even with the in-game overlay switched off; metrics polling and replay buffers add periodic frame-time hitches."
-           Tip = "You can keep AMD Software for GPU tuning while still blocking its overlay hook via ZeroHook's AMD overlay checkbox." },
-        @{ Label = "RTSS app and overlay"
+           Tip = "You can keep AMD Software for GPU tuning while still blocking its overlay hook via ZeroHook's AMD overlay checkbox; if you keep the overlay, turn off Instant Replay and the Metrics overlay (Ctrl+Shift+O) when not in use." },
+        @{ Tab = "Overlays"; Label = "RTSS app and overlay"
            Badge = "Very low (limiter) / Medium (heavy OSD)"; BadgeBg = "#102A1E"; BadgeBorder = "#166534"; BadgeFg = "#4ADE80"
            Rows = @(
                @("Frame limiter / basic FPS counter", "~0-1% avg (~0.05-0.15 ms/frame); limiter often improves pacing"),
-               @("Full OSD + heavy sensor polling", "~1-3% avg + 1% / 0.1% low spikes on every polling tick")
+               @("Full OSD + heavy sensor polling", "~1-3% avg + 1% / 0.1% low spikes on every polling tick"),
+               @("MSI Afterburner Power percent on", "~0-2% avg, but 10-30+ ms GPU driver stalls each polling tick (heavy 1% / 0.1% low dips)")
            )
            Why = "RTSS itself is one of the lightest overlays, but polling GPU power and thermal sensors (especially MSI Afterburner's Power percent graph) can stall the driver every polling interval."
-           Tip = "Fine to keep if you want RTSS's frame limiter or basic FPS readout; in MSI Afterburner, untick the Power percent graph checkmark (not just OSD)." },
-        @{ Label = "Recording & streaming"
+           Tip = "Fine to keep if you want RTSS's frame limiter or basic FPS readout; in MSI Afterburner, untick the Power percent graph checkmark (not just OSD)."
+           NotePrefix = "For frame pacing and FPS limiting on NVIDIA G-Sync / VRR displays, I recommend "
+           NoteLinkText = "ReLimiter"
+           NoteLinkUrl = "https://github.com/RankFTW/ReLimiter"
+           NoteSuffix = " instead - it fixes NVIDIA Reflex and improves frame pacing a lot." },
+        @{ Tab = "Overlays"; Label = "Recording & streaming"
            Badge = "Low idle / High active"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
            Rows = @(
                @("Game Bar / idle capture hooks", "~0-2% avg (~0.05-0.25 ms/frame)"),
@@ -22104,8 +22162,8 @@ function Get-KeepCostInfoEntries {
                @("Medal / Streamlabs UI in background", "~300-700 MB RAM (Chromium/Electron) + extra CPU wake-ups")
            )
            Why = "Game capture copies every rendered frame off the GPU and runs encoding plus ring-buffer writes; background clippers keep that load running for your whole session."
-           Tip = "Keep only the specific tool you actively record with (untick the others), and close OBS or Medal when you aren't capturing." },
-        @{ Label = "Overwolf"
+           Tip = "Keep only the specific tool you actively record with (let ZeroHook block the others), and close OBS or Medal when you aren't capturing." },
+        @{ Tab = "Overlays"; Label = "Overwolf"
            Badge = "High"; BadgeBg = "#3B1818"; BadgeBorder = "#991B1B"; BadgeFg = "#F87171"
            Rows = @(
                @("Overwolf client + in-game apps", "~3-10% avg (~0.4-1.5+ ms/frame) + heavy 1% / 0.1% low hit"),
@@ -22113,22 +22171,56 @@ function Get-KeepCostInfoEntries {
            )
            Why = "Runs a full Chromium browser overlay plus JavaScript add-ons (trackers, maps, ads, auto-clippers) hooked directly into the game window."
            Tip = "Keep only if you rely on a specific in-game tracker; otherwise block it and open mod managers only while installing mods." },
-        @{ Label = "RGB & peripherals"
-           Badge = "Medium-High"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
-           Rows = @(
-               @("Vendor suites (iCUE, Armoury, Synapse...)", "~1-5% CPU churn + noticeable 1% / 0.1% low micro-stutters"),
-               @("Memory footprint", "~150-700+ MB RAM across helper services and UI processes")
-           )
-           Why = "Doesn't hook games directly, but constantly polls USB/SMBus sensors and sends lighting updates every few milliseconds, waking CPU cores while you play."
-           Tip = "Only want your lighting? Leave this unticked and turn on RGB protector instead - it applies your lighting at sign-in, then closes the RGB app." },
-        @{ Label = "Controller software"
+        @{ Tab = "Overlays"; Label = "Controller software"
            Badge = "Very low"; BadgeBg = "#102A1E"; BadgeBorder = "#166534"; BadgeFg = "#4ADE80"
            Rows = @(
-               @("DualSense / remapping tools", "~0-1% avg + light USB/HID polling (~30-120 MB RAM)")
+               , @("DualSense / remapping tools", "~0-1% avg + light USB/HID polling (~30-120 MB RAM)")
            )
            Why = "Runs outside the game's render pipeline with minimal CPU cost unless the tool also draws its own overlay or polls sensors aggressively."
            Tip = "Safe to keep if you use adaptive triggers, haptics or remapping. For Steam Input on PlayStation/Switch controllers, keep Steam overlay too." },
-        @{ Label = "Cloud storage"
+
+        # --- Tab 2: Motherboard & background ---
+        @{ Tab = "Background"; Label = "Motherboard software"
+           Badge = "Medium-High"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
+           Rows = @(
+               @("Armoury Crate, MSI Center, GCC, NZXT CAM", "~1-5% CPU churn + frequent 1% / 0.1% low micro-stutters"),
+               @("Background services & helpers", "~5-15+ services/processes (~200-800 MB RAM)")
+           )
+           Why = "Installs multi-service stacks that continuously poll SMBus/EC sensors, fan controllers, RGB headers and telemetry, waking CPU cores and stalling hardware buses mid-game."
+           Tip = "Set fan curves in BIOS and avoid motherboard companion suites when you can. Only need lighting? Let ZeroHook block the suite and turn on RGB protector instead - it applies your lighting at sign-in, then closes it." },
+        @{ Tab = "Background"; Label = "RGB & peripheral suites"
+           Badge = "Medium"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
+           Rows = @(
+               @("iCUE, Synapse, G HUB, SteelSeries GG...", "~1-4% CPU churn + noticeable 1% / 0.1% low micro-stutters"),
+               @("Memory footprint", "~150-600+ MB RAM across helper services and UI processes")
+           )
+           Why = "Doesn't hook games directly, but constantly polls USB/SMBus devices and sends lighting updates every few milliseconds, waking CPU cores while you play."
+           Tip = "Save mouse DPI and bindings to onboard memory when your gear supports it. Only want your lighting? Let ZeroHook block the RGB app and turn on RGB protector instead - it applies your lighting at sign-in, then closes the RGB app." },
+        @{ Tab = "Background"; Label = "Windows extras, AI, telemetry & updaters"
+           Badge = "Low avg / Periodic spikes"; BadgeBg = "#132638"; BadgeBorder = "#1E4B6E"; BadgeFg = "#38BDF8"
+           Rows = @(
+               @("Widgets, Search WebView2, Phone Link, AI", "~200-700+ MB RAM + periodic background CPU/disk wake-ups"),
+               @("Telemetry & background updaters", "Sudden disk/CPU spikes mid-session during scheduled checks")
+           )
+           Why = "Background WebView2 processes, telemetry collectors and browser/app auto-updaters wake up on timers during gameplay, competing for CPU cache and disk I/O."
+           Tip = "Tick Windows extras, AI services, Telemetry, Browser AI models and Updaters in the Block row to keep them quiet while you play (Chrome and Edge still update via their About page)." },
+        @{ Tab = "Background"; Label = "Hardware monitors"
+           Badge = "Low avg / High spikes"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
+           Rows = @(
+               @("HWiNFO64, HWMonitor, GPU-Z, AIDA64...", "~1-3% CPU churn + 10-30+ ms GPU/SMBus stalls each polling tick"),
+               @("2+ monitors running together", "Contend on the same sensor locks (heavier 1% / 0.1% low hitches)")
+           )
+           Why = "Continuous GPU, CPU and motherboard SMBus/EC polling every 1-2 s uses the same NVIDIA power APIs as MSI Afterburner and locks hardware buses while games are rendering."
+           Tip = "Best used for diagnostics and closed before playing; if you keep HWiNFO open, right-click its GPU Power sensors > Disable Monitoring or raise the polling interval." },
+        @{ Tab = "Background"; Label = "Background game launchers"
+           Badge = "Low-Medium"; BadgeBg = "#132638"; BadgeBorder = "#1E4B6E"; BadgeFg = "#38BDF8"
+           Rows = @(
+               @("Extra launchers open (Epic, EA, Riot...)", "~300-800 MB RAM each (Chromium/Electron) + CPU/GPU wake-ups"),
+               @("Steam web views (steamwebhelper)", "~200-500 MB RAM + hardware-accelerated store/library pages")
+           )
+           Why = "Modern launchers embed full Chromium browsers that run animations, store feeds, video previews and update checks even when minimized to the system tray."
+           Tip = "Use ZeroHook's Game launchers button to stop unused launchers starting with Windows, and turn on Steam web helper to disable GPU acceleration in Steam's Chromium views." },
+        @{ Tab = "Background"; Label = "Cloud storage"
            Badge = "Low (spikes on sync)"; BadgeBg = "#102A1E"; BadgeBorder = "#166534"; BadgeFg = "#4ADE80"
            Rows = @(
                @("Idle at sign-in (OneDrive, Dropbox...)", "~0% avg FPS + ~100-300 MB RAM"),
@@ -22137,6 +22229,43 @@ function Get-KeepCostInfoEntries {
            Why = "Doesn't hook games, but syncing game saves, shader caches or screenshots in Documents or AppData mid-game triggers sudden disk I/O and CPU spikes."
            Tip = "If you don't need automatic sync right after sign-in, let ZeroHook stop auto-start and open your cloud app only when you want files synced." }
     )
+}
+
+function Get-PresentKeepCostGroups {
+    param($Candidates = $null)
+    $present = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    try {
+        $items = if ($null -ne $Candidates) { @($Candidates) }
+                 elseif ($Script:ScanData -and $Script:ScanData.Count -gt 0) { @(Get-BlockTargets -FromScanData $Script:ScanData) }
+                 else { @() }
+        foreach ($kg in @(Get-KeepChoiceGroups)) {
+            $km = $kg.Match
+            if ($items.Count -gt 0 -and @($items | Where-Object { & $km $_ } | Select-Object -First 1).Count -gt 0) {
+                [void]$present.Add([string]$kg.Label)
+            }
+        }
+        # Split Motherboard software vs RGB & peripheral suites for Tab 2
+        $moboApps = @("ASUS", "MSI", "GIGABYTE", "ASROCK", "NZXT")
+        $periphApps = @("CORSAIR", "LOGITECH", "RAZER", "STEELSERIES", "HYPERX", "KINGSTON", "G.SKILL", "OPENRGB / SIGNALRGB", "ATK / VGN", "AOC", "TURTLE BEACH")
+        $launcherApps = @("STEAM", "EPIC / EOS", "EA / ORIGIN", "UBISOFT", "GOG GALAXY", "RIOT", "BATTLE.NET", "ROCKSTAR", "PLAYNITE")
+        $winBgApps = @("WINDOWS", "WINDOWS AI", "TELEMETRY", "BACKGROUND UPDATERS", "BROWSER AI MODELS", "MICROSOFT EDGE", "GOOGLE CHROME")
+        foreach ($it in $items) {
+            $app = [string]$it.App
+            if ($app -in $moboApps)     { [void]$present.Add("Motherboard software") }
+            if ($app -in $periphApps)   { [void]$present.Add("RGB & peripheral suites") }
+            if ($app -in $launcherApps) { [void]$present.Add("Background game launchers") }
+            if ($app -in $winBgApps)    { [void]$present.Add("Windows extras, AI, telemetry & updaters") }
+        }
+        if ($Script:ScanData -and $Script:ScanData.ContainsKey("RunningProcs")) {
+            foreach ($rp in @($Script:ScanData.RunningProcs)) {
+                if (-not $rp) { continue }
+                $rApp = Get-AppCategory ([string]$rp.ProcessName)
+                if ($rApp -eq "HARDWARE MONITORS") { [void]$present.Add("Hardware monitors") }
+                elseif ($rApp -in $launcherApps)   { [void]$present.Add("Background game launchers") }
+            }
+        }
+    } catch { }
+    return @($present)
 }
 
 function Show-KeepCostInfoWindow {
@@ -22150,7 +22279,7 @@ function Show-KeepCostInfoWindow {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="What keeping overlays and apps costs - ZeroHook"
-        Width="760" Height="700" MinWidth="620" MinHeight="460"
+        Width="780" Height="720" MinWidth="620" MinHeight="460"
         ResizeMode="CanResize" WindowStartupLocation="CenterOwner"
         Background="#131316" Foreground="#E4E4E7"
         FontFamily="Segoe UI" UseLayoutRounding="True">
@@ -22164,17 +22293,26 @@ $ThemeResources
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <StackPanel Grid.Row="0" Margin="0,0,0,10">
-            <TextBlock Text="What does keeping each one cost?" FontSize="19" FontWeight="Bold" Foreground="#FFFFFF"/>
+            <TextBlock Text="What does each one cost?" FontSize="19" FontWeight="Bold" Foreground="#FFFFFF"/>
             <TextBlock FontSize="12.5" Foreground="#A1A1AA" TextWrapping="Wrap" Margin="0,4,0,0"
                        Text="Typical ballpark ranges from independent testing and community captures (not measured on this PC)."/>
             <Border Background="#182230" BorderBrush="#2A3E59" BorderThickness="1" CornerRadius="6" Padding="11,8" Margin="0,9,0,0">
                 <TextBlock FontSize="12" Foreground="#CBD5E1" TextWrapping="Wrap" LineHeight="17.5"
-                           Text="Why numbers vary: a 0.2 ms hook is barely noticeable when GPU-limited at 60 FPS (~1%), but costs ~6% at 300 FPS. Hooks also stack on the same Present() path, so keeping 2-3 overlays hurts 1% and 0.1% lows much more than keeping one."/>
+                           Text="Why numbers vary: a 0.2 ms hook is barely noticeable at 60 FPS (~1%), but costs ~6% at 300 FPS - and hooks stack on Present(). Background suites and sensor polling don't hook games, but wake CPU cores or stall GPU/SMBus drivers every polling tick, hitting 1% and 0.1% lows."/>
             </Border>
         </StackPanel>
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,4,0">
-            <StackPanel x:Name="CostCardsPanel"/>
-        </ScrollViewer>
+        <TabControl Grid.Row="1" Background="Transparent" BorderThickness="0" Padding="0">
+            <TabItem Header="Overlays &amp; hooks">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,10,0,0" Padding="0,0,4,0">
+                    <StackPanel x:Name="OverlayCostCardsPanel"/>
+                </ScrollViewer>
+            </TabItem>
+            <TabItem Header="Motherboard &amp; background">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,10,0,0" Padding="0,0,4,0">
+                    <StackPanel x:Name="BgCostCardsPanel"/>
+                </ScrollViewer>
+            </TabItem>
+        </TabControl>
         <DockPanel Grid.Row="2" Margin="0,12,0,0">
             <Button x:Name="BtnCostClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="92" Padding="18,4" IsCancel="True" IsDefault="True"/>
             <TextBlock Foreground="#71717A" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"
@@ -22194,7 +22332,8 @@ $ThemeResources
     if ($ZeroHookLogo) { $costWin.Icon = $ZeroHookLogo }
 
     $bc = New-Object System.Windows.Media.BrushConverter
-    $cardsPanel = $costWin.FindName("CostCardsPanel")
+    $overlayPanel = $costWin.FindName("OverlayCostCardsPanel")
+    $bgPanel      = $costWin.FindName("BgCostCardsPanel")
     foreach ($entry in @(Get-KeepCostInfoEntries)) {
         $isOnPc = $presentSet.Contains([string]$entry.Label)
         $card = New-Object System.Windows.Controls.Border
@@ -22275,11 +22414,12 @@ $ThemeResources
         [void]$grid.ColumnDefinitions.Add($col0)
         [void]$grid.ColumnDefinitions.Add($col1)
 
-        for ($rIdx = 0; $rIdx -lt $entry.Rows.Count; $rIdx++) {
+        $entryRows = if ($entry.Rows.Count -eq 2 -and $entry.Rows[0] -is [string] -and $entry.Rows[1] -is [string]) { @(, $entry.Rows) } else { @($entry.Rows) }
+        for ($rIdx = 0; $rIdx -lt $entryRows.Count; $rIdx++) {
             $rd = New-Object System.Windows.Controls.RowDefinition
             $rd.Height = [System.Windows.GridLength]::Auto
             [void]$grid.RowDefinitions.Add($rd)
-            $pair = $entry.Rows[$rIdx]
+            $pair = $entryRows[$rIdx]
             $topPad = if ($rIdx -eq 0) { 0 } else { 4 }
 
             $kTxt = New-Object System.Windows.Controls.TextBlock
@@ -22336,8 +22476,48 @@ $ThemeResources
         $tipTxt.Inlines.Add($tipVal)
         [void]$stack.Children.Add($tipTxt)
 
+        # Optional Note line (supports an inline clickable link)
+        if ($entry.NotePrefix -or $entry.NoteLinkText -or $entry.NoteSuffix) {
+            $noteTxt = New-Object System.Windows.Controls.TextBlock
+            $noteTxt.FontSize = 12
+            $noteTxt.LineHeight = 17
+            $noteTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
+            $noteTxt.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
+            $noteLbl = [System.Windows.Documents.Run]::new("Note: ")
+            $noteLbl.FontWeight = [System.Windows.FontWeights]::SemiBold
+            $noteLbl.Foreground = $bc.ConvertFromString("#4ADE80")
+            $noteTxt.Inlines.Add($noteLbl)
+            if ($entry.NotePrefix) {
+                $pRun = [System.Windows.Documents.Run]::new($entry.NotePrefix)
+                $pRun.Foreground = $bc.ConvertFromString("#D4D4D8")
+                $noteTxt.Inlines.Add($pRun)
+            }
+            if ($entry.NoteLinkText -and $entry.NoteLinkUrl) {
+                $hl = New-Object System.Windows.Documents.Hyperlink
+                $hl.Foreground = $bc.ConvertFromString("#38BDF8")
+                $hl.FontWeight = [System.Windows.FontWeights]::SemiBold
+                $hl.Cursor = [System.Windows.Input.Cursors]::Hand
+                $hl.Tag = [string]$entry.NoteLinkUrl
+                $hl.ToolTip = [string]$entry.NoteLinkUrl
+                [void]$hl.Inlines.Add([System.Windows.Documents.Run]::new([string]$entry.NoteLinkText))
+                $hl.Add_Click({
+                    param($linkSender, $e)
+                    $e.Handled = $true
+                    try { Start-Process ([string]$linkSender.Tag) } catch { }
+                })
+                $noteTxt.Inlines.Add($hl)
+            }
+            if ($entry.NoteSuffix) {
+                $sRun = [System.Windows.Documents.Run]::new($entry.NoteSuffix)
+                $sRun.Foreground = $bc.ConvertFromString("#D4D4D8")
+                $noteTxt.Inlines.Add($sRun)
+            }
+            [void]$stack.Children.Add($noteTxt)
+        }
+
         $card.Child = $stack
-        [void]$cardsPanel.Children.Add($card)
+        $targetPanel = if ($entry.Tab -eq "Background") { $bgPanel } else { $overlayPanel }
+        [void]$targetPanel.Children.Add($card)
     }
 
     $costWin.FindName("BtnCostClose").Add_Click({ $costWin.Close() })
@@ -22607,16 +22787,7 @@ $ThemeResources
         $picker.FindName("BtnUncheckVisible").Margin = [System.Windows.Thickness]::new(6, 0, 6, 0)
         $btnPickerCosts = $picker.FindName("BtnPickerCosts")
         $btnPickerCosts.Visibility = [System.Windows.Visibility]::Visible
-        $presentForCosts = [System.Collections.Generic.List[string]]::new()
-        try {
-            foreach ($kg in @(Get-KeepChoiceGroups)) {
-                $km = $kg.Match
-                if (@($Candidates | Where-Object { & $km $_ } | Select-Object -First 1).Count -gt 0) {
-                    [void]$presentForCosts.Add([string]$kg.Label)
-                }
-            }
-        } catch { }
-        $btnPickerCosts.Tag = [PSCustomObject]@{ Owner = $picker; Present = $presentForCosts.ToArray() }
+        $btnPickerCosts.Tag = [PSCustomObject]@{ Owner = $picker; Present = @(Get-PresentKeepCostGroups -Candidates $Candidates) }
         $btnPickerCosts.Add_Click({
             param($s)
             Show-KeepCostInfoWindow -Owner $s.Tag.Owner -PresentGroups $s.Tag.Present
@@ -23014,7 +23185,7 @@ function Show-TaskStatus {
     & $line "Exclusions" "$(@(Get-SavedExclusions).Count) item(s) skipped by the task"
     & $line "Last AutoBlock" (Get-LastAutoBlockRun -MaxLines 1).Summary
     $launcherTaskInfo = Get-LauncherReapplyDiagInfo -AllTasks $rootTasks -SkipAudit
-    $launcherLine = if ($launcherTaskInfo.State -eq "NotRegistered") { "Not set (no Steam, Epic or GOG Galaxy found, or not enabled)" }
+    $launcherLine = if ($launcherTaskInfo.State -eq "NotRegistered") { "Not set (no Steam, Epic, GOG Galaxy or Discord found, or not enabled)" }
                     else { "$($launcherTaskInfo.State) (20s after $($launcherTaskInfo.WatchText) start; last run: $($launcherTaskInfo.LastRunTime), result: $($launcherTaskInfo.LastTaskResult))" }
     & $line "Launcher relaunch" $launcherLine $(if ($launcherTaskInfo.State -eq "Ready" -or $launcherTaskInfo.State -eq "Running") { "Green" } else { "Gray" })
     & $line "Run log" (Hide-Username $AutoBlockLogFile)
@@ -23389,7 +23560,7 @@ function Render-PerAppSummary {
                 Add-Log -Badge "  [TIP] " -Message "NVIDIA Overlay runs outside your games. To stop it, turn off NVIDIA Overlay in the NVIDIA app (Settings > Features). Blocking NVIDIA's capture DLL already keeps it out of games." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
             if (@($procNames | Where-Object { $_ -match '(?i)^Discord(PTB|Canary)?$' }).Count) {
-                Add-Log -Badge "  [TIP] " -Message "Keep Discord Clips off (Discord > Settings > Clips > Enable Clipping): Clips captures games through Windows Graphics Capture even with Discord's overlay blocked, and its continuous background recording buffer can cause periodic microstutters." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+                Add-Log -Badge "  [TIP] " -Message "Keep Discord Clips off (Discord > Settings > Clips > Enable Clipping) and turn off Settings > Game Overlay (Enable Overlay and Enable Legacy Overlay): Clips captures games via Windows Graphics Capture and Discord's newer widget overlay still draws over borderless games even with Discord's overlay DLLs blocked (if you keep the overlay, turn off Overlay Notifications and unpin the Voice widget)." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
             # Game Bar running while Game Bar background is ticked looks like the option didn't work: say what it does
             if (@($procNames | Where-Object { $_ -match '(?i)^GameBar(FTServer)?$' }).Count) {
@@ -28543,7 +28714,7 @@ $ThemeResources
     $btnKeepCosts = $win.FindName("BtnKeepCosts")
     $btnKeepCosts.Tag = [PSCustomObject]@{
         Owner = $win
-        Present = @($groups | Where-Object { @($_.Items).Count -gt 0 } | ForEach-Object { [string]$_.Label })
+        Present = @(Get-PresentKeepCostGroups -Candidates $Candidates)
     }
     $btnKeepCosts.Add_Click({
         param($s)
@@ -29195,11 +29366,19 @@ function Enable-ProcessCreationAuditForLaunchers {
     if (-not (Test-Path -LiteralPath $LauncherAuditUndoFile -PathType Leaf)) {
         $wasOn = if ($curState -eq "On") { "1" } else { "0" }
         Set-Content -LiteralPath $LauncherAuditUndoFile -Value $wasOn -Encoding ASCII -Force
+    } elseif ($curState -eq "Off") {
+        # Overwrite any stale "1" saved by earlier localized auditpol parsing when auditing was actually Off
+        Set-Content -LiteralPath $LauncherAuditUndoFile -Value "0" -Encoding ASCII -Force
     }
     if ($curState -ne "On") {
         $auditpol = Join-Path ([Environment]::SystemDirectory) "auditpol.exe"
-        [void](Invoke-HiddenProcess -FilePath $auditpol -Arguments "/set /subcategory:`"$ProcessCreationAuditGuid`" /success:enable")
-        Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Enabled Windows Process Creation auditing (Event ID 4688) for launcher relaunch detection." -ForceTrim
+        $setRes = Invoke-HiddenProcess -FilePath $auditpol -Arguments "/set /subcategory:`"$ProcessCreationAuditGuid`" /success:enable" -CaptureOutput
+        if ($setRes.ExitCode -eq 0) {
+            Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Enabled Windows Process Creation auditing (Event ID 4688) for launcher relaunch detection." -ForceTrim
+        } else {
+            $errDetail = "$($setRes.StdErr) $($setRes.StdOut)".Trim() -replace '\s+', ' '
+            Write-DiagnosticLog -Level "WARN" -Source "TASK" -Message "Failed to enable Windows Process Creation auditing (Event ID 4688): auditpol exited with code $($setRes.ExitCode)$(if ($errDetail) { " ($errDetail)" })." -ForceTrim
+        }
     }
 }
 
@@ -29212,8 +29391,13 @@ function Restore-ProcessCreationAuditIfNeeded {
         $wasOn = (Get-Content -LiteralPath $undoPath -Raw -ErrorAction Stop).Trim()
         if ($wasOn -eq "0") {
             $auditpol = Join-Path ([Environment]::SystemDirectory) "auditpol.exe"
-            [void](Invoke-HiddenProcess -FilePath $auditpol -Arguments "/set /subcategory:`"$ProcessCreationAuditGuid`" /success:disable")
-            Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Restored Windows Process Creation auditing (disabled, as it was before ZeroHook)." -ForceTrim
+            $disRes = Invoke-HiddenProcess -FilePath $auditpol -Arguments "/set /subcategory:`"$ProcessCreationAuditGuid`" /success:disable" -CaptureOutput
+            if ($disRes.ExitCode -eq 0) {
+                Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Restored Windows Process Creation auditing (disabled, as it was before ZeroHook)." -ForceTrim
+            } else {
+                $errDetail = "$($disRes.StdErr) $($disRes.StdOut)".Trim() -replace '\s+', ' '
+                Write-DiagnosticLog -Level "WARN" -Source "TASK" -Message "Failed to restore Windows Process Creation auditing: auditpol exited with code $($disRes.ExitCode)$(if ($errDetail) { " ($errDetail)" })." -ForceTrim
+            }
         }
     } catch {
         Write-DiagnosticSkip -Source "TASK" -Context "Restore Process Creation audit policy" -Target $undoPath -ErrorRecord $_
@@ -29836,6 +30020,7 @@ $ChkStartMenu.Add_Click({
 })
 $BtnDebugMode.Add_Click({ Invoke-UiAction "Toggle debug mode" { Invoke-ToggleDebugMode } })
 $BtnAboutInfo.Add_Click({ Invoke-UiAction "Open guide" { Show-AboutInfoWindow } })
+$BtnFpsCost.Add_Click({ Invoke-UiAction "Open FPS cost" { Show-KeepCostInfoWindow -Owner $Window -PresentGroups @(Get-PresentKeepCostGroups) } })
 $BtnOverlayStatus.Add_Click({ Invoke-UiAction "Open overlay DLL status" { Show-OverlayStatusWindow } })
 $BtnRefresh.Add_Click({
     Invoke-UiAction "Full rescan" {
