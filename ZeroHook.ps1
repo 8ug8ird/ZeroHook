@@ -2300,7 +2300,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.2.8"
+$AppVersion             = "1.2.9"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -2324,6 +2324,18 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.2.9"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "Improved" = @(
+                "FPS cost -> Controller software: added a Note explaining that separate from controller software, many games poll all 4 Windows XInput slots every frame and leaving an unused controller plugged in made empty-slot checks ~6x slower in ZeroHook's test (~0.2 ms/frame, ~4% avg and 1% lows at 240 FPS in CPU-bound games), advising players on mouse and keyboard to unplug unused controllers (or switch wireless ones off)."
+            )
+            "Fixed" = @(
+                "FPS cost -> Controller software row: replaced nested arrays with row hashtables across all 14 FPS cost cards so PowerShell's pipeline can no longer unroll single-row cards into garbled characters ('D u' / '~ 0') instead of DualSense / remapping tools (~0-1% avg + light USB/HID polling, ~30-120 MB RAM)."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.2.8"
         Date     = "December 2026"
@@ -22108,45 +22120,45 @@ function Get-KeepCostInfoEntries {
         @{ Tab = "Overlays"; Label = "Steam overlay"
            Badge = "Low-Medium"; BadgeBg = "#132638"; BadgeBorder = "#1E4B6E"; BadgeFg = "#38BDF8"
            Rows = @(
-               @("Hook + Vulkan layer active", "~1-3% avg (~0.1-0.3 ms/frame), higher in Vulkan & high-FPS games"),
-               @("Steam client UI (steamwebhelper)", "~200-500 MB RAM + occasional background GPU wake-ups")
+               @{ K = "Hook + Vulkan layer active"; V = "~1-3% avg (~0.1-0.3 ms/frame), higher in Vulkan & high-FPS games" },
+               @{ K = "Steam client UI (steamwebhelper)"; V = "~200-500 MB RAM + occasional background GPU wake-ups" }
            )
            Why = "gameoverlayrenderer64.dll and Steam's Vulkan layer wrap every frame's Present() call; even if you never press Shift+Tab, the hook stays in the game's render path."
            Tip = "Keep only if you use Shift+Tab, Steam screenshots, or Steam Input for PlayStation, Switch or other non-Xbox controllers." },
         @{ Tab = "Overlays"; Label = "Discord overlay"
            Badge = "Medium"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
            Rows = @(
-               @("Hook + Vulkan layer idle", "~0.5-2% avg (~0.1-0.25 ms/frame)"),
-               @("Voice overlay / popups animating", "~1-4% avg + noticeable 1% and 0.1% low dips"),
-               @("Discord Clips enabled", "Continuous capture overhead via Windows Graphics Capture")
+               @{ K = "Hook + Vulkan layer idle"; V = "~0.5-2% avg (~0.1-0.25 ms/frame)" },
+               @{ K = "Voice overlay / popups animating"; V = "~1-4% avg + noticeable 1% and 0.1% low dips" },
+               @{ K = "Discord Clips enabled"; V = "Continuous capture overhead via Windows Graphics Capture" }
            )
            Why = "DiscordHook64.dll hooks DirectX/Vulkan Present() and syncs with Discord's Chromium process; animated speaking indicators and popups add frame-time spikes."
            Tip = "Whether you keep or block the overlay, turn off Discord > Settings > Clips > Enable Clipping unless you use Clips, and under Settings > Game Overlay turn off Enable Overlay and Enable Legacy Overlay (or turn off Overlay Notifications and unpin the Voice widget if you keep it)." },
         @{ Tab = "Overlays"; Label = "NVIDIA app and overlay"
            Badge = "Low idle / High active"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
            Rows = @(
-               @("Overlay off, nvspcap64.dll loaded", "~0-1.5% avg (~0.05-0.2 ms/frame)"),
-               @("Performance HUD visible", "~1-3% avg (~0.1-0.4 ms/frame)"),
-               @("Instant Replay (ShadowPlay) on", "~2-5% avg (~0.2-0.6 ms) + ~300-600 MB VRAM"),
-               @("Game Filters & Photo Mode on", "~2-15% avg (~0.3-1.5+ ms), worst on older app builds; active RTX HDR / Dynamic Vibrance ~3-8%")
+               @{ K = "Overlay off, nvspcap64.dll loaded"; V = "~0-1.5% avg (~0.05-0.2 ms/frame)" },
+               @{ K = "Performance HUD visible"; V = "~1-3% avg (~0.1-0.4 ms/frame)" },
+               @{ K = "Instant Replay (ShadowPlay) on"; V = "~2-5% avg (~0.2-0.6 ms) + ~300-600 MB VRAM" },
+               @{ K = "Game Filters & Photo Mode on"; V = "~2-15% avg (~0.3-1.5+ ms), worst on older app builds; active RTX HDR / Dynamic Vibrance ~3-8%" }
            )
            Why = "nvspcap64.dll sits on the game's Present() path; sensor polling, NVENC capture copies, temp disk writes and filter hooks cause 1% and 0.1% low spikes (worse with Desktop Capture on)."
            Tip = "If you keep it, turn off Game Filters and Photo Mode in NVIDIA App Settings unless you use RTX HDR or filters, disable Instant Replay when not clipping, and keep the Alt+R Statistics HUD off (or on Basic/FPS instead of Advanced GPU power/sensor polling)." },
         @{ Tab = "Overlays"; Label = "AMD overlay"
            Badge = "Medium"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
            Rows = @(
-               @("Overlay off, amddvr64 / amdihk64", "~0-2% avg (~0.05-0.25 ms/frame)"),
-               @("Metrics overlay visible", "~1-3% avg (~0.1-0.4 ms/frame)"),
-               @("Instant Replay / recording on", "~2-5% avg (~0.2-0.6 ms) + ~300-500 MB VRAM")
+               @{ K = "Overlay off, amddvr64 / amdihk64"; V = "~0-2% avg (~0.05-0.25 ms/frame)" },
+               @{ K = "Metrics overlay visible"; V = "~1-3% avg (~0.1-0.4 ms/frame)" },
+               @{ K = "Instant Replay / recording on"; V = "~2-5% avg (~0.2-0.6 ms) + ~300-500 MB VRAM" }
            )
            Why = "amdihk64.dll and amddvr64.dll hook Present() while AMD Software runs, even with the in-game overlay switched off; metrics polling and replay buffers add periodic frame-time hitches."
            Tip = "You can keep AMD Software for GPU tuning while still blocking its overlay hook via ZeroHook's AMD overlay checkbox; if you keep the overlay, turn off Instant Replay and the Metrics overlay (Ctrl+Shift+O) when not in use." },
         @{ Tab = "Overlays"; Label = "RTSS app and overlay"
            Badge = "Very low (limiter) / Medium (heavy OSD)"; BadgeBg = "#102A1E"; BadgeBorder = "#166534"; BadgeFg = "#4ADE80"
            Rows = @(
-               @("Frame limiter / basic FPS counter", "~0-1% avg (~0.05-0.15 ms/frame); limiter often improves pacing"),
-               @("Full OSD + heavy sensor polling", "~1-3% avg + 1% / 0.1% low spikes on every polling tick"),
-               @("MSI Afterburner Power percent on", "~0-2% avg, but 10-30+ ms GPU driver stalls each polling tick (heavy 1% / 0.1% low dips)")
+               @{ K = "Frame limiter / basic FPS counter"; V = "~0-1% avg (~0.05-0.15 ms/frame); limiter often improves pacing" },
+               @{ K = "Full OSD + heavy sensor polling"; V = "~1-3% avg + 1% / 0.1% low spikes on every polling tick" },
+               @{ K = "MSI Afterburner Power percent on"; V = "~0-2% avg, but 10-30+ ms GPU driver stalls each polling tick (heavy 1% / 0.1% low dips)" }
            )
            Why = "RTSS itself is one of the lightest overlays, but polling GPU power and thermal sensors (especially MSI Afterburner's Power percent graph) can stall the driver every polling interval."
            Tip = "Fine to keep if you want RTSS's frame limiter or basic FPS readout; in MSI Afterburner, untick the Power percent graph checkmark (not just OSD)."
@@ -22157,74 +22169,75 @@ function Get-KeepCostInfoEntries {
         @{ Tab = "Overlays"; Label = "Recording & streaming"
            Badge = "Low idle / High active"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
            Rows = @(
-               @("Game Bar / idle capture hooks", "~0-2% avg (~0.05-0.25 ms/frame)"),
-               @("Active OBS / Streamlabs / Medal / DVR", "~2-8% avg + ~300-800 MB VRAM + encoder load"),
-               @("Medal / Streamlabs UI in background", "~300-700 MB RAM (Chromium/Electron) + extra CPU wake-ups")
+               @{ K = "Game Bar / idle capture hooks"; V = "~0-2% avg (~0.05-0.25 ms/frame)" },
+               @{ K = "Active OBS / Streamlabs / Medal / DVR"; V = "~2-8% avg + ~300-800 MB VRAM + encoder load" },
+               @{ K = "Medal / Streamlabs UI in background"; V = "~300-700 MB RAM (Chromium/Electron) + extra CPU wake-ups" }
            )
            Why = "Game capture copies every rendered frame off the GPU and runs encoding plus ring-buffer writes; background clippers keep that load running for your whole session."
            Tip = "Keep only the specific tool you actively record with (let ZeroHook block the others), and close OBS or Medal when you aren't capturing." },
         @{ Tab = "Overlays"; Label = "Overwolf"
            Badge = "High"; BadgeBg = "#3B1818"; BadgeBorder = "#991B1B"; BadgeFg = "#F87171"
            Rows = @(
-               @("Overwolf client + in-game apps", "~3-10% avg (~0.4-1.5+ ms/frame) + heavy 1% / 0.1% low hit"),
-               @("Memory footprint", "~300-800 MB RAM (Chromium overlay + per-game web add-ons)")
+               @{ K = "Overwolf client + in-game apps"; V = "~3-10% avg (~0.4-1.5+ ms/frame) + heavy 1% / 0.1% low hit" },
+               @{ K = "Memory footprint"; V = "~300-800 MB RAM (Chromium overlay + per-game web add-ons)" }
            )
            Why = "Runs a full Chromium browser overlay plus JavaScript add-ons (trackers, maps, ads, auto-clippers) hooked directly into the game window."
            Tip = "Keep only if you rely on a specific in-game tracker; otherwise block it and open mod managers only while installing mods." },
         @{ Tab = "Overlays"; Label = "Controller software"
            Badge = "Very low"; BadgeBg = "#102A1E"; BadgeBorder = "#166534"; BadgeFg = "#4ADE80"
            Rows = @(
-               , @("DualSense / remapping tools", "~0-1% avg + light USB/HID polling (~30-120 MB RAM)")
+               @{ K = "DualSense / remapping tools"; V = "~0-1% avg + light USB/HID polling (~30-120 MB RAM)" }
            )
            Why = "Runs outside the game's render pipeline with minimal CPU cost unless the tool also draws its own overlay or polls sensors aggressively."
-           Tip = "Safe to keep if you use adaptive triggers, haptics or remapping. For Steam Input on PlayStation/Switch controllers, keep Steam overlay too." },
+           Tip = "Safe to keep if you use adaptive triggers, haptics or remapping. For Steam Input on PlayStation/Switch controllers, keep Steam overlay too."
+           NotePrefix = "Separate from controller software: many games poll all 4 Windows XInput slots every frame. Leaving an unused controller plugged in made empty-slot checks ~6x slower in ZeroHook's test (~0.2 ms/frame, ~4% avg and 1% lows at 240 FPS in CPU-bound games). Playing with mouse and keyboard? Unplug unused controllers (or switch wireless ones off)." },
 
         # --- Tab 2: Motherboard & background ---
         @{ Tab = "Background"; Label = "Motherboard software"
            Badge = "Medium-High"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
            Rows = @(
-               @("Armoury Crate, MSI Center, GCC, NZXT CAM", "~1-5% CPU churn + frequent 1% / 0.1% low micro-stutters"),
-               @("Background services & helpers", "~5-15+ services/processes (~200-800 MB RAM)")
+               @{ K = "Armoury Crate, MSI Center, GCC, NZXT CAM"; V = "~1-5% CPU churn + frequent 1% / 0.1% low micro-stutters" },
+               @{ K = "Background services & helpers"; V = "~5-15+ services/processes (~200-800 MB RAM)" }
            )
            Why = "Installs multi-service stacks that continuously poll SMBus/EC sensors, fan controllers, RGB headers and telemetry, waking CPU cores and stalling hardware buses mid-game."
            Tip = "Set fan curves in BIOS and avoid motherboard companion suites when you can. Only need lighting? Let ZeroHook block the suite and turn on RGB protector instead - it applies your lighting at sign-in, then closes it." },
         @{ Tab = "Background"; Label = "RGB & peripheral suites"
            Badge = "Medium"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
            Rows = @(
-               @("iCUE, Synapse, G HUB, SteelSeries GG...", "~1-4% CPU churn + noticeable 1% / 0.1% low micro-stutters"),
-               @("Memory footprint", "~150-600+ MB RAM across helper services and UI processes")
+               @{ K = "iCUE, Synapse, G HUB, SteelSeries GG..."; V = "~1-4% CPU churn + noticeable 1% / 0.1% low micro-stutters" },
+               @{ K = "Memory footprint"; V = "~150-600+ MB RAM across helper services and UI processes" }
            )
            Why = "Doesn't hook games directly, but constantly polls USB/SMBus devices and sends lighting updates every few milliseconds, waking CPU cores while you play."
            Tip = "Save mouse DPI and bindings to onboard memory when your gear supports it. Only want your lighting? Let ZeroHook block the RGB app and turn on RGB protector instead - it applies your lighting at sign-in, then closes the RGB app." },
         @{ Tab = "Background"; Label = "Windows extras, AI, telemetry & updaters"
            Badge = "Low avg / Periodic spikes"; BadgeBg = "#132638"; BadgeBorder = "#1E4B6E"; BadgeFg = "#38BDF8"
            Rows = @(
-               @("Widgets, Search WebView2, Phone Link, AI", "~200-700+ MB RAM + periodic background CPU/disk wake-ups"),
-               @("Telemetry & background updaters", "Sudden disk/CPU spikes mid-session during scheduled checks")
+               @{ K = "Widgets, Search WebView2, Phone Link, AI"; V = "~200-700+ MB RAM + periodic background CPU/disk wake-ups" },
+               @{ K = "Telemetry & background updaters"; V = "Sudden disk/CPU spikes mid-session during scheduled checks" }
            )
            Why = "Background WebView2 processes, telemetry collectors and browser/app auto-updaters wake up on timers during gameplay, competing for CPU cache and disk I/O."
            Tip = "Tick Windows extras, AI services, Telemetry, Browser AI models and Updaters in the Block row to keep them quiet while you play (Chrome and Edge still update via their About page)." },
         @{ Tab = "Background"; Label = "Hardware monitors"
            Badge = "Low avg / High spikes"; BadgeBg = "#2A2410"; BadgeBorder = "#854D0E"; BadgeFg = "#FBBF24"
            Rows = @(
-               @("HWiNFO64, HWMonitor, GPU-Z, AIDA64...", "~1-3% CPU churn + 10-30+ ms GPU/SMBus stalls each polling tick"),
-               @("2+ monitors running together", "Contend on the same sensor locks (heavier 1% / 0.1% low hitches)")
+               @{ K = "HWiNFO64, HWMonitor, GPU-Z, AIDA64..."; V = "~1-3% CPU churn + 10-30+ ms GPU/SMBus stalls each polling tick" },
+               @{ K = "2+ monitors running together"; V = "Contend on the same sensor locks (heavier 1% / 0.1% low hitches)" }
            )
            Why = "Continuous GPU, CPU and motherboard SMBus/EC polling every 1-2 s uses the same NVIDIA power APIs as MSI Afterburner and locks hardware buses while games are rendering."
            Tip = "Best used for diagnostics and closed before playing; if you keep HWiNFO open, right-click its GPU Power sensors > Disable Monitoring or raise the polling interval." },
         @{ Tab = "Background"; Label = "Background game launchers"
            Badge = "Low-Medium"; BadgeBg = "#132638"; BadgeBorder = "#1E4B6E"; BadgeFg = "#38BDF8"
            Rows = @(
-               @("Extra launchers open (Epic, EA, Riot...)", "~300-800 MB RAM each (Chromium/Electron) + CPU/GPU wake-ups"),
-               @("Steam web views (steamwebhelper)", "~200-500 MB RAM + hardware-accelerated store/library pages")
+               @{ K = "Extra launchers open (Epic, EA, Riot...)"; V = "~300-800 MB RAM each (Chromium/Electron) + CPU/GPU wake-ups" },
+               @{ K = "Steam web views (steamwebhelper)"; V = "~200-500 MB RAM + hardware-accelerated store/library pages" }
            )
            Why = "Modern launchers embed full Chromium browsers that run animations, store feeds, video previews and update checks even when minimized to the system tray."
            Tip = "Use ZeroHook's Game launchers button to stop unused launchers starting with Windows, and turn on Steam web helper to disable GPU acceleration in Steam's Chromium views." },
         @{ Tab = "Background"; Label = "Cloud storage"
            Badge = "Low (spikes on sync)"; BadgeBg = "#102A1E"; BadgeBorder = "#166534"; BadgeFg = "#4ADE80"
            Rows = @(
-               @("Idle at sign-in (OneDrive, Dropbox...)", "~0% avg FPS + ~100-300 MB RAM"),
-               @("While syncing or indexing files", "Brief disk and CPU stutter spikes in 1% and 0.1% lows")
+               @{ K = "Idle at sign-in (OneDrive, Dropbox...)"; V = "~0% avg FPS + ~100-300 MB RAM" },
+               @{ K = "While syncing or indexing files"; V = "Brief disk and CPU stutter spikes in 1% and 0.1% lows" }
            )
            Why = "Doesn't hook games, but syncing game saves, shader caches or screenshots in Documents or AppData mid-game triggers sudden disk I/O and CPU spikes."
            Tip = "If you don't need automatic sync right after sign-in, let ZeroHook stop auto-start and open your cloud app only when you want files synced." }
@@ -22414,7 +22427,7 @@ $ThemeResources
         [void]$grid.ColumnDefinitions.Add($col0)
         [void]$grid.ColumnDefinitions.Add($col1)
 
-        $entryRows = if ($entry.Rows.Count -eq 2 -and $entry.Rows[0] -is [string] -and $entry.Rows[1] -is [string]) { @(, $entry.Rows) } else { @($entry.Rows) }
+        $entryRows = @($entry.Rows)
         for ($rIdx = 0; $rIdx -lt $entryRows.Count; $rIdx++) {
             $rd = New-Object System.Windows.Controls.RowDefinition
             $rd.Height = [System.Windows.GridLength]::Auto
@@ -22423,7 +22436,7 @@ $ThemeResources
             $topPad = if ($rIdx -eq 0) { 0 } else { 4 }
 
             $kTxt = New-Object System.Windows.Controls.TextBlock
-            $kTxt.Text = $pair[0]
+            $kTxt.Text = [string]$pair.K
             $kTxt.FontSize = 12
             $kTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
             $kTxt.Foreground = $bc.ConvertFromString("#D4D4D8")
@@ -22434,7 +22447,7 @@ $ThemeResources
             [void]$grid.Children.Add($kTxt)
 
             $vTxt = New-Object System.Windows.Controls.TextBlock
-            $vTxt.Text = $pair[1]
+            $vTxt.Text = [string]$pair.V
             $vTxt.FontSize = 12
             $vTxt.Foreground = $bc.ConvertFromString("#F4F4F5")
             $vTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
