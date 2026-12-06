@@ -36,9 +36,9 @@ Prefer a portable app? Download **`ZeroHook.exe`** from the [Releases](../../rel
 
 ---
 
-ZeroHook is a free, open-source PowerShell utility for Windows 10 and 11 that finds and blocks third-party overlay DLLs, Vulkan implicit layers, Xbox Game Bar capture, telemetry, and the RGB, motherboard and other vendor software that keeps running in the background while you play. It also shows you, live, which hook DLLs are actually loaded inside a running game or program, explains your PC's crashes and driver errors in plain words, and can add your games to Windows Defender's exclusions.
+ZeroHook is a free, open-source PowerShell utility for Windows 10 and 11 that finds and blocks third-party overlay DLLs, Vulkan implicit layers, Xbox Game Bar capture, telemetry, and the RGB, motherboard and other vendor software that keeps running in the background while you play (and yes, your RGB lighting still works with the **RGB protector** setting). It also shows you, live, which hook DLLs are actually loaded inside a running game or program, explains your PC's crashes and driver errors in plain words, and can add your games to Windows Defender's exclusions.
 
-- **Smoother frame pacing and better 1% and 0.1% lows:** no overlay hooks sitting in your game's frames, and no RGB suite or motherboard app polling your sensors in the background while you play (and yes, your RGB lighting still works with the **RGB protector** setting). In the [benchmarks](#benchmarks) below, 1% lows went up 4-8%, 0.1% lows 7-16% and average FPS 1-8%.
+- **Smoother frame pacing and better 1% and 0.1% lows:** no overlay hooks sitting in your game's frames, and no RGB suite or motherboard app polling your sensors in the background while you play. In the [benchmarks](#benchmarks) below, 1% lows went up 4-8%, 0.1% lows 7-16% and average FPS 1-8% (and in a GPU-limited 4K full ray tracing test, VRAM use dropped by 1.3 GB).
 - **More free RAM:** about 1 to 5 GB more at idle on PCs with 16 to 64 GB of RAM. How much you get depends on what's installed (RGB suites, motherboard software, launchers, Widgets, Copilot); see the [benchmarks](#benchmarks).
 - **Less background work for the CPU and GPU:** fewer programs waking up the CPU, and fewer hidden web apps (Microsoft Edge WebView2) using the GPU next to your game. In the [benchmarks](#benchmarks), one PC ran 113 processes at idle instead of 225.
 - **Faster startup:** with fewer services, startup apps and tasks starting with Windows, Windows can start noticeably faster, up to twice as fast. How much depends on what's installed.
@@ -46,10 +46,10 @@ ZeroHook is a free, open-source PowerShell utility for Windows 10 and 11 that fi
 - **Easy to undo:** no file is deleted or edited, and Restore Everything puts every change back the way it was.
 
 <details>
-<summary><b>What ZeroHook's lists name</b>: 59 overlay DLLs, the Vulkan layers of 9 overlays, background software from over 40 vendors, 67 settings, 11 game launchers, 6 optional Windows tweaks and more</summary>
+<summary><b>What ZeroHook's lists name</b>: 64 overlay DLLs, the Vulkan layers of 10 overlays, background software from over 40 vendors, 67 settings, 11 game launchers, 6 optional Windows tweaks and more</summary>
 
-- **59 overlay and capture DLLs from 11 apps:** Steam, Discord, Epic Games (EOS), EA (Origin), Ubisoft Connect, GOG Galaxy, Overwolf, OBS and Streamlabs, RivaTuner (RTSS), NVIDIA and AMD, plus an FPS counter and DualSense controller tools.
-- **The Vulkan layers of 9 overlays:** Steam, Discord, Epic, OBS, Overwolf, RTSS, Razer, GOG Galaxy and EVGA Precision X1.
+- **64 overlay and capture DLLs from 12 apps:** Steam, Discord, Epic Games (EOS), EA (Origin), Ubisoft Connect, GOG Galaxy, Overwolf, OBS and Streamlabs, Medal, RivaTuner (RTSS), NVIDIA and AMD, plus an FPS counter and DualSense controller tools.
+- **The Vulkan layers of 10 overlays:** Steam, Discord, Epic, OBS, Medal, Overwolf, RTSS, Razer, GOG Galaxy and EVGA Precision X1.
 - **Steam Fossilize:** Steam's shader-recording Vulkan layer and its DLLs (on by default).
 - **Xbox Game Bar and Game DVR:** background recording, the controller's Xbox button opening Game Bar over your game, and Game Bar running in the background if you tick it. Windows Game Mode is never touched.
 - **NVIDIA and AMD extras, if you tick them:** the NVIDIA telemetry library that DLSS loads into games, RTX Dynamic Vibrance's AI colour filter, and AMD Software (Adrenalin) starting with Windows.
@@ -86,19 +86,23 @@ Prefer a lighter touch? **Block Overlay Hooks Only** blocks just overlays, Vulka
 
 Each test was run without ZeroHook and with it: built-in game benchmarks, a CapFrameX capture and Task Manager at idle, from my own PCs and from ZeroHook users. One run each unless noted.
 
+**CPU-bound vs GPU-bound:** ZeroHook removes per-frame overlay hooks, background sensor polling and extra processes — overhead that hits the CPU, frame pacing, RAM and VRAM rather than raw GPU shader speed. When a game is CPU-limited or running at high FPS (1080p/1440p, competitive shooters, busy open worlds), cutting that overhead improves both average FPS and 1% / 0.1% lows (compare Shadow of the Tomb Raider at 1080p vs 4K below). When a game is heavily GPU-limited (like Black Myth: Wukong at 4K Full Ray Tracing), average FPS stays the same, while keeping overlay capture buffers and background GPU/WebView2 apps out of memory still frees VRAM (1.3 GB in Wukong) and reduces background stutter. All game tests below were run on high-end PCs; on mid-range, 6-core, 16 GB RAM or 8–12 GB VRAM systems there is less spare headroom, so freeing CPU, RAM and VRAM often matters even more for 1% / 0.1% lows — though it won't make a GPU-limited PC fast.
+
 | Benchmark | With ZeroHook | By |
 |:--|:--|:--|
 | Assassin's Creed Shadows (4K, RTX 4090) | +8.3% average FPS, +8.1% 1% lows, +7.3% 0.1% lows | Reknok (user) |
 | Assassin's Creed Valhalla (4K, RTX 5080) | +7.2% average FPS, +8.2% 1% lows, +7.2% 0.1% lows | GS |
+| Shadow of the Tomb Raider (1080p, RTX 5080) | +7.8% average FPS, +9.5% GPU 95% FPS, +3.9% CPU Game 95% FPS | GS |
 | Shadow of the Tomb Raider (4K, RTX 5080) | +5.6% average FPS, +4.5% GPU 95% FPS | GS |
 | Avowed (RTX 5080, CapFrameX capture) | +4.6% average FPS, +8.3% 1% lows, +15.6% 0.1% lows | GS |
 | Assassin's Creed Shadows (1440p, RTX 4080, $\textcolor{#D97706}{\textsf{only a few blocks on}}$) | +0.8% average FPS, +4.1% 1% lows, +7.9% 0.1% lows | bubthebozo (user) |
+| Black Myth: Wukong (4K Full RT, RTX 5080) | 1.3 GB less VRAM used (-11.6%), same 70 FPS average (GPU-limited) | GS |
 | Windows at idle (Ryzen 7 9800X3D, 64 GB) | 6.2 GB less memory in use (-55.9%), 112 fewer processes | GS |
 | Windows at idle (16 GB laptop) | 2.4 GB less memory in use (-23.8%) | GS |
 | Windows at idle (32 GB PC) | 5.2 GB less memory in use (-44.8%) | a ZeroHook user |
 
 <details>
-<summary><h2>$\textcolor{#D97706}{\textsf{Click to see all 8 benchmarks: screenshots and full tables}}$</h2></summary>
+<summary><h2>$\textcolor{#D97706}{\textsf{Click to see all 10 benchmarks: screenshots and full tables}}$</h2></summary>
 
 Each image shows the same test without ZeroHook (Vanilla, left) and with ZeroHook (right).
 
@@ -142,6 +146,24 @@ Benchmark by GS. 3840x2160, Ultra High, borderless, VSync off. The shader cache 
 | VRAM used                        |      6,684 MB |      6,684 MB |        same |
 
 ### Shadow of the Tomb Raider
+
+#### Ryzen 7 9800X3D + RTX 5080, 1080p
+
+![Vanilla vs ZeroHook: Shadow of the Tomb Raider, Ryzen 7 9800X3D + RTX 5080, 1080p](assets/benchmarks/shadow-of-the-tomb-raider-9800x3d-rtx5080-1080p.jpg)
+
+Benchmark by GS. 1920x1080, DirectX 12, Custom preset, DLSS Quality, borderless fullscreen, VSync off, HDR on. The shader cache was cleared before each run, so every run compiled its shaders fresh. Median of 3 runs each (middle run shown). Ryzen 7 9800X3D, RTX 5080 (driver 621.35), Windows 11. Apps in the background: Steam, NVIDIA App, Discord.
+
+|                                        |               Vanilla |              ZeroHook |                                                        Difference |
+|:---------------------------------------|----------------------:|----------------------:|------------------------------------------------------------------:|
+| Average FPS                            |                   281 |                   303 |                                                       +22 (+7.8%) |
+| GPU 95% FPS                            |                   242 |                   265 |                                                       +23 (+9.5%) |
+| GPU Min FPS                            |                   233 |                   254 |                                                       +21 (+9.0%) |
+| GPU Max FPS                            |                   485 |                   534 |                                                      +49 (+10.1%) |
+| GPU Average FPS                        |                   293 |                   322 |                                                       +29 (+9.9%) |
+| CPU Game FPS (avg / 95% / min / max)   | 412 / 306 / 290 / 580 | 425 / 318 / 303 / 606 | avg +13 (+3.2%), 95% +12 (+3.9%), min +13 (+4.5%), max +26 (+4.5%) |
+| CPU Render FPS (avg / 95% / min / max) | 371 / 234 / 216 / 782 | 386 / 238 / 214 / 841 | avg +15 (+4.0%), 95% +4 (+1.7%), min -2 (-0.9%), max +59 (+7.5%)  |
+| Frames rendered                        |                43,094 |                46,531 |                                                    +3,437 (+8.0%) |
+| GPU Bound                              |                   86% |                   79% |                                                               -7% |
 
 #### Ryzen 7 9800X3D + RTX 5080, 4K
 
@@ -199,6 +221,22 @@ Benchmark by bubthebozo (user), who had only a few of ZeroHook's blocks on. 2560
 | CPU frame time (avg / min / max) | 8 / 6 / 18 ms | 8 / 6 / 16 ms |       max -2 ms |
 | GPU frame time (avg / min / max) | 7 / 6 / 15 ms | 7 / 6 / 15 ms |            same |
 | VRAM used                        |      7,246 MB |      6,705 MB | -541 MB (-7.5%) |
+
+### Black Myth: Wukong
+
+#### Ryzen 7 9800X3D + RTX 5080, 4K Full Ray Tracing (GPU-limited)
+
+![Vanilla vs ZeroHook: Black Myth: Wukong, Ryzen 7 9800X3D + RTX 5080, 4K](assets/benchmarks/black-myth-wukong-9800x3d-rtx5080-2160p.jpg)
+
+Benchmark by GS. 3840x2160, Cinematic preset, Full Ray Tracing High, DLSS 50, frame generation off, DirectX 12, borderless, using the [Ultra+ mod](https://theultraplace.com/). Ryzen 7 9800X3D, RTX 5080 (driver 621.35), Windows 11. Apps in the background: Steam, NVIDIA App, Discord. Heavily GPU-limited at 4K Full Ray Tracing, so FPS stays the same while blocking overlays and background GPU apps frees 1.3 GB of VRAM.
+
+|                 | Vanilla | ZeroHook |        Difference |
+|:----------------|--------:|---------:|------------------:|
+| Average FPS     |      70 |       70 |              same |
+| Low 5th FPS     |      58 |       58 |              same |
+| Minimum FPS     |      54 |       55 |        +1 (+1.9%) |
+| Maximum FPS     |      82 |       83 |        +1 (+1.2%) |
+| Total VRAM used | 11.2 GB |   9.9 GB | -1.3 GB (-11.6%)  |
 
 ### Windows at idle (Task Manager)
 
@@ -279,6 +317,12 @@ Windows Widgets, Windows Search, the Microsoft Copilot app and the Xbox app keep
 
 On my old laptop, blocking them left **about 1.5-2 GB more RAM free** after boot; how much you get depends on what's installed. It also takes that background work off your CPU and GPU. Edge's startup boost and background mode, Windows AI Components Host and the Copilot app are blocked by default. The **Windows extras** option covers Widgets and Search's WebView2 processes, and the **Game launchers** button the Xbox app and ten more launchers.
 
+### CPU-bound vs GPU-bound games
+ZeroHook cuts background CPU work, per-frame overlay hooks, sensor polling and background memory use — not raw GPU shader speed — so what you see depends on where a game is limited:
+
+- **CPU-bound or high-FPS games** (1080p/1440p, competitive shooters, busy open worlds, upscaling without Frame Generation): every overlay hook (`Present()` / Vulkan layer), sensor read and background thread competes directly with the CPU and render thread, so ZeroHook improves **both average FPS and 1% / 0.1% lows**.
+- **GPU-bound games** (4K, heavy ray tracing / path tracing): average FPS gains shrink or disappear because the GPU's shaders are already maxed out — **but** keeping injected 4K overlay/capture buffers (Steam, Discord, NVIDIA capture) and background WebView2/GPU apps out of memory still frees **VRAM** (up to 1.3 GB in the Black Myth: Wukong test) and reduces background microstutters. On 8–12 GB VRAM cards near their limit, that headroom can prevent spillover into system RAM.
+
 ### Set it once, forget it
 - **Nothing left running:** ZeroHook doesn't sit in the tray using CPU or RAM while you play.
 - **Survives updates:** launcher updates can replace overlay files, and Steam, Epic / EOS, GOG Galaxy and Discord can re-enable their Vulkan layers or drop fresh overlay DLLs when they start or self-update. The **Auto-Run** task (turned on by Block Everything and Block Overlay Hooks Only) re-applies your blocks 60 seconds after each sign-in and skips everything on your Exclusions List. It re-applies the one of the two buttons you used last: after Block Overlay Hooks Only, only the overlay hooks. When Steam, Epic Games / Epic Online Services, GOG Galaxy or Discord is installed, Auto-Run also registers a single lightweight companion task (`ZeroHook_LauncherReapply`, triggered by Windows' Process Creation event for `steam.exe`, `EpicGamesLauncher.exe`, `EpicOnlineServicesHost.exe`, `GalaxyClient.exe` and Discord's `Update.exe`) that re-applies their overlay/Fossilize DLLs and Vulkan layers 20 seconds after they start, so restarting a launcher mid-session, EOS or Discord self-updating, or not starting Steam with Windows no longer leaves their overlays or Vulkan layers on. Turning Auto-Run off or running Restore Everything removes it and puts Windows' Process Creation audit policy back the way it was before. To turn the Vulkan layers off again right away, click **Reapply** on the Vulkan Layers card.
@@ -290,7 +334,7 @@ On my old laptop, blocking them left **about 1.5-2 GB more RAM free** after boot
 ### Bloat & Overlay Blocker
 | What | How it's blocked | Restored to |
 |---|---|---|
-| **Overlay & hook DLLs**: Steam, Discord, Epic (EOS), EA, Ubisoft, GOG, Overwolf, OBS/Streamlabs, RTSS, NVIDIA and AMD capture, and more | Adds a *Deny Read & Execute* permission. No file is deleted or edited. | Permission removed |
+| **Overlay & hook DLLs**: Steam, Discord, Epic (EOS), EA, Ubisoft, GOG, Overwolf, OBS/Streamlabs, Medal, RTSS, NVIDIA and AMD capture, and more | Adds a *Deny Read & Execute* permission. No file is deleted or edited. | Permission removed |
 | **Vulkan implicit layers** (machine-wide and per-user) | Layer marked as disabled in the registry | Enabled |
 | **Xbox Game Bar / Game DVR** background capture | Capture settings turned off, and the controller's Xbox button no longer opens Game Bar over the game. **Windows Game Mode's switch is never touched**, and its list of games changes only when you click **Add** or **Remove** in the **Game Mode list** window. | The values from before |
 | **Vendor services**: MSI, ASUS, Corsair, Razer, Logitech, SteelSeries, Gigabyte, SignalRGB, HP, Samsung, OneDrive, Dropbox, Adobe... (NZXT CAM only if you tick it, since it also runs fan and pump curves) | Set to *Manual* and stopped | The start type it had before |
@@ -309,7 +353,7 @@ Each option applies straight away when you tick or untick it, and Block Everythi
 | **Block AI services** | On | Sets the Claude and ChatGPT desktop apps' background services and Windows AI Components Host (Recall, Click to Do) to Manual, stops Claude, ChatGPT (Codex), Gemini and the Microsoft Copilot app (when its *Auto start on login* setting is on) starting with Windows, turns off Office Actions Server, and sets Windows 11's documented policies to turn off Recall, Click To Do, the Settings AI agent (Copilot+ PCs), Paint AI (Cocreator, Image Creator, Generative Fill) and Notepad AI. Chat and Office keep working. |
 | **Block telemetry** | On | Turns off things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry tasks and opt-outs, HP Insights Analytics, Canon's printer Extended Survey Program, Autodesk's crash reporter, Lenovo's Universal Device Client (set to Manual), the AMD User Experience Program, AppsFlyer tracking IDs, and Windows' own feedback, CEIP, FeatureConfig UsageDataReporting, MRT, PerfTrack, Application Impact Telemetry (AIT), AppCompat inventory (never DisableEngine) and tips/promotions tasks. For your account it also stops Windows installing suggested Store apps by itself and turns off Start, Settings and lock-screen suggestions plus the *Let's finish setting up your device* and welcome screens after updates. |
 | **Block Windows extras** | On | Turns off the Windows telemetry service (DiagTrack), the Compatibility Appraiser and disk data tasks, Widgets, lock-screen widgets and the news feed (with local Group Policy fallback on newer Windows 11 Pro/Enterprise builds, plus keeping Widgets board and service from running in the background), Downloaded Maps Manager starting by itself (set to Manual), Phone Link and Cross-Device Resume in the background, Microsoft Teams and the Microsoft Start feed app starting with Windows, Bing web results, cloud search and search highlights in Windows Search, and Windows Search's WebView2 background processes (Windows 11). |
-| **Block background updaters** | Off | Turns off Edge, Google, Brave, Opera, Vivaldi, Firefox, Zen Browser, Ubisoft, NVIDIA App, AMD, Zoom, Overwolf, Foxit, K-Lite, Ryzen Master, Microsoft Office, OneDrive, Plex, MEGA, Autodesk Access, Java, HidHide, FxSound, Gyazo, Cloudflare WARP, Dell Update, Alienware Command Center, GIGABYTE's OnFly X3D installer and other background updaters. Office still updates from File > Account. Dell Update and SupportAssist need their service: untick this to use them. Also turns off Windows Update Delivery Optimization peer-to-peer sharing (updates still download directly from Microsoft), stops the motherboard's BIOS installing apps at every start (WPBT), such as GIGABYTE Update Service or Armoury Crate, and stops Windows installing companion apps by itself when you plug in a device (such as LG's monitor app with its McAfee ads). Drivers still install. |
+| **Block background updaters** | Off | Turns off Edge, Google, Brave, Opera, Vivaldi, Firefox, Zen Browser, Ubisoft, NVIDIA App, AMD, Zoom, Overwolf, Foxit, K-Lite, Ryzen Master, Microsoft Office, OneDrive, Plex, MEGA, Autodesk Access, Java, HidHide, Nefarius VirtualPad, FxSound, Gyazo, Cloudflare WARP, Gaijin.Net, EaseUS, Dell Update, Alienware Command Center, GIGABYTE's OnFly X3D installer and other background updaters. Office still updates from File > Account. Dell Update and SupportAssist need their service: untick this to use them. Also turns off Windows Update Delivery Optimization peer-to-peer sharing (updates still download directly from Microsoft), stops the motherboard's BIOS installing apps at every start (WPBT), such as GIGABYTE Update Service or Armoury Crate, and stops Windows installing companion apps by itself when you plug in a device (such as LG's monitor app with its McAfee ads). Drivers still install. |
 | **Block browser AI models** | Off | Stops Chrome downloading Google's on-device AI model (Gemini Nano, about 4 GB) and Microsoft Edge its own, and removes a model already downloaded. Chrome's writing help and on-device scam detection need the model, and both browsers show they are managed by your organization while it's on (ZeroHook keeps their Secure DNS on automatic, the browsers' default). |
 | **Privacy** | Off | Turns off data Windows and Microsoft Edge send about you: optional diagnostic data (Windows keeps sending only the required data, which also stops inking and typing samples), diagnostic log and crash dump collection sent to Microsoft, the advertising ID, tailored experiences, feedback requests, activity history, and Edge's optional diagnostic data and ad personalization. Set as policies, so unticking gives back your own choices. It doesn't make games faster; Windows Settings and Edge show these as managed by your organization, and Windows Insiders should leave it off. |
 | **Block Game Bar in the background** | Off | Keeps Xbox Game Bar from running in the background when you're not using it, so it doesn't start on its own and stay in memory. Win+G still opens it; pinned widgets, party chat and Xbox notifications stop while it's closed. Set as a policy, so Windows Settings shows Game Bar's background setting as managed by your organization. Takes effect after you sign out or restart. Game Bar's recording and the controller's Xbox button are already off with Block Everything, so this saves memory, not frames. **Overlay status**, and the activity log when you click the overlay hooks card, show whether it's blocked. |
@@ -396,7 +440,7 @@ Everything below comes straight from the lists in `ZeroHook.ps1`. **Block Everyt
 ### Blocked by Block Everything
 
 <details>
-<summary><b>Overlay and capture DLLs</b>: 59 files from 11 apps and a few tools</summary>
+<summary><b>Overlay and capture DLLs</b>: 64 files from 12 apps and a few tools</summary>
 
 | App | Files |
 |---|---|
@@ -408,6 +452,7 @@ Everything below comes straight from the lists in `ZeroHook.ps1`. **Block Everyt
 | GOG Galaxy | `GalaxyOverlay.dll`, `OverlayInjector.dll`, `overlay_mediator_x64_Release.dll`, `overlay_mediator_Win32_Release.dll`, `overlay_mediator_x64_ReleaseWithLogging.dll`, `overlay_mediator_Win32_ReleaseWithLogging.dll`, `swhx_injection_helper_x64_Release.dll`, `swhx_injection_helper_Win32_Release.dll`, `swhx_injection_helper_x64_ReleaseWithLogging.dll`, `swhx_injection_helper_Win32_ReleaseWithLogging.dll`, `proxyvulkan_x64_Release.dll`, `proxyvulkan_Win32_Release.dll`, `proxyvulkan_x64_ReleaseWithLogging.dll`, `proxyvulkan_Win32_ReleaseWithLogging.dll` |
 | Overwolf | `OWClient.dll`, `OWExplorer.dll`, `OWUtils.dll`, `ow-graphics-hook.dll`, `ow-graphics-hook32.dll`, `ow-graphics-hook64.dll`, `ow-graphics-vulkan.dll`, `ow-vulkan-overlay32.dll`, `ow-vulkan-overlay64.dll`, `ow-obs-vulkan32.dll`, `ow-obs-vulkan64.dll` |
 | OBS / Streamlabs | `graphics-hook32.dll`, `graphics-hook64.dll`, `obs-vulkan32.dll`, `obs-vulkan64.dll` |
+| Medal | `medal-hook32.dll`, `medal-hook64.dll`, `medal-vulkan32.dll`, `medal-vulkan64.dll`, `medal-vulkan64-v2.dll` |
 | RTSS / RivaTuner | `RTSSHooks.dll`, `RTSSHooks64.dll`, `RTSSVkLayer32.dll`, `RTSSVkLayer64.dll` |
 | NVIDIA | `nvspcap.dll`, `nvspcap64.dll` |
 | AMD | `amddvr64.dll`, `amdihk64.dll`, `amdihk32.dll` |
@@ -418,9 +463,9 @@ Blocked with a *Deny Read & Execute* permission for Everyone, so no program can 
 </details>
 
 <details>
-<summary><b>Vulkan implicit layers</b>: the overlay layers of Steam, Discord, Epic, OBS, Overwolf, RTSS, Razer, GOG Galaxy and EVGA Precision X1</summary>
+<summary><b>Vulkan implicit layers</b>: the overlay layers of Steam, Discord, Epic, OBS, Medal, Overwolf, RTSS, Razer, GOG Galaxy and EVGA Precision X1</summary>
 
-Layers whose manifest file name contains `steam`, `discord`, `epic`, `eos`, `obs`, `rtss`, `rivatuner`, `razer` or `galaxy_overlay`, and Overwolf's and EVGA Precision X1's layers, found by their folder (`overwolf`, `precision x1`). A layer that is only kept in such a folder, such as a game's own layer in a Steam library, is left alone. Registered for the whole PC or for your account:
+Layers whose manifest file name contains `steam`, `discord`, `epic`, `eos`, `obs`, `medal`, `rtss`, `rivatuner`, `razer` or `galaxy_overlay`, and Overwolf's and EVGA Precision X1's layers, found by their folder (`overwolf`, `precision x1`). A layer that is only kept in such a folder, such as a game's own layer in a Steam library, is left alone. Registered for the whole PC or for your account:
 
 - `HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers`
 - `HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers`
@@ -442,12 +487,12 @@ Each layer is marked as disabled in its registry entry; the manifest file stays 
 </details>
 
 <details>
-<summary><b>Vendor background services</b>: 51 names and patterns from 15 vendors, set to Manual</summary>
+<summary><b>Vendor background services</b>: 54 names and patterns from 16 vendors, set to Manual</summary>
 
 | Vendor | Service names (`*` matches anything) |
 |---|---|
 | MSI (MSI Center, Mystic Light) | `MSI_*`, `MSICenter*`, `MysticLight*`, `Mystic_Light*`, `LightKeeper*`, `VoiceControlService` |
-| ASUS (Armoury Crate, Aura, ROG) | `ArmouryCrate*`, `AsusCertService`, `ASUS*`, `LightingService*`, `ROGLiveService*`, `ROG Live Service*`, `Aac3572MbHal*` |
+| ASUS (Armoury Crate, Aura, ROG) | `ArmouryCrate*`, `AsusCertService`, `ASUS*`, `LightingService*`, `ROGLiveService*`, `ROG Live Service*`, `Aac3572MbHal*`, `GameSDK Service`, `SONiXDDRService` |
 | Corsair (iCUE) | `Corsair*`, `iCUE*` |
 | Gigabyte (Control Center, RGB Fusion, EasyTune) | `Gigabyte*`, `GBT_*`, `RGBFusion*`, `SelLed*`, `EasyTuneEngineService`, `GBTECService` |
 | ASRock (Polychrome) | `ASRock*`, `AsrPolychrome*` |
@@ -461,13 +506,14 @@ Each layer is marked as disabled in its registry entry; the manifest file stays 
 | HP (myHP / HP Support helpers, Print and Scan Doctor) | `HPAppHelperCap`, `HPDiagsCap`, `HPNetworkCap`, `HPSysInfoCap`, `HP Comm Recover`, `HPPrintScanDoctorService`, `HPAppPrintScanDoctorService` |
 | Cloud storage | `OneDrive`, `Dropbox` |
 | Adobe updaters | `Adobe*Update*`, `Adobe*Updater*`, `ARMservice` |
+| AOC (G-Menu) | `AOCDTAOCGMenuService` |
 
 Set to *Manual* and stopped, so they no longer start with Windows; the app can still start them when you open it. NZXT CAM's services (`NZXT*`, `CAMHelper*`, `CAMService`) are only blocked with **Block NZXT CAM**, because CAM also runs fan and pump curves. MSI OLED Care (burn-in protection for OLED screens) is never blocked. On a ROG Ally (where Armoury Crate SE is installed, which ASUS supports only on the ROG Ally series), Armoury Crate SE's service (`ArmouryCrateSEService`), `ArmouryCrateControlInterface`, ROG Live Service and its Aura lighting service (`LightingService`) are kept, and ROG Screen Manager keeps starting with Windows: the Command Center and Armoury Crate buttons, Desktop Mode and the joystick lights need them.
 
 </details>
 
 <details>
-<summary><b>Startup apps, startup shortcuts and vendor scheduled tasks</b>: 73 names from 25 vendors and apps</summary>
+<summary><b>Startup apps, startup shortcuts and vendor scheduled tasks</b>: 76 names from 26 vendors and apps</summary>
 
 Startup entries, Startup-folder shortcuts and non-Microsoft scheduled tasks whose name or program contains one of these words:
 
@@ -492,11 +538,12 @@ Startup entries, Startup-folder shortcuts and non-Microsoft scheduled tasks whos
 | Browsers starting at sign-in (Edge, Chrome, Opera GX) | `microsoftedgeautolaunch`, `googlechromeautolaunch`, `opera gx stable`, `opera gx browser assistant`, `browser_assistant.exe` |
 | Microsoft Office (Send to OneNote, Office Startup Boost) | `send to onenote`, `onenotem.exe`, `office startup boost` |
 | Overwolf | `overwolf` |
-| BlueStacks | `bluestacks services`, `bluestacksservices` |
+| BlueStacks | `bluestacks services`, `bluestacksservices`, `bluestackshelper` |
 | MuseHub | `musehub` |
 | HP Support Assistant, HP Print and Scan Doctor, McAfee upgrade prompt | `hp support assistant`, `hp print scan doctor`, `mcafeetsk\oobeupgrader` |
 | AMD (StartDVR recording task) | `startdvr` |
 | LG Monitor App Installer | `lg monitor app installer` |
+| AOC G-Menu | `aoc g-menu`, `displaytune` |
 | XboxStat (Xbox 360 Accessories, 2009) | `xboxstat` |
 
 Short words (`cam`, `gcc`, `aura`, `rtss`) only match as whole words, so *cam* doesn't catch *Camera*, and `asus` only at the start of a word (*AsusUpdateCheck*, not *AtlasUserUpgrade*). Startup entries are switched off the way Task Manager does it, shortcuts are moved to a backup folder, and tasks are disabled. NZXT CAM's entries (`nzxt`, `cam`) follow **Block NZXT CAM**. A OneDrive or Dropbox folder in a program's path doesn't count, so a program kept in your OneDrive Documents isn't taken for OneDrive. The Microsoft Store version of MSI Center is stopped from starting with Windows too (its Store startup task, matched by its name).
@@ -562,9 +609,9 @@ Chat and Office keep working. The Claude and ChatGPT apps' local agent workspace
 <details>
 <summary><b>Background updaters</b> (off): browser, driver and app updaters</summary>
 
-- **Services:** `edgeupdate`, `edgeupdatem`, `GoogleUpdaterService*`, `GoogleUpdaterInternalService*`, `gupdate`, `gupdatem`, `MozillaMaintenance`, `brave`, `bravem`, `NordUpdaterService`, `OverwolfUpdater`, `FoxitReaderUpdateService*`, `FoxitPDFReaderUpdateService*`, `PlexUpdateService`, `OneDrive Updater Service`, `IntuitUpdateService*`, `CloudflareWARPUpdater`, `DellClientManagementService`
-- **Startup:** `GoogleUpdaterTaskUser*`, `*\GoogleUpdater\*\updater.exe*`, `BrotherSoftwareUpdateNotification`, `*\Brother\SoftwareUpdateNotification\*`, `CometUpdaterTaskUser*`, `BraveSoftware Update`, `*\BraveSoftware\Update\*\BraveUpdateCore.exe*`, `Autodesk Access`, `*\AdODIS\V1\Access\AdskAccessCore.exe*`, `SunJavaUpdateSched`, `*\Java\Java Update\jusched.exe*`, `nefarius_*_Updater`, `*\Nefarius Software Solutions\*_Updater.exe*`
-- **Scheduled tasks:** `\MicrosoftEdgeUpdate*`, `\GoogleSystem\GoogleUpdater\*`, `\GoogleUser\GoogleUpdater\*`, `\GoogleUpdateTask*`, `\Mozilla\Firefox Background Update*`, `\Opera GX scheduled*`, `\Opera scheduled*`, `\BraveSoftwareUpdateTask*`, `\AMD Install Manager*`, `\Ubisoft\Ubisoft Connect Background Update*`, `\AMDInstallLauncher`, `\AMDLinkUpdate`, `\ModifyLinkUpdate`, `\AMDScoSupportTypeUpdate`, `\NvDriverUpdateCheckDaily*`, `\NVIDIA App SelfUpdate*`, `\PerplexityUser\CometUpdater\*`, `\ZoomUpdateTaskUser*`, `\Microsoft\VisualStudio\Updates\BackgroundDownload`, `\Microsoft\VisualStudio\VSIX Auto Update`, `\Overwolf Updater Task*`, `\klcp_update*`, `\AMDAutoUpdate`, `\MEGA\MEGAsync Update Task*`, `\EqualizerAPOUpdateChecker`, `\AmdX3DInstaller`, `\Microsoft\Office\Office Feature Updates*`, `\Microsoft\Office\Office Automatic Updates*`, `\Microsoft\Office\Office Serviceability Manager`, `\Microsoft\VisualStudio\Updates\*`, `\nefarius_*_Updater*`, `\HidHide_Updater*`, `\Mozilla\Zen Background Update*`, `\VivaldiUpdateCheck-*`, `\FxSound\Update`, `\GyazoUpdateTask*`, `\AWCC\Update`
+- **Services:** `edgeupdate`, `edgeupdatem`, `GoogleUpdaterService*`, `GoogleUpdaterInternalService*`, `gupdate`, `gupdatem`, `MozillaMaintenance`, `brave`, `bravem`, `NordUpdaterService`, `OverwolfUpdater`, `FoxitReaderUpdateService*`, `FoxitPDFReaderUpdateService*`, `PlexUpdateService`, `OneDrive Updater Service`, `IntuitUpdateService*`, `CloudflareWARPUpdater`, `DellClientManagementService`, `EaseUS UPDATE SERVICE`
+- **Startup:** `GoogleUpdaterTaskUser*`, `*\GoogleUpdater\*\updater.exe*`, `BrotherSoftwareUpdateNotification`, `*\Brother\SoftwareUpdateNotification\*`, `CometUpdaterTaskUser*`, `BraveSoftware Update`, `*\BraveSoftware\Update\*\BraveUpdateCore.exe*`, `Autodesk Access`, `*\AdODIS\V1\Access\AdskAccessCore.exe*`, `SunJavaUpdateSched`, `*\Java\Java Update\jusched.exe*`, `nefarius_*_Updater`, `*\Nefarius Software Solutions\*_Updater.exe*`, `Gaijin.Net Updater`, `*\Gaijin\*\gjagent.exe*`
+- **Scheduled tasks:** `\MicrosoftEdgeUpdate*`, `\GoogleSystem\GoogleUpdater\*`, `\GoogleUser\GoogleUpdater\*`, `\GoogleUpdateTask*`, `\Mozilla\Firefox Background Update*`, `\Opera GX scheduled*`, `\Opera scheduled*`, `\BraveSoftwareUpdateTask*`, `\AMD Install Manager*`, `\Ubisoft\Ubisoft Connect Background Update*`, `\AMDInstallLauncher`, `\AMDLinkUpdate`, `\ModifyLinkUpdate`, `\AMDScoSupportTypeUpdate`, `\NvDriverUpdateCheckDaily*`, `\NVIDIA App SelfUpdate*`, `\PerplexityUser\CometUpdater\*`, `\ZoomUpdateTaskUser*`, `\Microsoft\VisualStudio\Updates\BackgroundDownload`, `\Microsoft\VisualStudio\VSIX Auto Update`, `\Overwolf Updater Task*`, `\klcp_update*`, `\AMDAutoUpdate`, `\MEGA\MEGAsync Update Task*`, `\EqualizerAPOUpdateChecker`, `\AmdX3DInstaller`, `\Microsoft\Office\Office Feature Updates*`, `\Microsoft\Office\Office Automatic Updates*`, `\Microsoft\Office\Office Serviceability Manager`, `\Microsoft\VisualStudio\Updates\*`, `\nefarius_*_Updater*`, `\HidHide_Updater*`, `\Mozilla\Zen Background Update*`, `\VivaldiUpdateCheck-*`, `\FxSound\Update`, `\GyazoUpdateTask*`, `\AWCC\Update`, `\NefariusVirtualPadDriverServiceUpdater*`
 - **Windows settings:** Windows Update peer-to-peer sharing (Delivery Optimization, `DODownloadMode = 0`); Apps installed by the motherboard's BIOS at every start (WPBT); Apps Windows installs by itself when you plug in a device (monitors, mice ...)
 
 Firefox and Opera still update when opened. Chrome and Edge stop checking in the background: open their About page to update. Office updates from File > Account > Update Options. Windows and Store updates still download directly from Microsoft.
