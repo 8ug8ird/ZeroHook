@@ -2425,7 +2425,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.3.2"
+$AppVersion             = "1.3.3"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -2449,6 +2449,15 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.3.3"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "Improved" = @(
+                "Controllers helper window (More: Controllers -> Controller software card): now detects installed controller companion apps and virtual gamepad drivers (PlayStation Accessories, Xbox Accessories, DualSenseX, DS4Windows, Flydigi Space Station, GameSir Connect, 8BitDo Ultimate Software, reWASD, ViGEmBus and HidHide) and clearly displays INSTALLED - NOT TOUCHED when ZeroHook leaves them alone instead of showing a misleading NONE INSTALLED badge (renamed to NONE BLOCKED when none are detected)."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.3.2"
         Date     = "December 2026"
@@ -29972,6 +29981,64 @@ function Get-ControllerSoftwareTargets {
     return @($Targets | Where-Object { $_ -and $_.App -eq "SONY / DUALSENSE" })
 }
 
+# Detects installed controller companion apps and virtual gamepad drivers from HKLM/HKCU Uninstall, Store packages,
+# and portable DS4Windows folders so Card 5 clearly confirms when ZeroHook leaves them untouched.
+function Get-InstalledControllerApps {
+    param([switch]$Force)
+    $found = [System.Collections.Generic.List[string]]::new()
+    $addUnique = {
+        param([string]$Label)
+        if ($Label -and -not $found.Contains($Label)) { [void]$found.Add($Label) }
+    }
+    $matchDisplayName = {
+        param([string]$Name)
+        if ([string]::IsNullOrWhiteSpace($Name)) { return }
+        if ($Name -match '(?i)^PlayStation.{0,4}Accessories\b')      { & $addUnique "PlayStation Accessories"; return }
+        if ($Name -match '(?i)^DualSenseX\b|^DSX\b')                 { & $addUnique "DualSenseX"; return }
+        if ($Name -match '(?i)\bDS4Windows\b')                       { & $addUnique "DS4Windows"; return }
+        if ($Name -match '(?i)^Flydigi\s*Space\s*Station\b')         { & $addUnique "Flydigi Space Station"; return }
+        if ($Name -match '(?i)^GameSir\s*(Connect|Nexus)\b')         { & $addUnique "GameSir Connect"; return }
+        if ($Name -match '(?i)8BitDo\s*Ultimate\s*Software')         { & $addUnique "8BitDo Ultimate Software"; return }
+        if ($Name -match '(?i)^reWASD\b')                            { & $addUnique "reWASD"; return }
+        if ($Name -match '(?i)^Xbox\s*Accessories\b')                { & $addUnique "Xbox Accessories"; return }
+        if ($Name -match '(?i)ViGEm\s*Bus|Nefarius Virtual Gamepad') { & $addUnique "ViGEmBus (virtual gamepad driver)"; return }
+        if ($Name -match '(?i)^HidHide\b')                           { & $addUnique "HidHide"; return }
+    }
+    try {
+        foreach ($u in @(Get-HklmUninstallSnapshot -Force:$Force)) {
+            if ($u -and $u.DisplayName) { & $matchDisplayName $u.DisplayName }
+        }
+    } catch { }
+    try {
+        $hkcuUninst = "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\Uninstall"
+        if ($hkcuUninst -and (Test-Path -LiteralPath $hkcuUninst)) {
+            foreach ($sk in @(Get-ChildItem -LiteralPath $hkcuUninst -ErrorAction SilentlyContinue)) {
+                $dn = Get-RegistryValueFast -Path $sk.PSPath -Name "DisplayName"
+                if ($dn) { & $matchDisplayName "$dn" }
+            }
+        }
+    } catch { }
+    try {
+        $pkgRoot = "$UserRegRoot\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+        if ($pkgRoot -and (Test-Path -LiteralPath $pkgRoot)) {
+            foreach ($pk in @(Get-ChildItem -LiteralPath $pkgRoot -ErrorAction SilentlyContinue)) {
+                $pn = [string]$pk.PSChildName
+                if ($pn -match '(?i)8BitDoUltimateSoftware') { & $addUnique "8BitDo Ultimate Software" }
+                elseif ($pn -match '(?i)^Microsoft\.XboxDevices_') { & $addUnique "Xbox Accessories" }
+            }
+        }
+    } catch { }
+    try {
+        foreach ($d4 in @(
+            $(if ($UserAppData) { Join-Path $UserAppData "DS4Windows" }),
+            $(if ($UserLocalAppData) { Join-Path $UserLocalAppData "DS4Windows" })
+        )) {
+            if ($d4 -and (Test-Path -LiteralPath $d4 -PathType Container)) { & $addUnique "DS4Windows"; break }
+        }
+    } catch { }
+    return @($found.ToArray())
+}
+
 # Matches the dedicated controller Xbox button setting (UseNexusForGameBarEnabled, separate from Game DVR recording).
 function Get-XboxButtonControllerTargets {
     param([object[]]$Targets)
@@ -30152,6 +30219,7 @@ $ThemeResources
             $steamVulkanTargets = @(Get-SteamVulkanOverlayControllerTargets -Targets $steamTargets)
             $xboxBtnTargets = @(Get-XboxButtonControllerTargets -Targets $allTargets)
             $swTargets = @(Get-ControllerSoftwareTargets -Targets $allTargets)
+            $installedCtrlApps = @(Get-InstalledControllerApps -Force:$ForceRescan)
             $controllers = @($ctrlInfo.Controllers)
             $hasNonXbox = (@($controllers | Where-Object { $_.NeedsSteamInput }).Count -gt 0)
             $hasPlayStation = (@($controllers | Where-Object { $_.Category -eq "PlayStation" }).Count -gt 0)
@@ -30469,19 +30537,31 @@ $ThemeResources
                 [void]$cXb.Children.Add($btnXb)
             }
 
-            # --- Card 5: Controller software (DualSense / PlayStation) ---
+            # --- Card 5: Controller software (DualSense / PlayStation / companion apps) ---
             $swBlocked = @($swTargets | Where-Object { $_.IsBlocked })
             $swExcluded = @($swTargets | Where-Object { $_.IsExcluded })
             $swAllExcluded = ($swTargets.Count -gt 0 -and $swExcluded.Count -eq $swTargets.Count -and $swBlocked.Count -eq 0)
-            $c4Pill = if ($swTargets.Count -eq 0) { & $newAutoPill "NONE INSTALLED" "#27272A" "#9CA3AF" }
+            $c4Pill = if ($swTargets.Count -eq 0 -and $installedCtrlApps.Count -gt 0) { & $newAutoPill "INSTALLED - NOT TOUCHED" "#14351F" "#4ADE80" }
+                      elseif ($swTargets.Count -eq 0) { & $newAutoPill "NONE BLOCKED" "#27272A" "#9CA3AF" }
                       elseif ($swAllExcluded) { & $newAutoPill "KEPT (EXCLUDED)" "#14351F" "#4ADE80" }
                       elseif ($swBlocked.Count -gt 0 -and $hasPlayStation) { & $newAutoPill "BLOCKED" "#451A03" "#FBBF24" }
                       elseif ($swBlocked.Count -gt 0) { & $newAutoPill "BLOCKED" "#1E293B" "#38BDF8" }
                       else { & $newAutoPill "ACTIVE" "#14351F" "#4ADE80" }
             $c4 = Add-UiCard -Panel $panel -Title "Controller software (DualSense / companion apps)" -Pill $c4Pill
             if ($swTargets.Count -eq 0) {
-                [void]$c4.Children.Add((New-UiText -Text "No DualSense / PlayStation Accessories items were found on this PC. Other vendor config tools (like 8BitDo, Razer, Flydigi or DS4Windows) are only blocked if listed in the main log - check Exclusions List... if you want a companion app starting with Windows." -Color "#A1A1AA" -Size 12 -Margin "0,4,0,0"))
+                if ($installedCtrlApps.Count -gt 0) {
+                    [void]$c4.Children.Add((New-UiText -Text "Detected on this PC: $($installedCtrlApps -join ', ')." -Color "#E4E4E7" -Size 12 -Bold -Margin "0,4,0,0"))
+                    [void]$c4.Children.Add((New-UiText -Text "ZeroHook does not block or modify these apps (they have no blocked game hooks or background services here). If a third-party companion app has a startup entry listed in the main log, use Exclusions List... to keep it starting with Windows." -Color "#A1A1AA" -Size 11.5 -Margin "0,5,0,0"))
+                    if ($installedCtrlApps -contains "HidHide") {
+                        [void]$c4.Children.Add((New-UiText -Text "Note: the HidHide driver itself is never blocked (only its background updater task if Block: Updaters is ticked)." -Color "#9CA3AF" -Size 11 -Margin "0,4,0,0"))
+                    }
+                } else {
+                    [void]$c4.Children.Add((New-UiText -Text "No blockable DualSense hook DLLs or controller background services were found on this PC. Official apps like PlayStation Accessories or Xbox Accessories have no background services or game hooks, so ZeroHook leaves them untouched." -Color "#A1A1AA" -Size 12 -Margin "0,4,0,0"))
+                }
             } else {
+                if ($installedCtrlApps.Count -gt 0) {
+                    [void]$c4.Children.Add((New-UiText -Text "Detected on this PC: $($installedCtrlApps -join ', ')." -Color "#9CA3AF" -Size 11.5 -Margin "0,4,0,2"))
+                }
                 $swStateLine = if ($swAllExcluded) {
                     "DualSense / PlayStation software ($($swTargets.Count) item$(if ($swTargets.Count -ne 1) { 's' })) is kept on your Exclusions List for adaptive triggers, haptics and remapping."
                 } elseif ($swBlocked.Count -gt 0) {
