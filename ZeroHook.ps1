@@ -2425,7 +2425,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.3.3"
+$AppVersion             = "1.3.4"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -2449,6 +2449,15 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.3.4"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "Fixed" = @(
+                "PC Diagnostics -> PC Health Check (Drive health / SMART): restricted Windows' StorageReliabilityCounter Wear check to NVMe drives (matching Windows 11 Settings), preventing false 'Wear 100%' warnings on healthy older SATA SSDs (such as SandForce ACS-2 drives) and dummy 0% wear on HDDs, while keeping HealthStatus, Predictive failure, Degraded/Error, Temperature, and uncorrected read/write error checks active for all drives; also raised the NVMe wear cap from 100% to 255% so NVMe drives past 100% rated endurance still warn."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.3.3"
         Date     = "December 2026"
@@ -25460,7 +25469,10 @@ function Get-PcHealthCheckData {
                             $hotLimit = if ($mt -eq 3) { 60 } else { 78 }
                             if ($tVal -ge $hotLimit) { [void]$issues.Add("Hot (${tVal} C)") }
                         }
-                        if ($null -ne $rel.Wear -and [int]$rel.Wear -ge 0 -and [int]$rel.Wear -le 100) {
+                        # Only trust Windows' Wear counter on NVMe (BusType = 17), matching Windows 11 Settings:
+                        # NVMe exposes a standardized Percentage Used counter (0-255), whereas SATA/USB drivers
+                        # often return dummy 0s or a bogus/inverted 100 on older SATA SSDs (e.g. ACS-2 SandForce).
+                        if ($bt -eq 17 -and $null -ne $rel.Wear -and [int]$rel.Wear -ge 0 -and [int]$rel.Wear -le 255) {
                             $wVal = [int]$rel.Wear
                             if ($null -eq $maxWear -or $wVal -gt $maxWear) { $maxWear = $wVal }
                             if ($wVal -ge 90) { [void]$issues.Add("Wear ${wVal}%") }
@@ -25484,13 +25496,14 @@ function Get-PcHealthCheckData {
                 if ($ssdCnt -gt 0) { [void]$parts.Add("$ssdCnt SSD/NVMe") }
                 if ($hddCnt -gt 0) { [void]$parts.Add("$hddCnt HDD") }
                 $extra = [System.Collections.Generic.List[string]]::new()
-                if ($null -ne $maxWear) { [void]$extra.Add("max wear $maxWear%") }
+                if ($null -ne $maxWear) { [void]$extra.Add("max NVMe wear $maxWear%") }
                 if ($null -ne $maxTemp) { [void]$extra.Add("max temp $maxTemp C") }
                 $meta = [System.Collections.Generic.List[string]]::new()
                 if ($parts.Count -gt 0) { [void]$meta.Add(($parts -join ", ")) }
                 if ($extra.Count -gt 0) { [void]$meta.Add(($extra -join ", ")) }
                 $detail = if ($meta.Count -gt 0) { " (" + ($meta -join "; ") + ")" } else { "" }
-                & $addCard "Drive health (SMART)" "All healthy" "Good" "$($pDisks.Count) physical drive(s) report Healthy$detail." "No predictive failures, uncorrected read/write errors, or heavy wear reported."
+                $wearNote = if ($null -ne $maxWear) { "or heavy NVMe wear" } else { "or thermal warnings" }
+                & $addCard "Drive health (SMART)" "All healthy" "Good" "$($pDisks.Count) physical drive(s) report Healthy$detail." "No predictive failures, uncorrected read/write errors, $wearNote reported."
             }
         } else {
             $wmiDisks = @()
