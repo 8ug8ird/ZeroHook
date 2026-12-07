@@ -1747,6 +1747,11 @@ $WindowsPolicyItems = @(
     # Blocked by default alongside Game DVR and the controller's Xbox button; Win+G still works.
     [PSCustomObject]@{ Id = "GameBarStartupTips"; Name = "Xbox Game Bar startup tips ('Show tips when I start a game')"; Core = $true; App = "XBOX"; DefaultValue = 1
         Path = "$UserRegRoot\Software\Microsoft\GameBar"; ValueName = "ShowStartupPanel"; Type = "DWord"; Value = 0 }
+    # Controller's Xbox button opening Xbox Game Bar (Settings > Gaming > Game Bar > 'Open Xbox Game Bar using this
+    # button on a controller'). Kept separate from Game DVR recording so users can re-enable the Xbox button without
+    # turning background game capture back on. Steam can use the button instead while this is off.
+    [PSCustomObject]@{ Id = "GameBarControllerButton"; Name = "Xbox Game Bar: controller Xbox button"; Core = $true; App = "XBOX"; DefaultValue = 1
+        Path = "$UserRegRoot\Software\Microsoft\GameBar"; ValueName = "UseNexusForGameBarEnabled"; Type = "DWord"; Value = 0 }
     # Windows Platform Binary Table: a program the motherboard's BIOS hands to Windows at every boot. Gigabyte's
     # 'APP Center Download & Install' uses it to put GigabyteUpdateService back after every restart; ASUS uses
     # it for Armoury Crate. Part of 'Block background updaters'. Takes effect from the next restart; Windows
@@ -2420,7 +2425,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.3.1"
+$AppVersion             = "1.3.2"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -2444,6 +2449,20 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.3.2"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "Controllers helper window (More: Controllers): click Controllers at the end of the More row below the Block checkboxes to check connected game controllers (Xbox / XInput, PlayStation, Nintendo Switch and other HID gamepads), verify that Windows' controller services (XboxGipSvc and GameInputSvc) are healthy and never touched by ZeroHook (with warnings if another tool disabled them or if Microsoft GameInput is installed twice), toggle Steam Input support with one click (defaults to keeping only Steam's 2 GameOverlayRenderer DLLs so Vulkan games keep SteamOverlayVulkanLayer blocked, with an option to also keep the 4 Steam Vulkan overlay hooks for in-game Shift+Tab or Steam Input menus in Vulkan games while keeping Steam Fossilize separate), toggle the controller's Xbox button opening Game Bar independently from Game DVR recording, toggle DualSense / PlayStation controller software when installed, and check live desktop USB power-saving status for USB dock or 2.4 GHz dongle troubleshooting."
+            )
+            "Improved" = @(
+                "Xbox Game Bar controller button split from Game DVR: 'Xbox Game Bar: controller Xbox button' (UseNexusForGameBarEnabled) is now its own setting separate from Windows game capture (Game DVR), so you can allow the Xbox button to open Game Bar (via More: Controllers or Exclusions List) while keeping background Game DVR recording blocked; existing undo records from earlier versions carry over automatically on Restore, and Overlay status now displays Recording and Xbox button separately.",
+                "Faster script-mode launch (RHI / Quick Start .ps1): deferred Auto-Run script copy syncing (Update-AutoRunScriptCopy) to idle maintenance after Window ready and reused the dashboard's scheduled-task scan instead of running a duplicate task query and reading two 2.4 MB .ps1 files before the initial scan (cuts ~1-2 s off Window ready on .ps1 launches, especially with third-party real-time AV).",
+                "Controller tip in the activity log: updated the non-Xbox controller notice to point directly to More: Controllers for one-click Steam overlay switching and to clarify that Xbox controllers and games with Steam Input turned off are not affected."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.3.1"
         Date     = "December 2026"
@@ -9761,7 +9780,7 @@ function Add-ControllerTipToLog {
         $names = @($kinds | ForEach-Object { if ($_ -eq "non-Xbox" -and $kinds.Count -gt 1) { "other non-Xbox" } else { $_ } })
         $lead = if ($kinds.Count -eq 1) { "A $($kinds[0]) controller is connected" } else { "$(Join-NameList $names) controllers are connected" }
         $it = if ($kinds.Count -eq 1) { "it" } else { "they" }
-        Add-Log -Badge "`n[CONTROLLER TIP] " -Message "$lead. In Steam games that only support Xbox controllers, $it work$(if ($kinds.Count -eq 1) { 's' }) through Steam Input, which needs the Steam overlay, and ZeroHook blocks the overlay. If $it stop$(if ($kinds.Count -eq 1) { 's' }) working in a game, keep the Steam overlay: Exclusions List... > Steam overlay > Save Exclusions. Xbox controllers aren't affected." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll:$NoScroll -NoDiag
+        Add-Log -Badge "`n[CONTROLLER TIP] " -Message "$lead. In Steam games that only support Xbox controllers, $it work$(if ($kinds.Count -eq 1) { 's' }) through Steam Input, which needs the Steam overlay, and ZeroHook blocks the overlay. If $it stop$(if ($kinds.Count -eq 1) { 's' }) working in a game, click More: Controllers to keep the Steam overlay with one click (or use Exclusions List... > Steam overlay). Xbox controllers and games with Steam Input off aren't affected." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll:$NoScroll -NoDiag
     } catch { Write-DiagnosticSkip -Source "SCAN" -Context "Controller tip" -Target "Steam overlay" -ErrorRecord $_ }
 }
 
@@ -9819,9 +9838,7 @@ function Get-VulkanLayersList {
 function Get-GameBarStatus {
     $AppCapture = Get-RegistryValueFast -Path "$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name "AppCaptureEnabled"
     $GameDVR = Get-RegistryValueFast -Path "$UserRegRoot\System\GameConfigStore" -Name "GameDVR_Enabled"
-    # Settings > Gaming > Xbox Game Bar > 'Open Xbox Game Bar using this button on a controller' (on when missing)
-    $Nexus = Get-RegistryValueFast -Path "$UserRegRoot\Software\Microsoft\GameBar" -Name "UseNexusForGameBarEnabled"
-    return ($AppCapture -eq 0 -and $GameDVR -eq 0 -and $Nexus -eq 0)
+    return ($AppCapture -eq 0 -and $GameDVR -eq 0)
 }
 
 # True when Windows game capture is off as a whole: Game Bar's capture switch (AppCaptureEnabled, which the Game Bar
@@ -12025,7 +12042,7 @@ function Get-BlockTargets {
     if ($Kinds -contains "GAMEBAR") {
         $gbOff = if ($useScan) { [bool]$FromScanData.GameBarOff } else { Get-GameBarStatus }
         [void]$list.Add((New-BlockTarget -Id "GAMEBAR|XBOX" -Kind "GAMEBAR" -App "XBOX" `
-            -DetailText "[Game capture] Windows game capture (Game DVR) and Game Bar's controller button" -LogName "Windows game capture (Game DVR) and Game Bar's controller button" `
+            -DetailText "[Game capture] Windows game capture (Game DVR)" -LogName "Windows game capture (Game DVR)" `
             -IsBlocked $gbOff -RawObject $null -ExcludedKeySet $exKeySet))
     }
     if ($Kinds -contains "SVC") {
@@ -12330,7 +12347,6 @@ $Script:UndoUserSid = ""
 $GameBarUndoValues = @(
     @("capture", "Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled"),
     @("dvr", "System\GameConfigStore", "GameDVR_Enabled"),
-    @("button", "Software\Microsoft\GameBar", "UseNexusForGameBarEnabled"),
     @("fse", "System\GameConfigStore", "GameDVR_FSEBehaviorMode")
 )
 
@@ -12705,7 +12721,7 @@ function Initialize-UndoRecord {
                     # One line per Windows account, as for a block. Game DVR counts as blocked only with all three
                     # values off; an earlier version may have set just two of them, so one value that is off is enough here
                     foreach ($hive in @(Get-UserHiveRoots)) {
-                        if ((Get-GameBarStateText -Hive $hive) -match '(^|;)(capture|dvr|button)=0(;|$)') { $keys += (Get-UndoKey -Target $t -Hive $hive) }
+                        if ((Get-GameBarStateText -Hive $hive) -match '(^|;)(capture|dvr)=0(;|$)') { $keys += (Get-UndoKey -Target $t -Hive $hive) }
                     }
                 } elseif ($t.IsBlocked) {
                     $keys += (Get-UndoKey -Target $t)
@@ -12790,6 +12806,21 @@ function Get-TargetUndoText {
     if ($Script:UndoRecordReadFailed) { return "" }
     $key = Get-UndoKey -Target $Target
     if ($map.ContainsKey($key)) { return [string]$map[$key] }
+    # Backwards compatibility: before 1.3.2, GameBarControllerButton (UseNexusForGameBarEnabled) was stored inside
+    # gamebar|xbox|<sid> as button=1 / button=absent / legacy. Fall back only while the button is still blocked.
+    if ($Target.Kind -eq "REG" -and $Target.Id -ieq "REG|GameBarControllerButton" -and $Target.IsBlocked) {
+        $gbKey = "gamebar|xbox|$(Get-UndoUserSid)"
+        if ($map.ContainsKey($gbKey)) {
+            $gbText = [string]$map[$gbKey]
+            if ($gbText -eq "legacy") { return "legacy" }
+            $parsed = ConvertFrom-UndoState $gbText
+            if ($parsed.ContainsKey("button")) {
+                $bVal = "$($parsed['button'])"
+                if ($bVal -eq "absent") { return "value=absent" }
+                if ($bVal -match '^\d{1,9}$' -and [int]$bVal -ne 0) { return "value=$bVal" }
+            }
+        }
+    }
     return ""
 }
 
@@ -12879,15 +12910,12 @@ function Set-TargetBlockedCore {
             foreach ($hive in @(Get-UserHiveRoots)) {
                 $dvr = "$hive\Software\Microsoft\Windows\CurrentVersion\GameDVR"
                 $cfg = "$hive\System\GameConfigStore"
-                $bar = "$hive\Software\Microsoft\GameBar"
                 # Create only when missing: New-Item -Force on an existing registry key wipes its contents.
-                foreach ($key in @($dvr, $cfg, $bar)) {
+                foreach ($key in @($dvr, $cfg)) {
                     if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
                 }
                 Set-ItemProperty -Path $dvr -Name "AppCaptureEnabled" -Value 0 -Type DWord
                 Set-ItemProperty -Path $cfg -Name "GameDVR_Enabled" -Value 0 -Type DWord
-                # The controller's Xbox button no longer opens Game Bar over the game (Steam can use the button instead)
-                Set-ItemProperty -Path $bar -Name "UseNexusForGameBarEnabled" -Value 0 -Type DWord
                 Remove-ItemProperty -Path $cfg -Name "GameDVR_FSEBehaviorMode" -ErrorAction SilentlyContinue
             }
         }
@@ -12948,14 +12976,13 @@ function Set-TargetRestoredCore {
             return $true
         }
         "GAMEBAR" {
-            if ($Original -and ($Original.ContainsKey("capture") -or $Original.ContainsKey("dvr") -or $Original.ContainsKey("button"))) {
+            if ($Original -and ($Original.ContainsKey("capture") -or $Original.ContainsKey("dvr"))) {
                 Restore-GameBarState -Original $Original
                 return $true
             }
             $pairs = @(
                 @("$UserRegRoot\Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled"),
-                @("$UserRegRoot\System\GameConfigStore", "GameDVR_Enabled"),
-                @("$UserRegRoot\Software\Microsoft\GameBar", "UseNexusForGameBarEnabled")
+                @("$UserRegRoot\System\GameConfigStore", "GameDVR_Enabled")
             )
             foreach ($pair in $pairs) {
                 if (-not (Test-Path $pair[0])) { New-Item -Path $pair[0] -Force | Out-Null }
@@ -16568,8 +16595,10 @@ $ThemeResources
                                         ToolTip="Optional, reversible Windows tweaks (all off by default): Fault Tolerant Heap (FTH) off, Sleep Study diagnostics off, MMCSS CPU reserve (20% -> 10%), Windows Dynamic Lighting off, network adapter (NIC) power-saving off, USB Selective Suspend &amp; USB 3 LPM off (AC, desktops), PCIe ASPM off (AC, desktops), Windows Fast Startup off, File Explorer preloading off (Win11), Win32 Long Paths enabled, Taskbar 'End task' button (Win11 23H2+), and SysMain off (SSDs only, mostly 8-16 GB RAM). Click to view explanations and choose any you want."/>
                                 <Button x:Name="BtnGameMode" Content="Game Mode list" Height="28" Padding="10,0" Margin="0,0,8,2" FontWeight="SemiBold" Foreground="#38BDF8"
                                         ToolTip="Windows turns Game Mode on only for the games on its own list. This window shows which of your games are on it and adds the ones that aren't, one at a time or all at once, the same way as 'Remember this is a game' in Game Bar. Remove takes a game off again. Game Mode's own switch in Windows Settings isn't changed. Worth it most on a Ryzen 9 with two CCDs (7900X3D, 7950X3D, 9900X, 9950X, 9900X3D, 9950X3D, 9950X3D2, 7945HX3D), where AMD's driver keeps a game on one CCD only in Game Mode. On other CPUs the gain is small. Add games only, not tools or launchers."/>
-                                <Button x:Name="BtnGameLaunchers" Content="Game launchers: Off" Height="28" Padding="10,0" Margin="0,0,0,2" FontWeight="SemiBold" Foreground="#38BDF8"
+                                <Button x:Name="BtnGameLaunchers" Content="Game launchers: Off" Height="28" Padding="10,0" Margin="0,0,8,2" FontWeight="SemiBold" Foreground="#38BDF8"
                                         ToolTip="Choose which game launchers (Steam, EA app, Epic, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar, Xbox app, Playnite, Discord) may not start with Windows. Games still open their launcher when you start them. With Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
+                                <Button x:Name="BtnControllers" Content="Controllers" Height="28" Padding="10,0" Margin="0,0,0,2" FontWeight="SemiBold" Foreground="#38BDF8"
+                                        ToolTip="Check connected game controllers, verify Windows controller services (XboxGipSvc and GameInput, which ZeroHook never touches), toggle Steam overlay / Steam Input support or DualSense software with one click, and troubleshoot USB dock or 2.4 GHz dongle disconnects."/>
                             </WrapPanel>
                         </DockPanel>
                     </StackPanel>
@@ -17111,6 +17140,7 @@ $BtnGameLaunchers     = $Window.FindName("BtnGameLaunchers")
 $BtnWindowsTweaks     = $Window.FindName("BtnWindowsTweaks")
 $BtnRgbProtector      = $Window.FindName("BtnRgbProtector")
 $BtnGameMode          = $Window.FindName("BtnGameMode")
+$BtnControllers       = $Window.FindName("BtnControllers")
 $ChkBlockWindows      = $Window.FindName("ChkBlockWindows")
 $BtnToggleTask        = $Window.FindName("BtnToggleTask")
 $BtnQuickFilter       = $Window.FindName("BtnQuickFilter")
@@ -17628,39 +17658,46 @@ function Save-LocalScriptCopy {
 # The auto-run task executes its own copy of the script; keep it in step with the version being run.
 # -Always: also when no Auto-Run task starts it, for the taskbar button and the Start menu shortcut (see TASKBAR
 # IDENTITY), which start the same copy.
+$Script:AutoRunScriptCopySynced = $false
 function Update-AutoRunScriptCopy {
-    param([switch]$Always)
+    param([switch]$Always, [object[]]$Tasks = $null)
     try {
-        # Cheap checks first: the exe never needs this, and reading the task costs ~0.4 s at launch
+        if ($Script:AutoRunScriptCopySynced) { return }
+        # Cheap checks first: the exe never needs this, and reading the task costs ~0.4-0.6 s at launch
         $hostInfo = Get-HostRuntimeInfo
         if ($hostInfo.IsPortableExe -or -not $hostInfo.SourceScriptPath) { return }
-        if ($hostInfo.SourceScriptPath -eq $LocalScriptPath) { return }
+        if ($hostInfo.SourceScriptPath -eq $LocalScriptPath) { $Script:AutoRunScriptCopySynced = $true; return }
         # Any account's Auto-Run task may start the copy (see AUTO-RUN TASKS)
         $usesCopy = [bool]$Always
         if (-not $usesCopy) {
-            foreach ($task in @(Get-AutoRunTasks)) {
-                if (([string](@($task.Actions)[0]).Arguments).Contains($LocalScriptPath)) { $usesCopy = $true; break }
+            $taskList = if ($null -ne $Tasks) { @($Tasks) } else { @(Get-AutoRunTasks) }
+            foreach ($task in $taskList) {
+                if ($task -and ([string](@($task.Actions)[0]).Arguments).Contains($LocalScriptPath)) { $usesCopy = $true; break }
             }
         }
         if (-not $usesCopy) { return }
-        if ($hostInfo.SourceScriptPath -eq $LocalScriptPath) { return }
         $utf8 = New-Object System.Text.UTF8Encoding($false)
-        if ((Test-Path -LiteralPath $LocalScriptPath) -and
-            ([System.IO.File]::ReadAllText($hostInfo.SourceScriptPath, $utf8) -ceq [System.IO.File]::ReadAllText($LocalScriptPath, $utf8))) { return }
+        $copyExists = Test-Path -LiteralPath $LocalScriptPath
+        $copyText = if ($copyExists) { [System.IO.File]::ReadAllText($LocalScriptPath, $utf8) } else { $null }
+        if ($copyExists -and ([System.IO.File]::ReadAllText($hostInfo.SourceScriptPath, $utf8) -ceq $copyText)) {
+            $Script:AutoRunScriptCopySynced = $true
+            return
+        }
         # Auto-Run may have updated its copy by itself: an older script never replaces a newer copy
-        if (Test-Path -LiteralPath $LocalScriptPath) {
-            $copyText = [System.IO.File]::ReadAllText($LocalScriptPath, $utf8)
+        if ($copyExists -and $null -ne $copyText) {
             if ($copyText -match '(?m)^\$AppVersion\s*=\s*"([^"]+)"') {
                 $copyLabel = $Matches[1]
                 if ($copyText -match '(?m)^\$AppPreRelease\s*=\s*"([^"]*)"' -and $Matches[1]) { $copyLabel = "$copyLabel $($Matches[1])" }
                 $copyVer = ConvertTo-ZeroHookVersion $copyLabel
                 if ($copyVer -and (Compare-ZeroHookVersion $copyVer (ConvertTo-ZeroHookVersion $AppDisplayVersion)) -gt 0) {
                     Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Kept Auto-Run's script copy: it is v$copyLabel, newer than this v$AppDisplayVersion." -ForceTrim
+                    $Script:AutoRunScriptCopySynced = $true
                     return
                 }
             }
         }
         [void](Save-LocalScriptCopy)
+        $Script:AutoRunScriptCopySynced = $true
         Write-DiagnosticLog -Level "INFO" -Source "TASK" -Message "Updated the auto-run script copy to match the running script." -ForceTrim
     } catch {
         [void](Write-DiagnosticError -Source "TASK" -Context "Update auto-run script copy" -Target $LocalScriptPath -ErrorRecord $_)
@@ -19845,7 +19882,7 @@ $ThemeResources
         "Exclusions List...:", "items ZeroHook never blocks. What you already excluded is listed first, under ALREADY EXCLUDED. Keeping an app's startup entry also keeps its services, so the app doesn't ask for admin rights at every start, and keeping RivaTuner's (RTSS) hook DLLs keeps its start with Windows. Quick selects tick whole groups, such as RGB & peripherals, controllers or recording & streaming, and show how many items each covers.",
         "Restore Selected...:", "puts back only the items you tick, the way they were before ZeroHook, with the same quick selects. Auto-Run blocks them again unless they're on the Exclusions List.",
         "Restore Everything:", "puts everything ZeroHook blocked back the way it was before and turns Auto-Run off. What was already off before ZeroHook stays off, unless you tick the box in its window.",
-        "Block row:", "the options. Each one applies as soon as you tick or untick it; the Options tab explains them. RGB protector, Windows tweaks, Game Mode list and Game launchers sit in the More row right underneath and open their own windows.",
+        "Block row:", "the options. Each one applies as soon as you tick or untick it; the Options tab explains them. RGB protector, Windows tweaks, Game Mode list, Game launchers and Controllers sit in the More row right underneath and open their own windows.",
         "Activity log:", "what ZeroHook found and its state, grouped by app. Click [+] to open a group. App filter shows one app, Reset View shows everything again, and Full Rescan scans everything, your games included.",
         "Running apps:", "next to Overlay status above the activity log. Lists watched apps that are open right now (launchers, overlays, RGB, hardware monitors, Adobe helpers) with tips; ZeroHook never closes open apps on its own. Turns yellow only when an active warning needs attention (such as Afterburner GPU Power percent polling, two hardware monitors running together, or RTSS running while its hooks are blocked).",
         "Overlay status:", "per app, which overlay DLLs were found, blocked or not found, and Xbox Game Bar: its recording, whether it may run in the background, and whether it runs now.",
@@ -19962,6 +19999,12 @@ $ThemeResources
         "In the window:", "each launcher shows whether it starts with Windows now, and if it doesn't, why: it has no startup entry, its entry is empty, or its entry is switched off. Save also switches off a ticked launcher that started with Windows again, and so do Block Everything and Auto-Run.",
         "Keep in mind:", "games still open their launcher when you start them, and you can open any launcher yourself. With Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."
     ) -Pill (New-GuideStatePill (@(Get-BlockedGameLaunchers).Count -gt 0))
+    Add-GuideTerms $opt "Controllers (More row)" @(
+        "What it checks:", "connected game controllers right now (Xbox / XInput, PlayStation, Nintendo Switch and other HID gamepads), Windows' controller services (XboxGipSvc and GameInputSvc, which ZeroHook never blocks or modifies - and warns if another tool disabled one or if Microsoft GameInput is installed twice), Steam overlay status, the controller's Xbox button (Game Bar shortcut), DualSense / PlayStation controller software, and live desktop USB power-saving state.",
+        "Steam Input & overlay:", "Xbox controllers and games with Steam Input turned off work fine with the Steam overlay blocked. PlayStation, Switch and other non-Xbox controllers using Steam Input need Steam's GameOverlayRenderer DLLs; click Keep Steam Input DLLs inside this window to allow just those 2 DLLs (keeping Steam's Vulkan overlay layer and Steam Fossilize blocked), or tick the Vulkan overlay option if you also need Shift+Tab or Steam Input menus in Vulkan games.",
+        "Xbox button (Game Bar):", "the controller's Xbox button opening Game Bar is separate from Game DVR recording, so you can re-enable the Xbox button shortcut in one click here (or via Exclusions List) while keeping background Game DVR recording off.",
+        "USB docks & 2.4 GHz dongles:", "if a wireless or docked controller drops out, reconnecting the dock/dongle or enabling USB power-saving off in More -> Windows tweaks (desktops) often fixes it."
+    )
     Add-GuideTerms $opt "Windows tweaks (none by default)" @(
         "What it holds:", "twelve optional, 100% reversible Windows tweaks in the Windows tweaks button below the Block row: Fault Tolerant Heap (FTH) off (x64), Sleep Study and Power Efficiency Diagnostics off, MMCSS background CPU reserve (20% -> 10%), Windows 11 Dynamic Lighting off, PCI network adapter (NIC) power-saving off, USB power-saving off (Selective Suspend & USB 3 LPM, AC power, desktops only), PCIe Link State Power Management (ASPM) off (AC power, desktops only), Windows Fast Startup off (keeps Hibernate), File Explorer background preloading off (Windows 11), Win32 Long Paths enabled (remove 260-character limit), Taskbar 'End task' button (Windows 11 23H2+), and SysMain (SuperFetch) service off (SSDs only; mostly 8-16 GB RAM).",
         "How Restore works:", "every item's original value (including each PCI network adapter's individual power-saving properties and your active power plan's AC indexes) is recorded before changing, so unticking or Restore Everything puts everything back cleanly without resetting Windows networking or power plans."
@@ -20271,10 +20314,18 @@ function Update-OverlayStatusPanel {
             [void]$dock.Children.Add((New-UiText -Text $Line -Size 11.5))
             [void]$gbBody.Children.Add($dock)
         }
-        $recordingText = "Recording (Game DVR), and the controller's Xbox button opening Game Bar."
-        if ($gbKept) { & $gbLine "KEPT" $BrushYellow "$recordingText You keep them with the Exclusions List." }
+        $recordingText = "Recording (Game DVR)."
+        if ($gbKept) { & $gbLine "KEPT" $BrushYellow "$recordingText You keep it with the Exclusions List." }
         elseif ($gbOff) { & $gbLine "OFF" $BrushGreen $recordingText }
-        else { & $gbLine "ON" $BrushRed "$recordingText Block Everything or Block Overlay Hooks Only turns them off." }
+        else { & $gbLine "ON" $BrushRed "$recordingText Block Everything or Block Overlay Hooks Only turns it off." }
+        $gbBtnPol = @(@($Script:ScanData.WindowsPolicies) | Where-Object { $_ -and $_.Id -eq "GameBarControllerButton" }) | Select-Object -First 1
+        if ($gbBtnPol) {
+            $gbBtnOff = [bool]$gbBtnPol.IsBlocked
+            $gbBtnKept = (-not $gbBtnOff) -and (Test-ItemExcluded -Id "REG|GameBarControllerButton" -ExcludedIds $excludedIds)
+            if ($gbBtnKept) { & $gbLine "KEPT" $BrushYellow "Controller's Xbox button opening Game Bar. You keep it with the Exclusions List (or More: Controllers)." }
+            elseif ($gbBtnOff) { & $gbLine "OFF" $BrushGreen "Controller's Xbox button opening Game Bar (Steam can use it instead; separate from Game DVR)." }
+            else { & $gbLine "ON" $BrushRed "Controller's Xbox button opening Game Bar. Block Everything turns it off." }
+        }
         switch ($gbBackground.State) {
             "Blocked" { & $gbLine "BLOCKED" $BrushGreen "Running in the background, blocked with the Game Bar background option." }
             "Allowed" { & $gbLine "ALLOWED" "#9CA3AF" "Running in the background. Tick Game Bar background to stop it starting on its own." }
@@ -27178,7 +27229,7 @@ function Get-AppQuickSelectPresets {
         @{ Label = "Discord overlay"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -eq "DISCORD" -and $c.Kind -in @("DLL", "VULKAN")) }
            Tip = "Discord's in-game overlay (voice chat display and notifications in game). $Verb it $when you use it." },
         @{ Label = "Recording & streaming"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in @("OBS / STREAMLABS", "MEDAL") -or ($c.App -eq "XBOX" -and $c.Kind -eq "GAMEBAR") -or ($c.Kind -eq "DLL" -and $c.App -in @("NVIDIA", "AMD") -and -not (Test-IsNvTelemetryItem $c.Id) -and -not (Test-IsDeepDvcItem $c.Id))) }
-           Tip = "OBS, Streamlabs and Medal game capture, NVIDIA and AMD recording and overlay hooks, and Xbox Game Bar (recording and the controller's Xbox button). $Verb these $when you record or stream games." },
+           Tip = "OBS, Streamlabs and Medal game capture, NVIDIA and AMD recording and overlay hooks, and Xbox Game Bar recording (Game DVR). $Verb these $when you record or stream games." },
         @{ Label = "FPS counter"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS")) }
            Tip = "RivaTuner (RTSS) and other on-screen FPS counters, often used with MSI Afterburner. $Verb these $when you want an FPS counter in games." },
         @{ Label = "Cloud storage"; Match = { param($c) (Test-QuickSelectItem $c) -and ($c.App -in @("ONEDRIVE", "DROPBOX", "GOOGLE DRIVE")) }
@@ -27688,7 +27739,7 @@ function Render-PerAppSummary {
         }
         $b = [bool]$D.GameBarOff
         $k = (-not $b) -and (& $isKept "GAMEBAR|XBOX")
-        [void]$Entries.Add((& $newEntry "XBOX" "GAMEBAR" "Windows game capture (Game DVR) and Game Bar's controller button" "" `
+        [void]$Entries.Add((& $newEntry "XBOX" "GAMEBAR" "Windows game capture (Game DVR)" "" `
             $(if ($b) { "TURNED OFF" } elseif ($k) { $keptState } else { "ON" }) $(if ($b) { "Blocked" } elseif ($k) { "Kept" } else { "Active" }) "Windows game capture (Game DVR)"))
         # Game Bar running in the background is one of the Windows settings (the startup view lists it with them). The
         # overlay hooks view shows it too, next to Game DVR, with the same tag. Not in ALL, which lists it once already.
@@ -28142,7 +28193,7 @@ function Invoke-UiYield {
 $Script:UiBusy = $false
 $Script:ProgressYieldSw = [System.Diagnostics.Stopwatch]::StartNew()
 $ProgressLockedControls = @("BtnBlockAll", "BtnBlockOverlaysOnly", "BtnBlockSelected", "BtnCustomBlock", "BtnRestoreSelected", "BtnRestoreAll",
-                            "BtnToggleTask", "BtnGameLaunchers", "BtnWindowsTweaks", "BtnRgbProtector", "BtnGameMode", "BtnRefresh",
+                            "BtnToggleTask", "BtnGameLaunchers", "BtnWindowsTweaks", "BtnRgbProtector", "BtnGameMode", "BtnControllers", "BtnRefresh",
                             "ChkBlockFossilize", "ChkBlockSteamWebHelper", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockUpdaters", "ChkBlockBrowserAi", "ChkBlockPrivacy", "ChkBlockGameBarBg", "ChkBlockNvTelemetry", "ChkBlockDeepDvc", "ChkBlockAmdOverlay", "ChkBlockAmdSoftware", "ChkBlockAmdEvents", "ChkBlockBonjour", "ChkBlockOfficePush",
                             "CmbAppFilter", "BtnQuickFilter", "BtnRunningApps", "BtnOverlayStatus", "BtnReapplyVulkan", "ChkDefRemoveOnRestore", "ChkDefFolderAlsoExes", "ChkStartMenu")
 
@@ -29742,6 +29793,787 @@ $ThemeResources
             Update-GameLaunchersButton
         }
     }
+}
+
+# --- CONTROLLERS HELPER UI ---
+# Lists all currently connected HID game controllers (Xbox / XInput, PlayStation, Nintendo Switch and other HID
+# gamepads) without exposing raw serial numbers or hardware instance IDs.
+function Get-ConnectedControllersInfo {
+    $items = [System.Collections.Generic.List[object]]::new()
+    $seenIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $queryFailed = $false
+    $errText = ""
+    try {
+        foreach ($dev in @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPClass = 'HIDClass' AND Present = TRUE" -Property Name, DeviceID, CompatibleID -OperationTimeoutSec 5 -ErrorAction Stop)) {
+            $id = "$($dev.DeviceID)"
+            if ([string]::IsNullOrWhiteSpace($id) -or -not $seenIds.Add($id)) { continue }
+            $compat = (@($dev.CompatibleID) | Where-Object { $_ }) -join " "
+            $isPad = ($compat -match '(?i)HID_DEVICE_UP:0001_U:0005(?![0-9A-F])')
+            $isStick = ($compat -match '(?i)HID_DEVICE_UP:0001_U:0004(?![0-9A-F])')
+            $isXInput = ($id -match '(?i)IG_')
+            $vid = ""
+            if ($id -match '(?i)VID[_&](?:0002|02)?([0-9A-F]{4})(?![0-9A-F])') { $vid = $Matches[1].ToUpperInvariant() }
+            $pidHex = ""
+            if ($id -match '(?i)PID[_&](?:0002|02)?([0-9A-F]{4})(?![0-9A-F])') { $pidHex = $Matches[1].ToUpperInvariant() }
+
+            if (-not ($isPad -or $isStick)) { continue }
+            # Skip generic non-Sony/Nintendo joysticks (wheels, flight sticks) unless XInput gamepad
+            if ($isStick -and -not $isPad -and -not $isXInput -and $vid -notin @("045E", "054C", "057E")) { continue }
+
+            $rawName = "$($dev.Name)".Trim()
+            $isGenericName = ([string]::IsNullOrWhiteSpace($rawName) -or $rawName -match '(?i)^(HID-compliant game controller|HID-compliant consumer control device|USB Input Device|Bluetooth HID Device)$')
+            $conn = if ($id -match '(?i)VID&0002|VID&02|BTHLE|00001124') { "Bluetooth" } else { "USB / wireless" }
+
+            $category = ""
+            $friendly = ""
+            $needsSteamInput = $false
+            if ($isXInput -or $vid -eq "045E") {
+                $category = "Xbox / XInput"
+                $needsSteamInput = $false
+                $friendly = if (-not $isGenericName) { $rawName }
+                            elseif ($vid -eq "045E") { "Microsoft Xbox controller" }
+                            else { "Xbox / XInput controller" }
+            } elseif ($vid -eq "054C") {
+                $category = "PlayStation"
+                $needsSteamInput = $true
+                $friendly = switch ($pidHex) {
+                    "0CE6"  { "PlayStation DualSense controller" }
+                    "0DF2"  { "PlayStation DualSense Edge controller" }
+                    "05C4"  { "PlayStation DualShock 4 controller" }
+                    "09CC"  { "PlayStation DualShock 4 controller" }
+                    "0268"  { "PlayStation DualShock 3 controller" }
+                    default { if (-not $isGenericName) { $rawName } else { "PlayStation controller" } }
+                }
+            } elseif ($vid -eq "057E") {
+                $category = "Nintendo Switch"
+                $needsSteamInput = $true
+                $friendly = switch ($pidHex) {
+                    "2009"  { "Nintendo Switch Pro Controller" }
+                    "2006"  { "Nintendo Switch Joy-Con (L)" }
+                    "2007"  { "Nintendo Switch Joy-Con (R)" }
+                    default { if (-not $isGenericName) { $rawName } else { "Nintendo Switch controller" } }
+                }
+            } elseif ($isPad) {
+                $category = "Other HID gamepad"
+                $needsSteamInput = $true
+                $friendly = if (-not $isGenericName) { $rawName } else { "HID game controller" }
+            } else {
+                continue
+            }
+
+            [void]$items.Add([PSCustomObject]@{
+                Name            = $friendly
+                Category        = $category
+                Connection      = $conn
+                NeedsSteamInput = $needsSteamInput
+            })
+        }
+    } catch {
+        $queryFailed = $true
+        $errText = "$($_.Exception.Message)"
+        Write-DiagnosticSkip -Source "CONTROLLERS" -Context "Query connected controllers" -Target "Win32_PnPEntity" -ErrorRecord $_
+    }
+    return [PSCustomObject]@{
+        Controllers = @($items.ToArray())
+        QueryFailed = $queryFailed
+        Error       = $errText
+    }
+}
+
+# Read-only status of Windows' controller services (XboxGipSvc, GameInputSvc and GameInputRedistService if present)
+# plus installed Microsoft GameInput / Xbox Service versions. ZeroHook never blocks or modifies these services.
+function Get-ControllerServicesStatus {
+    $defs = @(
+        @{ Name = "XboxGipSvc";             Label = "Xbox Accessory Management Service (XboxGipSvc)";   Required = $true },
+        @{ Name = "GameInputSvc";           Label = "GameInput Service (GameInputSvc)";                 Required = $true },
+        @{ Name = "GameInputRedistService"; Label = "GameInput Redistributable Service";                Required = $false }
+    )
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $hasDisabled = $false
+    foreach ($d in $defs) {
+        $svc = $null
+        try { $svc = Get-Service -Name $d.Name -ErrorAction SilentlyContinue } catch { }
+        if (-not $svc) {
+            if ($d.Required) {
+                [void]$rows.Add([PSCustomObject]@{
+                    Name      = $d.Name
+                    Label     = $d.Label
+                    Installed = $false
+                    Status    = "Not installed"
+                    StartType = ""
+                    Disabled  = $false
+                })
+            }
+            continue
+        }
+        $startType = Get-ServiceStartTypeEffective $svc
+        $statusStr = "$($svc.Status)"
+        $isDisabled = ($startType -eq "Disabled")
+        if ($isDisabled) { $hasDisabled = $true }
+        [void]$rows.Add([PSCustomObject]@{
+            Name      = $d.Name
+            Label     = $d.Label
+            Installed = $true
+            Status    = $statusStr
+            StartType = $startType
+            Disabled  = $isDisabled
+        })
+    }
+    $giInstalls = @()
+    $giVerText = ""
+    try {
+        $giInstalls = @(Get-GameInputInstalls)
+        $giVerText = Get-GameInputVersionText
+    } catch { }
+    return [PSCustomObject]@{
+        Services             = @($rows.ToArray())
+        GameInputInstalls    = $giInstalls
+        GameInputVersionText = $giVerText
+        HasDisabledService   = $hasDisabled
+    }
+}
+
+# Matches the exact Steam overlay quick-select predicate (excludes Steam Fossilize shader recording and DeepDVC).
+function Get-SteamOverlayControllerTargets {
+    param([object[]]$Targets)
+    return @($Targets | Where-Object {
+        $_ -and $_.App -eq "STEAM" -and $_.Kind -in @("DLL", "VULKAN") -and
+        -not (Test-IsSteamFossilizeItem $_.Id) -and -not (Test-IsDeepDvcItem $_.Id)
+    })
+}
+
+# Matches only Steam's GameOverlayRenderer DLLs (the 2 DLLs Steam Input uses to hook XInput/DirectInput/RawInput/WGI).
+function Get-SteamInputDllControllerTargets {
+    param([object[]]$Targets)
+    return @($Targets | Where-Object {
+        $_ -and $_.App -eq "STEAM" -and $_.Kind -eq "DLL" -and (
+            ($_.RawObject -and ($_.RawObject.Name -ieq "GameOverlayRenderer.dll" -or $_.RawObject.Name -ieq "GameOverlayRenderer64.dll")) -or
+            "$($_.Id)" -match '(?i)[\\/]GameOverlayRenderer(64)?\.dll$'
+        )
+    })
+}
+
+# Matches only Steam's Vulkan overlay hooks (SteamOverlayVulkanLayer DLLs + JSON manifests, excluding Fossilize).
+function Get-SteamVulkanOverlayControllerTargets {
+    param([object[]]$Targets)
+    return @($Targets | Where-Object {
+        $_ -and $_.App -eq "STEAM" -and $_.Kind -in @("DLL", "VULKAN") -and
+        -not (Test-IsSteamFossilizeItem $_.Id) -and -not (Test-IsDeepDvcItem $_.Id) -and
+        -not (
+            ($_.RawObject -and ($_.RawObject.Name -ieq "GameOverlayRenderer.dll" -or $_.RawObject.Name -ieq "GameOverlayRenderer64.dll")) -or
+            "$($_.Id)" -match '(?i)[\\/]GameOverlayRenderer(64)?\.dll$'
+        )
+    })
+}
+
+# Matches the exact Controller / gamepad quick-select predicate (DualSense / PlayStation controller software).
+function Get-ControllerSoftwareTargets {
+    param([object[]]$Targets)
+    return @($Targets | Where-Object { $_ -and $_.App -eq "SONY / DUALSENSE" })
+}
+
+# Matches the dedicated controller Xbox button setting (UseNexusForGameBarEnabled, separate from Game DVR recording).
+function Get-XboxButtonControllerTargets {
+    param([object[]]$Targets)
+    return @($Targets | Where-Object { $_ -and $_.Kind -eq "REG" -and $_.Id -ieq "REG|GameBarControllerButton" })
+}
+
+# One-click helper to add/remove Steam overlay/input, Xbox button or DualSense software on Exclusions List and restore/block right away.
+function Invoke-ControllerSetKeepState {
+    param(
+        [ValidateSet("SteamOverlay", "SteamInputDlls", "SteamVulkanOverlay", "XboxButton", "ControllerSoftware")][string]$Kind,
+        [bool]$Keep,
+        [object[]]$Targets
+    )
+    $label = switch ($Kind) {
+        "SteamInputDlls"     { "Steam Input DLLs (GameOverlayRenderer)" }
+        "SteamVulkanOverlay" { "Steam Vulkan overlay" }
+        "SteamOverlay"       { "Steam overlay" }
+        "XboxButton"         { "Xbox Game Bar: controller Xbox button" }
+        default              { "Controller software (DualSense)" }
+    }
+    $refreshKinds = switch ($Kind) {
+        "SteamInputDlls"     { @("DLL") }
+        "SteamVulkanOverlay" { @("DLL", "VULKAN") }
+        "SteamOverlay"       { @("DLL", "VULKAN") }
+        "XboxButton"         { @("REG") }
+        default              { @("DLL", "SVC", "RUN", "SHORTCUT", "TASK") }
+    }
+    $savedEx = @(Get-SavedExclusions)
+    $targetIds = @($Targets | ForEach-Object { [string]$_.Id })
+    $targetKeys = @($targetIds | ForEach-Object { Get-ExclusionKey $_ } | Sort-Object -Unique)
+
+    if ($Keep) {
+        $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $newEx = [System.Collections.Generic.List[string]]::new()
+        foreach ($id in $savedEx) {
+            $k = Get-ExclusionKey $id
+            if ($seen.Add($k)) { [void]$newEx.Add($id) }
+        }
+        foreach ($id in $targetIds) {
+            $k = Get-ExclusionKey $id
+            if ($seen.Add($k)) { [void]$newEx.Add($id) }
+        }
+        Save-Exclusions -Ids $newEx.ToArray()
+
+        $toRestore = @($Targets | Where-Object { $_.IsBlocked })
+        if ($Kind -eq "ControllerSoftware") {
+            $keptIds = @($toRestore | ForEach-Object { $_.Id })
+            $keptWith = @(Get-BlockTargets -Kinds @("SVC", "RUN", "SHORTCUT", "TASK") -ExcludedIds $newEx.ToArray() |
+                Where-Object { $_.KeptWith -and $_.IsBlocked -and $keptIds -notcontains $_.Id -and $_.App -eq "SONY / DUALSENSE" })
+            if ($keptWith.Count -gt 0) { $toRestore = @($toRestore) + @($keptWith) }
+        }
+        # For Steam overlay (DLL + Vulkan), always restore every blocked overlay item when the user explicitly allows it.
+        # For controller software services/tasks/startup, respect the undo record so items already off before ZeroHook stay off.
+        $leftOff = @()
+        if ($Kind -eq "ControllerSoftware") {
+            $leftOff = @($toRestore | Where-Object { $_.Kind -notin @("DLL", "VULKAN") -and -not (Test-TargetChangedByZeroHook -Target $_) })
+            $toRestore = @($toRestore | Where-Object { $_.Kind -in @("DLL", "VULKAN") -or (Test-TargetChangedByZeroHook -Target $_) })
+        }
+
+        Write-DiagnosticLog -Level "INFO" -Source "CONTROLLERS" -Message "Keep ${label}: saved $($targetIds.Count) exclusion(s), restoring $($toRestore.Count) blocked item(s)." -ForceTrim
+        Clear-Log "ACTIVITY LOG - CONTROLLERS ($($label.ToUpper()))"
+        Add-Log -Badge "[CONTROLLERS] " -Message "Added $label ($($targetIds.Count) item$(if ($targetIds.Count -ne 1) { 's' })) to your Exclusions List." -BadgeColor "Green" -NoScroll
+        if ($toRestore.Count -gt 0) {
+            Invoke-RestoreTargets -Targets $toRestore -FailBadge "FAILED UNEXCLUDE"
+        } else {
+            Add-Log -Message "All matching items were already active." -MsgColor "Muted" -NoScroll
+        }
+        foreach ($t in $leftOff) {
+            Add-Log -Badge "[ALREADY OFF BEFORE ZEROHOOK][$($t.App)] " -Message "$($t.LogName) - left as it was. Restore Selected... can switch it on." -BadgeColor "Yellow" -NoScroll
+        }
+        if ($Kind -in @("SteamOverlay", "SteamInputDlls", "SteamVulkanOverlay")) {
+            Add-Log -Message "Restart Steam (and any running game) so Steam Input picks up the change." -MsgColor "Muted" -NoScroll
+        }
+        Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
+        Update-Dashboard -Filter "NONE" -RefreshKinds $refreshKinds
+        return [PSCustomObject]@{ Changed = $true; Restored = $toRestore.Count; Blocked = 0 }
+    } else {
+        $newEx = @($savedEx | Where-Object { $targetKeys -notcontains (Get-ExclusionKey $_) })
+        Save-Exclusions -Ids $newEx
+        $freshAll = @(Get-BlockTargets -Kinds $refreshKinds -ExcludedIds $newEx)
+        $freshMatch = switch ($Kind) {
+            "SteamInputDlls"     { @(Get-SteamInputDllControllerTargets -Targets $freshAll) }
+            "SteamVulkanOverlay" { @(Get-SteamVulkanOverlayControllerTargets -Targets $freshAll) }
+            "SteamOverlay"       { @(Get-SteamOverlayControllerTargets -Targets $freshAll) }
+            "XboxButton"         { @(Get-XboxButtonControllerTargets -Targets $freshAll) }
+            default              { @(Get-ControllerSoftwareTargets -Targets $freshAll) }
+        }
+        $toBlock = @($freshMatch | Where-Object {
+            -not $_.IsExcluded -and (-not $_.IsBlocked -or ($_.Kind -eq "SVC" -and "$($_.RawObject.Status)" -eq "Running"))
+        })
+
+        Write-DiagnosticLog -Level "INFO" -Source "CONTROLLERS" -Message "Block ${label}: removed $($targetKeys.Count) exclusion key(s), blocking $($toBlock.Count) item(s)." -ForceTrim
+        Clear-Log "ACTIVITY LOG - CONTROLLERS ($($label.ToUpper()))"
+        Add-Log -Badge "[CONTROLLERS] " -Message "Removed $label from your Exclusions List. Blocking..." -BadgeColor "Cyan" -NoScroll
+        if ($toBlock.Count -gt 0) {
+            Invoke-BlockTargets -Targets $toBlock
+        } else {
+            Add-Log -Message "Matching items were already blocked." -MsgColor "Muted" -NoScroll
+        }
+        Add-Log -Badge "`n=== DONE ===" -BadgeColor "Cyan"
+        Update-Dashboard -Filter "NONE" -RefreshKinds $refreshKinds
+        return [PSCustomObject]@{ Changed = $true; Restored = 0; Blocked = $toBlock.Count }
+    }
+}
+
+function Show-ControllersWindow {
+    [xml]$CtrlXaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Controllers &amp; Steam Input - ZeroHook"
+        Width="720" MaxHeight="760" SizeToContent="Height" ResizeMode="CanResize" MinWidth="600" MinHeight="480"
+        WindowStartupLocation="CenterOwner"
+        Background="#131316" Foreground="#E4E4E7"
+        FontFamily="Segoe UI" UseLayoutRounding="True">
+    <Window.Resources>
+$ThemeResources
+    </Window.Resources>
+    <Grid Margin="18,16,18,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+            <TextBlock Text="Controllers &amp; Steam Input" FontSize="17" FontWeight="Bold" Foreground="#FFFFFF"/>
+            <TextBlock Text="Check connected game controllers, verify Windows controller services, and switch Steam overlay / Steam Input, the Xbox button shortcut, or DualSense software with one click." FontSize="12" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="CtrlPanel"/>
+        </ScrollViewer>
+        <DockPanel Grid.Row="2" Margin="0,12,0,0" LastChildFill="True">
+            <Button x:Name="BtnCtrlRefresh" DockPanel.Dock="Left" Content="Refresh" Height="32" MinWidth="88" Padding="14,4" Margin="0,0,10,0"/>
+            <Button x:Name="BtnCtrlClose" DockPanel.Dock="Right" Content="Close" Height="32" MinWidth="88" Padding="18,4" Margin="10,0,0,0"/>
+            <TextBlock x:Name="TxtCtrlStatus" FontSize="11.5" Foreground="{StaticResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+        </DockPanel>
+    </Grid>
+</Window>
+"@
+    $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $CtrlXaml))
+    $win.Owner = $Window
+    Enable-DarkTitleBar $win
+    if ($ZeroHookLogo) { $win.Icon = $ZeroHookLogo }
+    $panel = $win.FindName("CtrlPanel")
+    $btnRefresh = $win.FindName("BtnCtrlRefresh")
+    $btnClose = $win.FindName("BtnCtrlClose")
+    $txtStatus = $win.FindName("TxtCtrlStatus")
+
+    $newAutoPill = {
+        param([string]$Text, [string]$Bg, [string]$Fg)
+        $p = New-UiPill -Text $Text -Background $Bg -Foreground $Fg -Width 120
+        $p.Width = [double]::NaN
+        $p.Padding = [System.Windows.Thickness]::new(9, 2, 9, 2)
+        return $p
+    }
+
+    $renderCards = {
+        param([bool]$ForceRescan = $false, [string]$StatusMsg = "", [string]$StatusColor = "#9CA3AF")
+        $panel.Children.Clear()
+        $btnRefresh.IsEnabled = $false
+        $txtStatus.Text = "Checking controllers and settings..."
+        $txtStatus.Foreground = Get-CachedBrush "#9CA3AF"
+        Invoke-UiYield
+        try {
+            if ($ForceRescan) {
+                $Script:ControllerCache = $null
+                $Script:GameInputInstallCache = $null
+            }
+            $ctrlInfo = Get-ConnectedControllersInfo
+            $svcInfo = Get-ControllerServicesStatus
+            $savedEx = @(Get-SavedExclusions)
+            $allTargets = if ($ForceRescan) {
+                @(Get-BlockTargets -Kinds @("DLL", "VULKAN", "SVC", "RUN", "SHORTCUT", "TASK", "REG") -ExcludedIds $savedEx)
+            } else {
+                @(Get-CachedBlockTargets -Kinds @("DLL", "VULKAN", "SVC", "RUN", "SHORTCUT", "TASK", "REG") -ExcludedIds $savedEx)
+            }
+            $steamTargets = @(Get-SteamOverlayControllerTargets -Targets $allTargets)
+            $steamInputTargets = @(Get-SteamInputDllControllerTargets -Targets $steamTargets)
+            $steamVulkanTargets = @(Get-SteamVulkanOverlayControllerTargets -Targets $steamTargets)
+            $xboxBtnTargets = @(Get-XboxButtonControllerTargets -Targets $allTargets)
+            $swTargets = @(Get-ControllerSoftwareTargets -Targets $allTargets)
+            $controllers = @($ctrlInfo.Controllers)
+            $hasNonXbox = (@($controllers | Where-Object { $_.NeedsSteamInput }).Count -gt 0)
+            $hasPlayStation = (@($controllers | Where-Object { $_.Category -eq "PlayStation" }).Count -gt 0)
+
+            Write-DiagnosticLog -Level "INFO" -Source "CONTROLLERS" -Message "Controllers check: connected=$($controllers.Count) (nonXbox=$hasNonXbox), disabledSvc=$($svcInfo.HasDisabledService), steamTargets=$($steamTargets.Count), swTargets=$($swTargets.Count)."
+
+            # --- Card 1: Connected controllers right now ---
+            $c1Pill = if ($ctrlInfo.QueryFailed) { & $newAutoPill "UNAVAILABLE" "#451A03" "#FBBF24" }
+                      elseif ($controllers.Count -gt 0) { & $newAutoPill "$($controllers.Count) CONNECTED" "#14351F" "#4ADE80" }
+                      else { & $newAutoPill "NONE CONNECTED" "#27272A" "#9CA3AF" }
+            $c1 = Add-UiCard -Panel $panel -Title "Connected game controllers" -Pill $c1Pill
+            if ($ctrlInfo.QueryFailed) {
+                [void]$c1.Children.Add((New-UiText -Text "Could not query Windows HID devices right now. Click Refresh to try again." -Color "#FBBF24" -Size 12 -Margin "0,4,0,0"))
+            } elseif ($controllers.Count -eq 0) {
+                [void]$c1.Children.Add((New-UiText -Text "No game controllers detected right now. Plug in or wake your controller and click Refresh." -Color "#A1A1AA" -Size 12 -Margin "0,4,0,0"))
+            } else {
+                foreach ($pad in $controllers) {
+                    $row = New-Object System.Windows.Controls.DockPanel
+                    $row.Margin = [System.Windows.Thickness]::new(0, 5, 0, 0)
+                    $tagBg = if ($pad.NeedsSteamInput) { "#1E293B" } else { "#14351F" }
+                    $tagFg = if ($pad.NeedsSteamInput) { "#38BDF8" } else { "#4ADE80" }
+                    $tagPill = & $newAutoPill $pad.Category.ToUpperInvariant() $tagBg $tagFg
+                    [System.Windows.Controls.DockPanel]::SetDock($tagPill, [System.Windows.Controls.Dock]::Right)
+                    [void]$row.Children.Add($tagPill)
+                    $labelTxt = "$($pad.Name) ($($pad.Connection))"
+                    [void]$row.Children.Add((New-UiText -Text $labelTxt -Color "#E4E4E7" -Size 12.5 -Bold))
+                    [void]$c1.Children.Add($row)
+                }
+                if ($hasNonXbox) {
+                    [void]$c1.Children.Add((New-UiText -Text "A non-Xbox controller is connected: in Steam games that rely on Steam Input, keep the Steam overlay enabled below (or turn Steam Input off per game if the game supports it natively)." -Color "#FBBF24" -Size 11.5 -Margin "0,8,0,0"))
+                } else {
+                    [void]$c1.Children.Add((New-UiText -Text "Xbox / XInput controllers work natively in Windows and Steam without the Steam overlay (as long as Steam Input isn't required for custom remapping)." -Color "#9CA3AF" -Size 11.5 -Margin "0,8,0,0"))
+                }
+            }
+
+            # --- Card 2: Windows controller services ---
+            $dupGi = ($svcInfo.GameInputInstalls.Count -ge 2)
+            $c2Pill = if ($svcInfo.HasDisabledService) { & $newAutoPill "SERVICE DISABLED" "#450A0A" "#F87171" }
+                      elseif ($dupGi) { & $newAutoPill "DUPLICATE GAMEINPUT" "#451A03" "#FBBF24" }
+                      else { & $newAutoPill "HEALTHY" "#14351F" "#4ADE80" }
+            $c2 = Add-UiCard -Panel $panel -Title "Windows controller services" -Pill $c2Pill
+            [void]$c2.Children.Add((New-UiText -Text "ZeroHook never blocks or modifies Windows controller services (XboxGipSvc, GameInputSvc) or Xbox Live sign-in services." -Color "#A1A1AA" -Size 12 -Margin "0,3,0,6"))
+            foreach ($s in $svcInfo.Services) {
+                $sRow = New-Object System.Windows.Controls.DockPanel
+                $sRow.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
+                $sText = if (-not $s.Installed) { "Not installed" }
+                         elseif ($s.Disabled) { "Disabled (warning!)" }
+                         elseif ($s.Status -eq "Running") { "Running ($($s.StartType))" }
+                         else { "Ready ($($s.StartType), starts on demand)" }
+                $sCol = if (-not $s.Installed) { "#9CA3AF" }
+                        elseif ($s.Disabled) { "#F87171" }
+                        else { "#4ADE80" }
+                $sRight = New-UiText -Text $sText -Color $sCol -Size 12 -Bold
+                [System.Windows.Controls.DockPanel]::SetDock($sRight, [System.Windows.Controls.Dock]::Right)
+                [void]$sRow.Children.Add($sRight)
+                [void]$sRow.Children.Add((New-UiText -Text $s.Label -Color "#E4E4E7" -Size 12))
+                [void]$c2.Children.Add($sRow)
+            }
+            if ($svcInfo.HasDisabledService) {
+                [void]$c2.Children.Add((New-UiText -Text "Warning: another tweak or debloater set a Windows controller service to Disabled. Open services.msc and set it back to Manual if your controller stops working." -Color "#F87171" -Size 11.5 -Margin "0,7,0,0"))
+            }
+            if ($dupGi) {
+                $giVers = (@($svcInfo.GameInputInstalls | ForEach-Object { if ($_.Version) { "v$($_.Version)" } else { "unknown version" } }) -join " and ")
+                [void]$c2.Children.Add((New-UiText -Text "Warning: Microsoft GameInput is installed twice ($giVers). If controllers stutter or disconnect, uninstall the older copy in Settings > Apps > Installed apps and restart." -Color "#FBBF24" -Size 11.5 -Margin "0,7,0,0"))
+            } elseif ($svcInfo.GameInputVersionText) {
+                [void]$c2.Children.Add((New-UiText -Text "Installed: $($svcInfo.GameInputVersionText)." -Color "#9CA3AF" -Size 11.5 -Margin "0,6,0,0"))
+            }
+
+            # --- Card 3: Steam Input & Steam overlay (1-click toggle: defaults to 2 GameOverlayRenderer DLLs, opt-in 4 Vulkan hooks) ---
+            $steamInputBlocked = @($steamInputTargets | Where-Object { $_.IsBlocked })
+            $steamInputExcluded = @($steamInputTargets | Where-Object { $_.IsExcluded })
+            $steamInputAllowed = ($steamInputTargets.Count -gt 0 -and $steamInputExcluded.Count -eq $steamInputTargets.Count -and $steamInputBlocked.Count -eq 0)
+            $steamVulkanBlocked = @($steamVulkanTargets | Where-Object { $_.IsBlocked })
+            $steamVulkanExcluded = @($steamVulkanTargets | Where-Object { $_.IsExcluded })
+            $steamVulkanAllowed = ($steamVulkanTargets.Count -gt 0 -and $steamVulkanExcluded.Count -eq $steamVulkanTargets.Count -and $steamVulkanBlocked.Count -eq 0)
+            $c3Pill = if ($steamTargets.Count -eq 0) { & $newAutoPill "STEAM NOT FOUND" "#27272A" "#9CA3AF" }
+                      elseif ($steamInputAllowed -and $steamVulkanAllowed) { & $newAutoPill "ALLOWED (DLLS + VULKAN)" "#14351F" "#4ADE80" }
+                      elseif ($steamInputAllowed) { & $newAutoPill "STEAM INPUT ALLOWED" "#14351F" "#4ADE80" }
+                      elseif ($steamInputBlocked.Count -gt 0 -and $hasNonXbox) { & $newAutoPill "BLOCKED - NON-XBOX PAD" "#451A03" "#FBBF24" }
+                      elseif ($steamInputBlocked.Count -gt 0 -or $steamVulkanBlocked.Count -gt 0) { & $newAutoPill "BLOCKED" "#1E293B" "#38BDF8" }
+                      else { & $newAutoPill "ACTIVE (NOT BLOCKED)" "#14351F" "#4ADE80" }
+            $c3 = Add-UiCard -Panel $panel -Title "Steam Input & Steam overlay" -Pill $c3Pill
+            if ($steamTargets.Count -eq 0) {
+                [void]$c3.Children.Add((New-UiText -Text "No Steam overlay hooks were found on this PC." -Color "#A1A1AA" -Size 12 -Margin "0,4,0,0"))
+            } else {
+                $ruleText = "Xbox controllers and games with Steam Input OFF work fine with the Steam overlay blocked.`n`nPlayStation, Switch and other non-Xbox controllers using Steam Input need Steam's GameOverlayRenderer DLLs."
+                [void]$c3.Children.Add((New-UiText -Text $ruleText -Color "#D4D4D8" -Size 12 -Margin "0,4,0,8"))
+
+                # Crisp 2-line breakdown: Steam Input DLLs vs Steam Vulkan overlay hooks
+                $dllRow = New-Object System.Windows.Controls.DockPanel
+                $dllRow.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
+                $dllStateText = if ($steamInputTargets.Count -eq 0) { "Not found" }
+                                elseif ($steamInputAllowed) { "Allowed ($($steamInputTargets.Count) on Exclusions List)" }
+                                elseif ($steamInputBlocked.Count -gt 0) { "Blocked ($($steamInputBlocked.Count) of $($steamInputTargets.Count))" }
+                                else { "Active (not excluded)" }
+                $dllStateCol = if ($steamInputAllowed) { "#4ADE80" } elseif ($steamInputBlocked.Count -gt 0 -and $hasNonXbox) { "#FBBF24" } elseif ($steamInputBlocked.Count -gt 0) { "#38BDF8" } else { "#9CA3AF" }
+                $dllRight = New-UiText -Text $dllStateText -Color $dllStateCol -Size 11.5 -Bold
+                [System.Windows.Controls.DockPanel]::SetDock($dllRight, [System.Windows.Controls.Dock]::Right)
+                [void]$dllRow.Children.Add($dllRight)
+                [void]$dllRow.Children.Add((New-UiText -Text "Steam Input DLLs (GameOverlayRenderer)" -Color "#E4E4E7" -Size 11.5))
+                [void]$c3.Children.Add($dllRow)
+
+                if ($steamVulkanTargets.Count -gt 0) {
+                    $vkRow = New-Object System.Windows.Controls.DockPanel
+                    $vkRow.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
+                    $vkStateText = if ($steamVulkanAllowed) { "Allowed ($($steamVulkanTargets.Count) on Exclusions List)" }
+                                   elseif ($steamVulkanBlocked.Count -gt 0) { "Blocked ($($steamVulkanBlocked.Count) of $($steamVulkanTargets.Count))" }
+                                   else { "Active (not excluded)" }
+                    $vkStateCol = if ($steamVulkanAllowed) { "#4ADE80" } elseif ($steamVulkanBlocked.Count -gt 0) { "#38BDF8" } else { "#9CA3AF" }
+                    $vkRight = New-UiText -Text $vkStateText -Color $vkStateCol -Size 11.5 -Bold
+                    [System.Windows.Controls.DockPanel]::SetDock($vkRight, [System.Windows.Controls.Dock]::Right)
+                    [void]$vkRow.Children.Add($vkRight)
+                    [void]$vkRow.Children.Add((New-UiText -Text "Steam Vulkan overlay (SteamOverlayVulkanLayer)" -Color "#A1A1AA" -Size 11.5))
+                    [void]$c3.Children.Add($vkRow)
+                }
+
+                if (-not $steamInputAllowed -and $steamInputTargets.Count -gt 0) {
+                    $chkVk = $null
+                    if ($steamVulkanTargets.Count -gt 0) {
+                        $chkVk = New-Object System.Windows.Controls.CheckBox
+                        $chkVk.Content = "Also keep Steam Vulkan overlay ($($steamVulkanTargets.Count) hooks - only needed for Shift+Tab or Steam Input menus in Vulkan games)"
+                        $chkVk.FontSize = 11.5
+                        $chkVk.Foreground = Get-CachedBrush "#D4D4D8"
+                        $chkVk.IsChecked = [bool]$steamVulkanAllowed
+                        $chkVk.Margin = [System.Windows.Thickness]::new(-6, 8, 0, 0)
+                        [void]$c3.Children.Add($chkVk)
+                    }
+                    $btnSteam = New-Object System.Windows.Controls.Button
+                    $btnSteam.Height = 30
+                    $btnSteam.Padding = [System.Windows.Thickness]::new(14, 0, 14, 0)
+                    $btnSteam.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
+                    $btnSteam.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+                    $btnSteam.FontWeight = [System.Windows.FontWeights]::SemiBold
+                    $btnSteam.Foreground = Get-CachedBrush "#4ADE80"
+                    $btnSteam.Tag = @{ InputTargets = $steamInputTargets; AllTargets = $steamTargets; ChkVk = $chkVk }
+                    $updateSteamBtnLabel = {
+                        param($b)
+                        $m = $b.Tag
+                        $withVk = ($null -ne $m.ChkVk -and [bool]$m.ChkVk.IsChecked)
+                        $b.Content = if ($withVk) { "Keep Steam Input + Vulkan overlay ($(@($m.AllTargets).Count))" } else { "Keep Steam Input DLLs ($(@($m.InputTargets).Count))" }
+                    }
+                    & $updateSteamBtnLabel $btnSteam
+                    if ($chkVk) {
+                        $chkVk.Tag = $btnSteam
+                        $chkVk.Add_Click({
+                            param($sender, $e)
+                            $b = $sender.Tag
+                            $m = $b.Tag
+                            $b.Content = if ([bool]$sender.IsChecked) { "Keep Steam Input + Vulkan overlay ($(@($m.AllTargets).Count))" } else { "Keep Steam Input DLLs ($(@($m.InputTargets).Count))" }
+                        })
+                    }
+                    $btnSteam.Add_Click({
+                        param($sender, $e)
+                        $meta = $sender.Tag
+                        $withVk = ($null -ne $meta.ChkVk -and [bool]$meta.ChkVk.IsChecked)
+                        $chosenKind = if ($withVk) { "SteamOverlay" } else { "SteamInputDlls" }
+                        $chosenTargets = if ($withVk) { @($meta.AllTargets) } else { @($meta.InputTargets) }
+                        $cnt = $chosenTargets.Count
+                        $heading = if ($withVk) { "Keep Steam Input DLLs and Steam Vulkan overlay?" } else { "Keep Steam Input DLLs (GameOverlayRenderer)?" }
+                        $body = if ($withVk) {
+                            "This adds Steam's GameOverlayRenderer DLLs and Steam Vulkan overlay hooks ($cnt item$(if ($cnt -ne 1) { 's' })) to your Exclusions List and restores them right away, so Block Everything and Auto-Run leave them enabled.`n`nRestart Steam (and any running game) afterwards. Steam Fossilize shader recording stays blocked separately."
+                        } else {
+                            "This adds only Steam's GameOverlayRenderer DLLs ($cnt item$(if ($cnt -ne 1) { 's' })) to your Exclusions List and restores them right away, so Steam Input works while keeping Steam's Vulkan overlay layer and Steam Fossilize blocked.`n`nRestart Steam (and any running game) afterwards. If a Vulkan game still needs Steam Input's in-game menus, you can allow the Vulkan overlay right from this card."
+                        }
+                        $okText = if ($withVk) { "Keep all $cnt hooks" } else { "Keep Steam Input DLLs" }
+                        $ok = Show-ZeroHookMessage -Title "Controllers - ZeroHook" -Kind Question -Heading $heading -Text $body -OkText $okText -CancelText "Cancel"
+                        if (-not $ok) { return }
+                        Invoke-UiAction "Keep Steam Input" {
+                            $r = Invoke-ControllerSetKeepState -Kind $chosenKind -Keep $true -Targets $chosenTargets
+                            $msg = if ($r.Restored -gt 0) { "Kept on Exclusions List and restored ($($r.Restored) item$(if ($r.Restored -ne 1) { 's' })). Restart Steam to apply." } else { "Added to Exclusions List." }
+                            & $renderCards $false $msg "#4ADE80"
+                        }
+                    })
+                    [void]$c3.Children.Add($btnSteam)
+                } else {
+                    $btnRow = New-Object System.Windows.Controls.WrapPanel
+                    $btnRow.Margin = [System.Windows.Thickness]::new(0, 10, 0, 0)
+
+                    if ($steamInputAllowed -or $steamVulkanAllowed) {
+                        $btnBlockSteam = New-Object System.Windows.Controls.Button
+                        $btnBlockSteam.Height = 30
+                        $btnBlockSteam.Padding = [System.Windows.Thickness]::new(14, 0, 14, 0)
+                        $btnBlockSteam.Margin = [System.Windows.Thickness]::new(0, 0, 8, 4)
+                        $btnBlockSteam.FontWeight = [System.Windows.FontWeights]::SemiBold
+                        $btnBlockSteam.Foreground = Get-CachedBrush "#FBBF24"
+                        $blkKind = if ($steamInputAllowed -and $steamVulkanAllowed) { "SteamOverlay" } elseif ($steamVulkanAllowed) { "SteamVulkanOverlay" } else { "SteamInputDlls" }
+                        $blkTargets = if ($steamInputAllowed -and $steamVulkanAllowed) { $steamTargets } elseif ($steamVulkanAllowed) { $steamVulkanTargets } else { $steamInputTargets }
+                        $btnBlockSteam.Content = if ($steamInputAllowed -and $steamVulkanAllowed) { "Block all Steam overlay hooks again" } elseif ($steamVulkanAllowed) { "Block Steam Vulkan overlay again" } else { "Block Steam Input DLLs again" }
+                        $btnBlockSteam.Tag = @{ Kind = $blkKind; Targets = $blkTargets }
+                        $btnBlockSteam.Add_Click({
+                            param($sender, $e)
+                            $meta = $sender.Tag
+                            $cnt = @($meta.Targets).Count
+                            $ok = Show-ZeroHookMessage -Title "Controllers - ZeroHook" -Kind Question `
+                                -Heading "Block Steam overlay / Steam Input hooks again?" `
+                                -Text "This removes $($cnt) Steam hook$(if ($cnt -ne 1) { 's' }) from your Exclusions List and blocks them now (and on future Block / Auto-Run runs).`n`nXbox controllers and games with Steam Input off keep working. PlayStation, Switch and other non-Xbox controllers that rely on Steam Input may stop working in Steam games until you allow Steam Input DLLs again." `
+                                -OkText "Block again" -CancelText "Cancel"
+                            if (-not $ok) { return }
+                            Invoke-UiAction "Block Steam overlay" {
+                                $r = Invoke-ControllerSetKeepState -Kind $meta.Kind -Keep $false -Targets $meta.Targets
+                                & $renderCards $false "Removed from Exclusions List and blocked ($($r.Blocked) item$(if ($r.Blocked -ne 1) { 's' }))." "#38BDF8"
+                            }
+                        })
+                        [void]$btnRow.Children.Add($btnBlockSteam)
+                    }
+
+                    if ($steamVulkanTargets.Count -gt 0) {
+                        $btnVkToggle = New-Object System.Windows.Controls.Button
+                        $btnVkToggle.Height = 30
+                        $btnVkToggle.Padding = [System.Windows.Thickness]::new(14, 0, 14, 0)
+                        $btnVkToggle.Margin = [System.Windows.Thickness]::new(0, 0, 0, 4)
+                        $btnVkToggle.FontWeight = [System.Windows.FontWeights]::SemiBold
+                        if ($steamVulkanAllowed) {
+                            $btnVkToggle.Content = "Block Vulkan overlay only (keep Steam Input)"
+                            $btnVkToggle.Foreground = Get-CachedBrush "#38BDF8"
+                            $btnVkToggle.Tag = @{ Keep = $false; Targets = $steamVulkanTargets }
+                        } else {
+                            $btnVkToggle.Content = "Also keep Vulkan overlay ($($steamVulkanTargets.Count))"
+                            $btnVkToggle.Foreground = Get-CachedBrush "#4ADE80"
+                            $btnVkToggle.Tag = @{ Keep = $true; Targets = $steamVulkanTargets }
+                        }
+                        $btnVkToggle.Add_Click({
+                            param($sender, $e)
+                            $meta = $sender.Tag
+                            $cnt = @($meta.Targets).Count
+                            if ($meta.Keep) {
+                                $ok = Show-ZeroHookMessage -Title "Controllers - ZeroHook" -Kind Question `
+                                    -Heading "Also keep Steam Vulkan overlay?" `
+                                    -Text "This adds Steam's Vulkan overlay hooks ($cnt item$(if ($cnt -ne 1) { 's' })) to your Exclusions List and restores them right away, so Shift+Tab and Steam Input's in-game menus also appear in Vulkan games.`n`nSteam Fossilize stays blocked separately. Restart Steam afterwards." `
+                                    -OkText "Keep Vulkan overlay" -CancelText "Cancel"
+                                if (-not $ok) { return }
+                                Invoke-UiAction "Keep Steam Vulkan overlay" {
+                                    $r = Invoke-ControllerSetKeepState -Kind "SteamVulkanOverlay" -Keep $true -Targets $meta.Targets
+                                    & $renderCards $false "Steam Vulkan overlay kept on Exclusions List ($($r.Restored) restored). Restart Steam to apply." "#4ADE80"
+                                }
+                            } else {
+                                $ok = Show-ZeroHookMessage -Title "Controllers - ZeroHook" -Kind Question `
+                                    -Heading "Block Steam Vulkan overlay only?" `
+                                    -Text "This removes Steam's Vulkan overlay hooks ($cnt item$(if ($cnt -ne 1) { 's' })) from your Exclusions List and blocks them, while keeping Steam's GameOverlayRenderer DLLs excluded for Steam Input." `
+                                    -OkText "Block Vulkan overlay" -CancelText "Cancel"
+                                if (-not $ok) { return }
+                                Invoke-UiAction "Block Steam Vulkan overlay" {
+                                    $r = Invoke-ControllerSetKeepState -Kind "SteamVulkanOverlay" -Keep $false -Targets $meta.Targets
+                                    & $renderCards $false "Steam Vulkan overlay blocked ($($r.Blocked) item$(if ($r.Blocked -ne 1) { 's' })); Steam Input DLLs kept." "#38BDF8"
+                                }
+                            }
+                        })
+                        [void]$btnRow.Children.Add($btnVkToggle)
+                    }
+                    [void]$c3.Children.Add($btnRow)
+                }
+
+                [void]$c3.Children.Add((New-UiText -Text "Tip: even with GameOverlayRenderer kept for Steam Input, you can still turn off 'Enable the Steam Overlay while in-game' in Steam to hide the overlay UI while Steam Input keeps working. Steam Fossilize stays blocked separately." -Color "#9CA3AF" -Size 11 -Margin "0,8,0,0"))
+            }
+
+            # --- Card 4: Controller Xbox button -> Game Bar shortcut (1-click toggle, separate from Game DVR) ---
+            $xbBlocked = @($xboxBtnTargets | Where-Object { $_.IsBlocked })
+            $xbExcluded = @($xboxBtnTargets | Where-Object { $_.IsExcluded })
+            $xbAllExcluded = ($xboxBtnTargets.Count -gt 0 -and $xbExcluded.Count -eq $xboxBtnTargets.Count -and $xbBlocked.Count -eq 0)
+            $cXbPill = if ($xboxBtnTargets.Count -eq 0) { & $newAutoPill "UNAVAILABLE" "#27272A" "#9CA3AF" }
+                       elseif ($xbAllExcluded) { & $newAutoPill "ALLOWED (EXCLUDED)" "#14351F" "#4ADE80" }
+                       elseif ($xbBlocked.Count -gt 0) { & $newAutoPill "BLOCKED" "#1E293B" "#38BDF8" }
+                       else { & $newAutoPill "ACTIVE (NOT BLOCKED)" "#14351F" "#4ADE80" }
+            $cXb = Add-UiCard -Panel $panel -Title "Xbox button (Xbox Game Bar shortcut)" -Pill $cXbPill
+            [void]$cXb.Children.Add((New-UiText -Text "Separate from Game DVR recording: Block Everything stops the controller's Xbox button opening Game Bar over your game (so Steam can use the button instead), while leaving the controller, Windows Game Mode and Win+G working." -Color "#D4D4D8" -Size 12 -Margin "0,4,0,0"))
+            if ($xboxBtnTargets.Count -gt 0) {
+                if ($xbAllExcluded) {
+                    [void]$cXb.Children.Add((New-UiText -Text "Allowed on your Exclusions List: pressing the controller's Xbox button opens Game Bar, while background Game DVR recording stays blocked separately." -Color "#4ADE80" -Size 11.5 -Margin "0,6,0,0"))
+                } elseif ($xbBlocked.Count -gt 0) {
+                    [void]$cXb.Children.Add((New-UiText -Text "Currently blocked (UseNexusForGameBarEnabled = 0). Click below to re-enable the Xbox button opening Game Bar without turning Game DVR recording back on." -Color "#9CA3AF" -Size 11.5 -Margin "0,6,0,0"))
+                } else {
+                    [void]$cXb.Children.Add((New-UiText -Text "Currently active, but not on your Exclusions List yet (Block Everything will turn it off unless you keep it below)." -Color "#9CA3AF" -Size 11.5 -Margin "0,6,0,0"))
+                }
+                $btnXb = New-Object System.Windows.Controls.Button
+                $btnXb.Height = 30
+                $btnXb.Padding = [System.Windows.Thickness]::new(14, 0, 14, 0)
+                $btnXb.Margin = [System.Windows.Thickness]::new(0, 10, 0, 0)
+                $btnXb.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+                $btnXb.FontWeight = [System.Windows.FontWeights]::SemiBold
+                if ($xbAllExcluded) {
+                    $btnXb.Content = "Block Xbox button again"
+                    $btnXb.Foreground = Get-CachedBrush "#FBBF24"
+                    $btnXb.Tag = @{ Kind = "XboxButton"; Keep = $false; Targets = $xboxBtnTargets }
+                } else {
+                    $btnXb.Content = if ($xbBlocked.Count -gt 0) { "Allow Xbox button for Game Bar" } else { "Keep Xbox button on Exclusions List" }
+                    $btnXb.Foreground = Get-CachedBrush "#4ADE80"
+                    $btnXb.Tag = @{ Kind = "XboxButton"; Keep = $true; Targets = $xboxBtnTargets }
+                }
+                $btnXb.Add_Click({
+                    param($sender, $e)
+                    $meta = $sender.Tag
+                    if ($meta.Keep) {
+                        $ok = Show-ZeroHookMessage -Title "Controllers - ZeroHook" -Kind Question `
+                            -Heading "Allow the controller's Xbox button to open Game Bar?" `
+                            -Text "This adds 'Xbox Game Bar: controller Xbox button' to your Exclusions List and restores it right away, so pressing the Xbox button opens Game Bar.`n`nBackground Game DVR recording stays blocked separately." `
+                            -OkText "Allow Xbox button" -CancelText "Cancel"
+                        if (-not $ok) { return }
+                        Invoke-UiAction "Allow controller Xbox button" {
+                            $r = Invoke-ControllerSetKeepState -Kind "XboxButton" -Keep $true -Targets $meta.Targets
+                            $msg = if ($r.Restored -gt 0) { "Controller Xbox button allowed and restored (Game DVR stays blocked)." } else { "Controller Xbox button added to Exclusions List." }
+                            & $renderCards $false $msg "#4ADE80"
+                        }
+                    } else {
+                        $ok = Show-ZeroHookMessage -Title "Controllers - ZeroHook" -Kind Question `
+                            -Heading "Block the controller's Xbox button opening Game Bar?" `
+                            -Text "This removes 'Xbox Game Bar: controller Xbox button' from your Exclusions List and turns it off right away (Steam can use the button instead, and Win+G still opens Game Bar)." `
+                            -OkText "Block Xbox button" -CancelText "Cancel"
+                        if (-not $ok) { return }
+                        Invoke-UiAction "Block controller Xbox button" {
+                            $r = Invoke-ControllerSetKeepState -Kind "XboxButton" -Keep $false -Targets $meta.Targets
+                            & $renderCards $false "Controller Xbox button removed from Exclusions List and blocked." "#38BDF8"
+                        }
+                    }
+                })
+                [void]$cXb.Children.Add($btnXb)
+            }
+
+            # --- Card 5: Controller software (DualSense / PlayStation) ---
+            $swBlocked = @($swTargets | Where-Object { $_.IsBlocked })
+            $swExcluded = @($swTargets | Where-Object { $_.IsExcluded })
+            $swAllExcluded = ($swTargets.Count -gt 0 -and $swExcluded.Count -eq $swTargets.Count -and $swBlocked.Count -eq 0)
+            $c4Pill = if ($swTargets.Count -eq 0) { & $newAutoPill "NONE INSTALLED" "#27272A" "#9CA3AF" }
+                      elseif ($swAllExcluded) { & $newAutoPill "KEPT (EXCLUDED)" "#14351F" "#4ADE80" }
+                      elseif ($swBlocked.Count -gt 0 -and $hasPlayStation) { & $newAutoPill "BLOCKED" "#451A03" "#FBBF24" }
+                      elseif ($swBlocked.Count -gt 0) { & $newAutoPill "BLOCKED" "#1E293B" "#38BDF8" }
+                      else { & $newAutoPill "ACTIVE" "#14351F" "#4ADE80" }
+            $c4 = Add-UiCard -Panel $panel -Title "Controller software (DualSense / companion apps)" -Pill $c4Pill
+            if ($swTargets.Count -eq 0) {
+                [void]$c4.Children.Add((New-UiText -Text "No DualSense / PlayStation Accessories items were found on this PC. Other vendor config tools (like 8BitDo, Razer, Flydigi or DS4Windows) are only blocked if listed in the main log - check Exclusions List... if you want a companion app starting with Windows." -Color "#A1A1AA" -Size 12 -Margin "0,4,0,0"))
+            } else {
+                $swStateLine = if ($swAllExcluded) {
+                    "DualSense / PlayStation software ($($swTargets.Count) item$(if ($swTargets.Count -ne 1) { 's' })) is kept on your Exclusions List for adaptive triggers, haptics and remapping."
+                } elseif ($swBlocked.Count -gt 0) {
+                    "DualSense / PlayStation software found ($($swBlocked.Count) of $($swTargets.Count) item$(if ($swTargets.Count -ne 1) { 's' }) blocked). Keep it if you use adaptive triggers, haptics or firmware/remapping tools."
+                } else {
+                    "DualSense / PlayStation software found ($($swTargets.Count) item$(if ($swTargets.Count -ne 1) { 's' }), currently active and not excluded)."
+                }
+                [void]$c4.Children.Add((New-UiText -Text $swStateLine -Color $(if ($swAllExcluded) { "#4ADE80" } else { "#D4D4D8" }) -Size 12 -Margin "0,4,0,0"))
+                $btnSw = New-Object System.Windows.Controls.Button
+                $btnSw.Height = 30
+                $btnSw.Padding = [System.Windows.Thickness]::new(14, 0, 14, 0)
+                $btnSw.Margin = [System.Windows.Thickness]::new(0, 10, 0, 0)
+                $btnSw.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+                $btnSw.FontWeight = [System.Windows.FontWeights]::SemiBold
+                if ($swAllExcluded) {
+                    $btnSw.Content = "Block controller software again"
+                    $btnSw.Foreground = Get-CachedBrush "#FBBF24"
+                    $btnSw.Tag = @{ Kind = "ControllerSoftware"; Keep = $false; Targets = $swTargets }
+                } else {
+                    $btnSw.Content = "Keep controller software"
+                    $btnSw.Foreground = Get-CachedBrush "#4ADE80"
+                    $btnSw.Tag = @{ Kind = "ControllerSoftware"; Keep = $true; Targets = $swTargets }
+                }
+                $btnSw.Add_Click({
+                    param($sender, $e)
+                    $meta = $sender.Tag
+                    $cnt = @($meta.Targets).Count
+                    if ($meta.Keep) {
+                        $ok = Show-ZeroHookMessage -Title "Controllers - ZeroHook" -Kind Question `
+                            -Heading "Keep DualSense / controller software?" `
+                            -Text "This adds DualSense / PlayStation controller software ($cnt item$(if ($cnt -ne 1) { 's' })) to your Exclusions List and restores anything ZeroHook blocked." `
+                            -OkText "Keep controller software" -CancelText "Cancel"
+                        if (-not $ok) { return }
+                        Invoke-UiAction "Keep controller software" {
+                            $r = Invoke-ControllerSetKeepState -Kind "ControllerSoftware" -Keep $true -Targets $meta.Targets
+                            & $renderCards $false "Controller software kept on Exclusions List ($($r.Restored) restored)." "#4ADE80"
+                        }
+                    } else {
+                        $ok = Show-ZeroHookMessage -Title "Controllers - ZeroHook" -Kind Question `
+                            -Heading "Block DualSense / controller software again?" `
+                            -Text "This removes DualSense / PlayStation controller software ($cnt item$(if ($cnt -ne 1) { 's' })) from your Exclusions List and blocks it now." `
+                            -OkText "Block again" -CancelText "Cancel"
+                        if (-not $ok) { return }
+                        Invoke-UiAction "Block controller software" {
+                            $r = Invoke-ControllerSetKeepState -Kind "ControllerSoftware" -Keep $false -Targets $meta.Targets
+                            & $renderCards $false "Controller software removed from Exclusions List and blocked ($($r.Blocked) item$(if ($r.Blocked -ne 1) { 's' }))." "#38BDF8"
+                        }
+                    }
+                })
+                [void]$c4.Children.Add($btnSw)
+            }
+
+            # --- Card 6: USB docks, 2.4 GHz dongles & tips ---
+            $usbText = "If a controller on a USB dock or 2.4 GHz wireless dongle stops responding, unplug and reconnect the dock/dongle or try a direct rear motherboard USB port."
+            try {
+                if ((Test-IsDesktopPc) -eq $true) {
+                    $scheme = Get-ActivePowerSchemeInfo
+                    if ($scheme -and $scheme.Guid) {
+                        $usbSusp = Get-PowerPlanAcSettingValue -SchemeGuid $scheme.Guid -SubgroupGuid $PowerPlanSubgroupUsb -SettingGuid $PowerPlanSettingUsb
+                        $usbLpm  = Get-PowerPlanAcSettingValue -SchemeGuid $scheme.Guid -SubgroupGuid $PowerPlanSubgroupUsb -SettingGuid $PowerPlanSettingUsb3Lpm
+                        $usbAnyOn = (($null -ne $usbSusp -and [int]$usbSusp -ne 0) -or ($null -ne $usbLpm -and [int]$usbLpm -ne 0))
+                        $usbAnyKnown = ($null -ne $usbSusp -or $null -ne $usbLpm)
+                        if ($usbAnyKnown -and $usbAnyOn) {
+                            $usbText = "USB power-saving is currently ON in your active power plan ($($scheme.Name)). If a controller on a USB dock or 2.4 GHz dongle disconnects or stops responding, try reconnecting the dock/dongle, or turn on 'USB power-saving off' in More -> Windows tweaks."
+                        } elseif ($usbAnyKnown) {
+                            $usbText = "USB power-saving is OFF in your active power plan ($($scheme.Name)). If a controller on a USB dock or 2.4 GHz dongle stops responding, unplug and reconnect the dock/dongle or try a direct rear motherboard USB port."
+                        }
+                    }
+                }
+            } catch { }
+            $c5 = Add-UiCard -Panel $panel -Title "USB docks, 2.4 GHz dongles & performance tips"
+            [void]$c5.Children.Add((New-UiText -Text "USB docks & wireless dongles: $usbText" -Color "#D4D4D8" -Size 12 -Margin "0,4,0,0"))
+            [void]$c5.Children.Add((New-UiText -Text "Idle XInput polling: leaving an unused controller plugged in can make some games poll all 4 XInput slots every frame. Unplugging controllers when playing with mouse & keyboard avoids that extra CPU work." -Color "#9CA3AF" -Size 11.5 -Margin "0,7,0,0"))
+
+            if ($StatusMsg) {
+                $txtStatus.Text = $StatusMsg
+                $txtStatus.Foreground = Get-CachedBrush $StatusColor
+            } else {
+                $txtStatus.Text = "Changes here stay in sync with your Exclusions List and Auto-Run."
+                $txtStatus.Foreground = Get-CachedBrush "#9CA3AF"
+            }
+        } finally {
+            $btnRefresh.IsEnabled = $true
+        }
+    }
+
+    $btnRefresh.Add_Click({
+        Invoke-UiAction "Refresh controllers" { & $renderCards $true "Refreshed." "#38BDF8" }
+    })
+    $btnClose.Add_Click({ $win.Close() })
+    & $renderCards $false
+    [void]$win.ShowDialog()
 }
 
 # --- WINDOWS TWEAKS UI ---
@@ -33177,7 +34009,7 @@ function Get-KeepChoiceGroups {
            Match = { param($c) $c.App -in @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS") }
            AllApps = @("RTSS / RIVATUNER", "FPS / OVERLAY HOOKS") },
         @{ Label = "Recording & streaming"
-           Text = "OBS, Streamlabs and Medal game capture, and Xbox Game Bar's recording and the controller's Xbox button."
+           Text = "OBS, Streamlabs and Medal game capture, and Xbox Game Bar's recording (Game DVR)."
            Match = { param($c) $c.App -in @("OBS / STREAMLABS", "MEDAL") -or ($c.App -eq "XBOX" -and $c.Kind -eq "GAMEBAR") }
            AllApps = @("OBS / STREAMLABS", "MEDAL", "XBOX") },
         @{ Label = "Overwolf"
@@ -33750,8 +34582,8 @@ function Invoke-RestoreEverything {
                     if ($class -eq "Legacy") { $legacyCount++ }
                 }
             } elseif ($class -ne "None" -and $t.Kind -ne "SHORTCUT") {
-                # Game DVR counts as blocked only with all three values off: with one of them turned on again it is still put back
-                if ($t.Kind -eq "GAMEBAR" -and ((Get-GameBarStateText) -match '(^|;)(capture|dvr|button)=0(;|$)')) {
+                # Game DVR counts as blocked only with both values off: with one of them turned on again it is still put back
+                if ($t.Kind -eq "GAMEBAR" -and ((Get-GameBarStateText) -match '(^|;)(capture|dvr)=0(;|$)')) {
                     $ours += $t
                     if ($class -eq "Legacy") { $legacyCount++ }
                 } else { $stale += $t }
@@ -34839,6 +35671,7 @@ Update-RgbProtectorButton
 $BtnRgbProtector.Add_Click({ Invoke-UiAction "Show RGB protector" { Show-RgbProtectorWindow } })
 Update-GameModeButton
 $BtnGameMode.Add_Click({ Invoke-UiAction "Show Game Mode list" { Show-GameModeListWindow } })
+$BtnControllers.Add_Click({ Invoke-UiAction "Show controllers" { Show-ControllersWindow } })
 $BtnToggleTask.Add_Click({ Invoke-UiAction "Toggle Auto-Run" { Invoke-ToggleTask } })
 $BtnQuickFilter.Add_Click({ Invoke-UiAction "Reset view" { Invoke-ResetLogAndFilters } })
 
@@ -35227,6 +36060,7 @@ function Start-IdleAutoRunMaintenance {
         $Script:PendingAutoRunMaintenance = $null
         if (-not $pending) { return }
         try {
+            Update-AutoRunScriptCopy -Tasks $pending.Tasks
             Repair-AutoBlockTaskTarget -Task $pending.Task -Tasks $pending.Tasks -AllTasks $pending.AllTasks -DeferLauncherAudit
             if ($Script:PendingLauncherAuditCheck) { Start-IdleLauncherAuditCheck }
         } catch { [void](Write-DiagnosticError -Source "TASK" -Context "Check Auto-Run target" -Target $TaskName -ErrorRecord $_) }
@@ -35403,7 +36237,6 @@ $Window.Add_ContentRendered({
     try { $firstLaunch = Test-ZeroHookFirstLaunch } catch { Write-DiagnosticSkip -Source "APP" -Context "First launch check" -Target "Settings" -ErrorRecord $_ }
     $Script:LaunchScanRunning = $true
     try {
-        Update-AutoRunScriptCopy
         try {
             if ((Repair-NvTelemetryBlocks) -gt 0) {
                 Add-Log -Badge "[FIXED] " -Message "NVIDIA telemetry is now blocked only for games. NVIDIA's LocalSystem Container service needs it too and kept restarting while it was blocked for everything." -BadgeColor "Green" -NoScroll -NoDiag
