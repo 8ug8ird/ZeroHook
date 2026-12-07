@@ -4148,20 +4148,37 @@ function Protect-AdminDirectory {
     param([string]$Path, [switch]$Recurse)
     try {
         if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -ItemType Directory -Force -ErrorAction Stop | Out-Null }
-        $icacls = Join-Path $env:SystemRoot "System32\icacls.exe"
-        $quoted = "`"$($Path.TrimEnd('\'))`""
-        if ($Recurse) {
-            [void](Invoke-HiddenProcess -FilePath $icacls -Arguments "$quoted /setowner `"*S-1-5-32-544`" /T /C /L /Q")
-            [void](Invoke-HiddenProcess -FilePath $icacls -Arguments "$quoted /reset /T /C /L /Q")
-        } else {
-            [void](Invoke-HiddenProcess -FilePath $icacls -Arguments "$quoted /setowner `"*S-1-5-32-544`" /C /L /Q")
+        if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Cannot protect a directory that is a reparse point: $Path"
         }
-        $res = Invoke-HiddenProcess -FilePath $icacls -Arguments "$quoted /inheritance:r /grant:r `"*S-1-5-32-544:(OI)(CI)F`" `"*S-1-5-18:(OI)(CI)F`" `"*S-1-5-32-545:(OI)(CI)RX`" /C /L /Q"
-        if ($res.ExitCode -ne 0) {
-            Write-DiagnosticLog -Level "WARN" -Source "SECURITY" -Message "icacls returned $($res.ExitCode) for $Path"
+        $icacls = Join-Path $env:SystemRoot "System32\icacls.exe"
+        $root = $Path.TrimEnd('\')
+        $owner = '/setowner "*S-1-5-32-544"'
+        $result = Invoke-HiddenProcess -FilePath $icacls -Arguments "`"$root`" $owner /L /Q"
+        if ($result.ExitCode -ne 0) {
+            throw "Could not set the owner of $Path (icacls exit code $($result.ExitCode))."
+        }
+        # Replace the root DACL without inheriting from ProgramData. Descendants then inherit this protected ACL.
+        $directory = [IO.DirectoryInfo]::new($Path)
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;FRFX;;;BU)', [Security.AccessControl.AccessControlSections]::Access)
+        if ($PSVersionTable.PSEdition -eq 'Core') {
+            [IO.FileSystemAclExtensions]::SetAccessControl($directory, $acl)
+        } else {
+            $directory.SetAccessControl($acl)
+        }
+
+        if ($Recurse -and (Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop | Select-Object -First 1)) {
+            foreach ($operation in @($owner, '/reset')) {
+                $result = Invoke-HiddenProcess -FilePath $icacls -Arguments "`"$root\*`" $operation /T /L /Q"
+                if ($result.ExitCode -ne 0) {
+                    throw "Could not protect the contents of $Path (icacls exit code $($result.ExitCode))."
+                }
+            }
         }
     } catch {
         [void](Write-DiagnosticError -Source "SECURITY" -Context "Protect directory" -Target $Path -ErrorRecord $_)
+        throw
     }
 }
 
@@ -35126,6 +35143,7 @@ function Repair-LauncherReapplyTask {
         $useTarget = ""
         $hostInfo = Get-HostRuntimeInfo
         if ($hostInfo.IsPortableExe -and $TargetPath -eq $LocalExePath -and (Test-Path -LiteralPath $LocalExePath -PathType Leaf)) {
+            Protect-AdminDirectory -Path $LocalInstallDir -Recurse
             $useTarget = $LocalExePath
         }
         [void](Register-LauncherReapplyTask -TargetPath $useTarget -DataFolder $DataFolder)
