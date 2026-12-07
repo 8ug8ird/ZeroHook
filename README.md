@@ -105,6 +105,10 @@ Each test was run without ZeroHook and with it: built-in game benchmarks, a CapF
 
 **CPU-bound vs GPU-bound:** ZeroHook removes per-frame overlay hooks, background sensor polling and extra processes — overhead that hits the CPU, presentation thread, frame pacing, RAM and VRAM rather than raw GPU shader speed. When a game is CPU-limited or running at high FPS (1080p/1440p, competitive shooters, busy open worlds), cutting that overhead improves both average FPS and 1% / 0.1% lows (compare Shadow of the Tomb Raider at 1080p vs 4K below). When a game is heavily GPU-limited (like Black Myth: Wukong at 4K Full Ray Tracing), average FPS stays the same — **but** fewer background CPU wake-up stutters and no hooks interfering with the presentation thread can still improve 1% / 0.1% lows and frame pacing, while keeping overlay capture buffers and background GPU/WebView2 apps out of memory frees VRAM (1.3 GB in Wukong), which can stop constant stuttering in games right at a card's VRAM limit. All game tests below were run on high-end PCs; on mid-range, 6-core, 16 GB RAM or 8–12 GB VRAM systems there is less spare headroom, so freeing CPU, RAM and VRAM often matters even more for 1% / 0.1% lows — though it won't make a GPU-limited PC fast.
 
+![Windows at idle over time chart: Vanilla vs ZeroHook across 16 snapshots](assets/benchmarks/windows-idle-9800x3d-64gb-timeline.png)
+
+*Windows at idle over time across 16 unmodified Task Manager snapshots per run (`0:01:29`–`0:04:56` uptime, Ryzen 7 9800X3D, 64 GB RAM). Full time-lapse GIF, screenshots and tables below.*
+
 | Benchmark | With ZeroHook | By |
 |:--|:--|:--|
 | Windows at idle (Ryzen 7 9800X3D, 64 GB) | 7.2 GB less memory in use (-62.6%), 127 fewer processes (6.8 GB / 125 median across 16 shots) | GS |
@@ -146,9 +150,7 @@ Task Manager's CPU page at ~5 minutes after Windows started (the final shot of t
 | Up time                                   |  0:04:56 |  0:04:41 |   about the same |
 
 <details>
-<summary><b>16-snapshot timeline chart &amp; median table (1:30–4:56 uptime)</b> (click to show)</summary>
-
-![Windows at idle over time chart: Vanilla vs ZeroHook across 16 snapshots](assets/benchmarks/windows-idle-9800x3d-64gb-timeline.png)
+<summary><b>16-snapshot median &amp; range table (1:30–4:56 uptime)</b> (click to show)</summary>
 
 Median and (min–max) range across all 16 unmodified Task Manager snapshots per run (`0:01:29`–`0:04:56` uptime):
 
