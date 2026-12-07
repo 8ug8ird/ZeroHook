@@ -1903,7 +1903,13 @@ $OptionalBlockCategories = [ordered]@{
                      "\StartAUEP", "\AMDInstallUEP",
                      "\Microsoft\Windows\Customer Experience Improvement Program\*",
                      "\Microsoft\Windows\Feedback\Siuf\*",
+                     # FeatureConfig usage telemetry handlers in fcon.dll (ReconcileFeatures and RefreshCache stay untouched)
                      "\Microsoft\Windows\Flighting\FeatureConfig\UsageDataReporting",
+                     "\Microsoft\Windows\Flighting\FeatureConfig\GovernedFeatureUsageProcessing",
+                     "\Microsoft\Windows\Flighting\FeatureConfig\UsageDataFlushing",
+                     "\Microsoft\Windows\Flighting\FeatureConfig\UsageDataReceiver",
+                     # Windows 11 energy-score telemetry (EcoScoreTask.dll; PowerGridForecastTask and power plans stay untouched)
+                     "\Microsoft\Windows\Sustainability\SustainabilityTelemetry",
                      "\SoftLanding\*",
                      "\Lenovo\UDC\*",
                      "\IntelSURQC-Upgrade-*", "\USER_ESRV_SVC_*")
@@ -2132,12 +2138,27 @@ $WindowsTweakProfiles = [ordered]@{
         Services    = @()
         Tasks       = @()
     }
+    "USBSUSPEND" = @{
+        Name        = "USB Selective Suspend off (AC power)"
+        ShortNote   = "Desktops only, no restart needed"
+        Description = "Turns off Windows' USB Selective Suspend on AC power in your active power plan so Windows stops putting USB hubs, mice, keyboards, headsets and USB DACs to sleep between inputs. Desktops only (disabled on laptops and handhelds to save battery). Takes effect immediately; your exact original power-plan value is saved for Restore."
+        Services    = @()
+        Tasks       = @()
+    }
+    "PCIEASPM" = @{
+        Name        = "PCIe Link State Power Management off (AC power)"
+        ShortNote   = "Desktops only, no restart needed"
+        Description = "Turns off PCI Express Active State Power Management (ASPM) on AC power in your active power plan so GPUs and NVMe drives don't enter low-power PCIe link states and wake with latency spikes. Desktops only (disabled on laptops and handhelds to save battery). Takes effect immediately; your exact original power-plan value is saved for Restore."
+        Services    = @()
+        Tasks       = @()
+    }
     "SYSMAIN" = @{
         Name        = "SysMain (SuperFetch) service off"
         ShortNote   = "SSDs only; mostly 8-16 GB RAM"
-        Description = "Disables Windows' SysMain (SuperFetch) service, which pre-loads frequently used apps into unused RAM in the background. SSDs only: leave this off if Windows or your games are on an HDD, where turning it off makes the PC noticeably slower. Mostly worth trying on 8-16 GB RAM SSD systems if you see background disk spikes in games; on 32 GB+ NVMe PCs it rarely changes FPS or stutters and can slightly slow down opening desktop apps."
+        Description = "Disables Windows' SysMain (SuperFetch) service and its two maintenance tasks (ResPriStaticDbSync, WsSwapAssessmentTask), which pre-load frequently used apps into unused RAM and run working-set assessments in the background. SSDs only: leave this off if Windows or your games are on an HDD, where turning it off makes the PC noticeably slower. Mostly worth trying on 8-16 GB RAM SSD systems if you see background disk spikes in games; on 32 GB+ NVMe PCs it rarely changes FPS or stutters and can slightly slow down opening desktop apps."
         Services    = @("SysMain")
-        Tasks       = @()
+        Tasks       = @("\Microsoft\Windows\Sysmain\ResPriStaticDbSync",
+                        "\Microsoft\Windows\Sysmain\WsSwapAssessmentTask")
     }
 }
 foreach ($twKey in $WindowsTweakProfiles.Keys) {
@@ -2300,7 +2321,7 @@ $StoreCacheMaxHours     = 6
 $DefaultBlockSteamFossilize = $true
 # --- VERSION ---
 # Single source for the version shown in the window, the log and bug reports
-$AppVersion             = "1.2.9"
+$AppVersion             = "1.3.0"
 # Pre-release tag shown after the version, e.g. "beta1". Set to "" for a normal release.
 # Build-ZeroHook.ps1 reads both lines; the exe's numeric FileVersion stays $AppVersion.
 $AppPreRelease          = ""
@@ -2324,6 +2345,31 @@ $DefaultCheckForUpdates = $true
 # --- PATCH NOTES ---
 # Shown by the "Patch notes" button in the bottom-right corner. Newest version first.
 $PatchNotes = @(
+    [PSCustomObject]@{
+        Version  = "1.3.0"
+        Date     = "December 2026"
+        Sections = [ordered]@{
+            "New" = @(
+                "New tab: PC Diagnostics (read-only hardware and OS checks, ZeroHook changes nothing here) with three sub-tabs: PC Health Check (checks RAM speed and dual-channel layout, monitor refresh rate vs max supported Hz, Resizable BAR / SAM, live Hardware-Accelerated GPU Scheduling, Windowed optimizations and VRR, active power plan and desktop AC USB/PCIe settings, Windows Game Mode and dual-CCD Ryzen 9, Core isolation / VBS / HVCI, Fault Tolerant Heap, and Windows Error Reporting), DPC & Latency Check (15s or 30s built-in Windows kernel ETW capture with zero third-party drivers, measuring timer jitter, per-CPU interrupt/DPC balance, and worst driver DPC/ISR times vs Microsoft's 100 us / 25 us limits), and MSI Mode & Interrupts (shows Message-Signaled Interrupts vs legacy line IRQ and CPU interrupt affinity across PCI GPU, network, storage, USB and audio devices).",
+                "Windows tweaks: added two desktop-only AC power tweaks (off by default, 100% reversible, never applied on laptops or handhelds) - USB Selective Suspend off (AC power) and PCIe Link State Power Management (ASPM) off (AC power) - recording your active power plan's exact original AC index for Restore without resetting power plans.",
+                "Profile Backup (Diagnostics -> Export Profile... / Import Profile...): exports your ZeroHook options, Windows tweaks, game launcher picks, RGB protector setup, and Exclusions List (normalized with %USERPROFILE% so paths carry over across Windows accounts or fresh installs) to a portable JSON file, with schema validation and a preview before importing.",
+                "Live DLL Hooks: added a live [GRAPHICS] summary showing the game's graphics API (DirectX 12, Vulkan, DirectX 11/9, OpenGL), loaded upscalers and frame-gen/latency DLL versions (DLSS Super Resolution, Frame Generation and Ray Reconstruction, AMD FSR / FSR 3, Intel XeSS / XeSS-FG, NVIDIA Reflex), and NVIDIA App driver overrides, plus a Copy summary button.",
+                "Defender Exclusions: added a Clean up uninstalled button that finds ZeroHook-managed folder and .exe exclusions whose files no longer exist on disk (safely skipping offline or disconnected drives and bare process names) and removes them in one batch."
+            )
+            "Improved" = @(
+                "Bloat & Overlay Blocker tab layout: replaced the sixth summary card with WINDOWS & BROWSER SETTINGS (so all six cards match the six managed categories and STARTUP APPS & TASKS shows strictly Run keys, shortcuts and tasks), moved running apps to a Running apps (N) button next to Overlay status (highlighting yellow only for real active warnings), and placed Game Mode list, Game launchers, Windows tweaks and RGB protector in a clean More row underneath so the Block checkboxes use the full window width.",
+                "Block: Telemetry now also disables four more Windows 11 usage-telemetry tasks: FeatureConfig's GovernedFeatureUsageProcessing (preventing a known Windows 11 WNF background CPU spike loop), UsageDataFlushing and UsageDataReceiver (siblings of UsageDataReporting; ReconcileFeatures and RefreshCache stay untouched), plus SustainabilityTelemetry (EcoScoreTask.dll; PowerGridForecastTask and power plans stay untouched).",
+                "Windows tweaks -> SysMain (opt-in, SSDs only): now also disables SysMain's two companion maintenance tasks (ResPriStaticDbSync and WsSwapAssessmentTask) alongside the SysMain service, restoring both cleanly on untick or Restore Everything.",
+                "Live DLL Hooks: cleaner header spacing and aligned multi-line [GRAPHICS] output with shared DLSS and NVIDIA driver override versions folded neatly (distinct versions stay separate), and a compact SCANNED / WATCHING status readout that no longer clips on long game process names.",
+                "Discord Hardware Acceleration check: ZeroHook now inspects Discord's local settings.json and mentions it in the DISCORD tip when hardware acceleration is on."
+            )
+            "Fixed" = @(
+                "Fixed a launch freeze on 'Scanning: Finding your installed games...' on PCs with stripped or broken Microsoft Store packages: rewrote Xbox / Microsoft Store game discovery to read directly from the Windows Registry (removing all WinRT PackageManager and StorageFolder calls from the UI thread), pruned EA Desktop's CEF cache folders during EA game scans, and added per-store progress updates while scanning.",
+                "Defender Exclusions: fixed the 'Reading Windows Defender exclusions...' loading banner staying visible after the refresh completed.",
+                "PC Diagnostics -> DPC & Latency Check: fixed placeholder text vertically centering in the output box instead of aligning to the top-left."
+            )
+        }
+    },
     [PSCustomObject]@{
         Version  = "1.2.9"
         Date     = "December 2026"
@@ -4406,7 +4452,7 @@ function Get-EaGames {
                     Id          = $st
                 })
             }
-            foreach ($sub in (Get-ChildItem -Path $stPath -Recurse -ErrorAction SilentlyContinue)) {
+            foreach ($sub in (Get-ChildItem -LiteralPath $stPath -Recurse -ErrorAction SilentlyContinue)) {
                 $subLoc = Normalize-StorePath (Get-RegistryStringValue -Path $sub.PSPath -Names @("Install Dir", "InstallDir", "Install Directory"))
                 if (-not [string]::IsNullOrWhiteSpace($subLoc)) {
                     $subName = Get-RegistryStringValue -Path $sub.PSPath -Names @("DisplayName")
@@ -4443,8 +4489,22 @@ function Get-EaGames {
 
     $eaAppData = Join-Path $UserLocalAppData "Electronic Arts\EA Desktop"
     if (Test-Path -LiteralPath $eaAppData) {
-        # -LiteralPath: a Windows user name with [ ] in it would be read as a wildcard
-        $cfgFiles = @(Get-ChildItem -LiteralPath $eaAppData -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq ".ini" -or $_.Extension -eq ".json" })
+        # Prune Chromium CEF / cache / log folders before recursing (CEF alone can hold 5,000+ files)
+        $eaSkipDirNameRx = '(?i)^(CEF|CefCache|Cache|Cache_Data|Code Cache|GPUCache|DawnCache|DawnGraphiteCache|DawnWebGPUCache|IGOCache|OfflineCache|SplashArtwork|Logs|CrashDumps|blob_storage|IndexedDB|Local Storage|Session Storage|Service Worker)$'
+        $cfgFiles = [System.Collections.Generic.List[object]]::new()
+        $dirQueue = [System.Collections.Generic.Queue[string]]::new()
+        $dirQueue.Enqueue($eaAppData)
+        while ($dirQueue.Count -gt 0) {
+            $curDir = $dirQueue.Dequeue()
+            foreach ($f in @(Get-ChildItem -LiteralPath $curDir -File -ErrorAction SilentlyContinue)) {
+                if (($f.Extension -eq ".ini" -or $f.Extension -eq ".json") -and $f.Length -le 2097152) {
+                    [void]$cfgFiles.Add($f)
+                }
+            }
+            foreach ($sd in @(Get-ChildItem -LiteralPath $curDir -Directory -ErrorAction SilentlyContinue)) {
+                if ($sd.Name -notmatch $eaSkipDirNameRx) { $dirQueue.Enqueue($sd.FullName) }
+            }
+        }
         foreach ($cf in $cfgFiles) {
             try {
                 $txt = Get-Content -LiteralPath $cf.FullName -Raw -ErrorAction Stop
@@ -4726,10 +4786,14 @@ function Get-RockstarGames {
     return $games.ToArray()
 }
 
+# Reads Xbox / Microsoft Store PC games purely from the Windows Registry (GamingServices + AppModel Repository)
+# and MicrosoftGame.config - avoiding WinRT PackageManager.InstalledLocation / GetAppListEntries(), which can
+# deadlock indefinitely on STA WPF threads on Windows 11 PCs with broken/debloated Store packages.
 function Get-XboxGames {
     $games = [System.Collections.Generic.List[object]]::new()
 
     $registeredFullNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $gsRootsByPkg = @{}
     $repoRoot = "HKLM:\SOFTWARE\Microsoft\GamingServices\PackageRepository\Root"
     if (Test-Path -LiteralPath $repoRoot) {
         try {
@@ -4741,75 +4805,126 @@ function Get-XboxGames {
                     }
                 }
             }
-            foreach ($sk in (Get-ChildItem -Path $repoRoot -Recurse -ErrorAction SilentlyContinue)) {
-                $pkgFull = Get-RegistryStringValue -Path $sk.PSPath -Names @("PackageFullName")
-                if ($pkgFull) { [void]$registeredFullNames.Add($pkgFull) }
+            foreach ($sk in @(Get-ChildItem -LiteralPath $repoRoot -Recurse -ErrorAction SilentlyContinue)) {
+                $pkgFull = Get-RegistryStringValue -Path $sk.PSPath -Names @("Package", "PackageFullName")
+                $rootRaw = Get-RegistryStringValue -Path $sk.PSPath -Names @("Root")
+                if ($pkgFull) {
+                    [void]$registeredFullNames.Add($pkgFull)
+                    if ($rootRaw) { $gsRootsByPkg[$pkgFull] = (Normalize-StorePath ($rootRaw -replace '^\\\\\?\\', '')) }
+                }
                 if ($sk.PSChildName -match '_') { [void]$registeredFullNames.Add($sk.PSChildName) }
             }
         } catch { Write-DiagnosticSkip -Source "STORE" -Context "Read Xbox GamingServices repository" -Target $repoRoot -ErrorRecord $_ }
     }
 
-    try {
-        $null = [Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]
-        $pm = New-Object Windows.Management.Deployment.PackageManager
-        $pkgs = $pm.FindPackagesForUser("")
+    # Enumerate installed Store packages directly from the signed-in user's AppModel Registry (no WinRT/COM broker).
+    $pkgCandidates = [System.Collections.Generic.List[object]]::new()
+    $seenFullNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $appModelSub = "Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+    $regRootsToCheck = @()
+    if ($UserRegRoot -and $UserRegRoot -ne "HKCU:") { $regRootsToCheck += "$UserRegRoot\$appModelSub" }
+    $regRootsToCheck += "HKCU:\$appModelSub"
 
-        foreach ($pkg in $pkgs) {
-            try {
-                if ($pkg.IsFramework -or $pkg.IsResourcePackage -or $pkg.IsBundle) { continue }
-                $sigKind = [string]$pkg.SignatureKind
-                if ($sigKind -and ($sigKind -notmatch 'Store')) { continue }
-
-                $fullName = [string]$pkg.Id.FullName
-                $rawPath = ""
-                try { $rawPath = Normalize-StorePath ([string]$pkg.InstalledLocation.Path) } catch { Write-DiagnosticSkip -Source "STORE" -Context "Read Xbox package install location" -Target $fullName -ErrorRecord $_ }
-                if ([string]::IsNullOrWhiteSpace($rawPath)) { continue }
-
-                $isRegGame = $registeredFullNames.Contains($fullName)
-                $isReparse = $false
-                try { $isReparse = (([System.IO.File]::GetAttributes($rawPath) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) } catch { }
-                # Non-registered Store apps whose folder is not a junction cannot have an external MicrosoftGame.config;
-                # skipping Resolve-JunctionTargetPath avoids compiling Win32 C# on PCs with no Xbox junctions.
-                $resolvedPath = if ($isReparse -or ($isRegGame -and ($rawPath -match '(?i)[\\/]WindowsApps([\\/]|$)'))) {
-                    Resolve-JunctionTargetPath -Path $rawPath
-                } else {
-                    $rawPath
-                }
-                $finalPath = if ($resolvedPath -and ($resolvedPath -notmatch '(?i)[\\/]WindowsApps([\\/]|$)')) {
-                    $resolvedPath
-                } else {
-                    $rawPath
-                }
-
-                $hasGameConfig = $false
-                if ($finalPath -and ($finalPath -notmatch '(?i)[\\/]WindowsApps([\\/]|$)') -and (Test-Path -LiteralPath $finalPath)) {
-                    $hasGameConfig = Test-Path -LiteralPath (Join-Path $finalPath "MicrosoftGame.config") -ErrorAction SilentlyContinue
-                }
-
-                if (-not ($registeredFullNames.Contains($fullName) -or $hasGameConfig)) { continue }
-
-                $dispName = [string]$pkg.DisplayName
-                if ([string]::IsNullOrWhiteSpace($dispName)) { $dispName = [string]$pkg.Id.Name }
-
-                $aumid = ""
-                try {
-                    $appListEntries = $pkg.GetAppListEntries()
-                    if ($appListEntries -and $appListEntries.Count -gt 0) {
-                        $aumid = [string]$appListEntries[0].AppUserModelId
-                    }
-                } catch { Write-DiagnosticSkip -Source "STORE" -Context "Read Xbox app list entries" -Target $fullName -ErrorRecord $_ }
-
-                [void]$games.Add([PSCustomObject]@{
-                    Store       = "Xbox"
-                    Name        = $dispName
-                    InstallPath = $finalPath
-                    LaunchUri   = if ($aumid) { "shell:AppsFolder\$aumid" } else { "" }
-                    Id          = $fullName
-                })
-            } catch { Write-DiagnosticSkip -Source "STORE" -Context "Read Xbox package" -Target $(try { [string]$pkg.Id.FullName } catch { "unknown package" }) -ErrorRecord $_ }
+    foreach ($amPath in $regRootsToCheck) {
+        $netPath = ConvertTo-DotNetRegistryPath $amPath
+        $slash = $netPath.IndexOf('\')
+        if ($slash -le 0) { continue }
+        $hiveName = $netPath.Substring(0, $slash).ToUpperInvariant()
+        $subPath = $netPath.Substring($slash + 1)
+        $hive = switch ($hiveName) {
+            "HKEY_CURRENT_USER" { [Microsoft.Win32.Registry]::CurrentUser }
+            "HKEY_USERS"        { [Microsoft.Win32.Registry]::Users }
+            default             { $null }
         }
-    } catch {
-        [void](Write-DiagnosticError -Source "STORE" -Context "Xbox PackageManager scan" -Target "Windows.Management.Deployment.PackageManager" -ErrorRecord $_)
+        if (-not $hive) { continue }
+        $rootKey = $null
+        try {
+            $rootKey = $hive.OpenSubKey($subPath, $false)
+            if (-not $rootKey) { continue }
+            foreach ($fullName in @($rootKey.GetSubKeyNames())) {
+                if ([string]::IsNullOrWhiteSpace($fullName) -or -not $seenFullNames.Add($fullName)) { continue }
+                $sk = $null
+                try {
+                    $sk = $rootKey.OpenSubKey($fullName, $false)
+                    if (-not $sk) { continue }
+                    $folder = [string]$sk.GetValue("PackageRootFolder", "")
+                    $disp = [string]$sk.GetValue("DisplayName", "")
+                    if ($folder) {
+                        [void]$pkgCandidates.Add([PSCustomObject]@{ FullName = $fullName; RootFolder = $folder; DisplayName = $disp })
+                    }
+                } catch { }
+                finally { if ($sk) { $sk.Close() } }
+            }
+        } catch {
+            Write-DiagnosticSkip -Source "STORE" -Context "Read AppModel packages registry" -Target $amPath -ErrorRecord $_
+        } finally {
+            if ($rootKey) { $rootKey.Close() }
+        }
+        if ($pkgCandidates.Count -gt 0) { break }
+    }
+
+    # Include any GamingServices-registered game that wasn't listed under AppModel\Repository\Packages
+    foreach ($gsPkg in $gsRootsByPkg.Keys) {
+        if ($seenFullNames.Add($gsPkg)) {
+            [void]$pkgCandidates.Add([PSCustomObject]@{ FullName = $gsPkg; RootFolder = $gsRootsByPkg[$gsPkg]; DisplayName = "" })
+        }
+    }
+
+    $skipNonGamePkgRx = '(?i)^(Microsoft\.(VCLibs|NET\.|UI\.Xaml|WindowsAppRuntime|DirectX|Services\.Store|Advertising|DesktopAppInstaller|StorePurchaseApp|WindowsStore|WindowsTerminal|Windows\.|GamingApp|GamingServices|Xbox(IdentityProvider|TCUI|SpeechToTextOverlay|GameOverlay|GamingOverlay))|Windows\.)'
+
+    foreach ($cand in $pkgCandidates) {
+        try {
+            $fullName = [string]$cand.FullName
+            $isRegGame = $registeredFullNames.Contains($fullName)
+            if (-not $isRegGame -and $fullName -match $skipNonGamePkgRx) { continue }
+
+            $rawPath = Normalize-StorePath ([string]$cand.RootFolder -replace '^\\\\\?\\', '')
+            if ([string]::IsNullOrWhiteSpace($rawPath)) { continue }
+            if (-not $isRegGame -and $rawPath -match '(?i)^[A-Za-z]:\\Windows\\SystemApps([\\/]|$)') { continue }
+
+            $isReparse = $false
+            try { $isReparse = (([System.IO.File]::GetAttributes($rawPath) -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) } catch { }
+            $resolvedPath = if ($isReparse -or ($isRegGame -and ($rawPath -match '(?i)[\\/]WindowsApps([\\/]|$)'))) {
+                Resolve-JunctionTargetPath -Path $rawPath
+            } else {
+                $rawPath
+            }
+            $finalPath = if ($resolvedPath -and ($resolvedPath -notmatch '(?i)[\\/]WindowsApps([\\/]|$)')) {
+                $resolvedPath
+            } elseif ($gsRootsByPkg.ContainsKey($fullName) -and $gsRootsByPkg[$fullName] -and ($gsRootsByPkg[$fullName] -notmatch '(?i)[\\/]WindowsApps([\\/]|$)')) {
+                $gsRootsByPkg[$fullName]
+            } else {
+                $rawPath
+            }
+
+            $hasGameConfig = $false
+            $cfgPath = ""
+            if ($finalPath -and ($finalPath -notmatch '(?i)[\\/]WindowsApps([\\/]|$)') -and (Test-Path -LiteralPath $finalPath)) {
+                $cfgPath = Join-Path $finalPath "MicrosoftGame.config"
+                $hasGameConfig = Test-Path -LiteralPath $cfgPath -ErrorAction SilentlyContinue
+            }
+            if (-not ($isRegGame -or $hasGameConfig)) { continue }
+
+            $dispName = ([string]$cand.DisplayName).Trim()
+            if ($dispName -match '^@\{|^ms-resource:') { $dispName = "" }
+            if ([string]::IsNullOrWhiteSpace($dispName) -and $hasGameConfig -and $cfgPath) {
+                try {
+                    $cfgTxt = [System.IO.File]::ReadAllText($cfgPath)
+                    if ($cfgTxt -match 'DefaultDisplayName\s*=\s*"([^"]+)"') { $dispName = $Matches[1].Trim() }
+                } catch { }
+            }
+            if ([string]::IsNullOrWhiteSpace($dispName)) {
+                $dispName = if ($finalPath -and ($finalPath -notmatch '(?i)[\\/]WindowsApps([\\/]|$)')) { Split-Path -Leaf $finalPath } else { ($fullName -split '_')[0] }
+            }
+
+            [void]$games.Add([PSCustomObject]@{
+                Store       = "Xbox"
+                Name        = $dispName
+                InstallPath = $finalPath
+                LaunchUri   = ""
+                Id          = $fullName
+            })
+        } catch { Write-DiagnosticSkip -Source "STORE" -Context "Read Xbox package" -Target "$($cand.FullName)" -ErrorRecord $_ }
     }
 
     return $games.ToArray()
@@ -4883,7 +4998,7 @@ function Import-StoreGamesCache {
 }
 
 function Get-InstalledStoreGames {
-    param([switch]$Refresh)
+    param([switch]$Refresh, [switch]$UpdateProgress)
     if (-not $Refresh -and $Script:StoreScanCompleted) {
         return $Script:DetectedStoreGames
     }
@@ -4904,9 +5019,15 @@ function Get-InstalledStoreGames {
     $perStoreCounts = @()
 
     foreach ($det in $detectors) {
+        if ($UpdateProgress) {
+            try { if ($TxtProgress) { $TxtProgress.Text = "Scanning: Finding your installed games ($($det.Name))..." } } catch { }
+            try { if (Get-Command Invoke-UiYield -ErrorAction SilentlyContinue) { Invoke-UiYield } } catch { }
+        }
+        $detSw = [System.Diagnostics.Stopwatch]::StartNew()
         try {
             $res = @(& $det.Fn)
-            $perStoreCounts += "$($det.Name)=$($res.Count)"
+            $detSw.Stop()
+            $perStoreCounts += "$($det.Name)=$($res.Count) ($($detSw.ElapsedMilliseconds)ms)"
             if ($res) {
                 foreach ($item in $res) {
                     if ($item -and -not [string]::IsNullOrWhiteSpace($item.InstallPath)) {
@@ -4916,7 +5037,8 @@ function Get-InstalledStoreGames {
                 }
             }
         } catch {
-            $perStoreCounts += "$($det.Name)=ERR"
+            $detSw.Stop()
+            $perStoreCounts += "$($det.Name)=ERR ($($detSw.ElapsedMilliseconds)ms)"
             [void](Write-DiagnosticError -Source "STORE" -Context "Store detector ($($det.Name))" -Target $det.Name -ErrorRecord $_)
         }
     }
@@ -5383,7 +5505,7 @@ function Get-AppGroupName {
     # Bonjour's name lookup add-on (option 'Bonjour')
     if ($s -match '(^|[\\ ])mdnsnsp\.dll') { return "BONJOUR" }
     if ($s -match "(?<![a-z])sysmain(?![a-z])|superfetch|\\power efficiency diagnostics\\analyzesystem") { return "WINDOWS TWEAKS" }
-    if ($s -match "diagtrack|mapsbroker|downloaded maps manager|(?<![a-z])widgetboard|microsoftstartfeedprovider|compatibility appraiser|(?<![a-z])marebackup(?![a-z])|programdataupdater|customer experience improvement|\\feedback\\siuf|\\flighting\\featureconfig\\usagedatareporting|\\autochk\\proxy|diskdiagnosticdatacollector|\\softlanding\\") { return "WINDOWS" }
+    if ($s -match "diagtrack|mapsbroker|downloaded maps manager|(?<![a-z])widgetboard|microsoftstartfeedprovider|compatibility appraiser|(?<![a-z])marebackup(?![a-z])|programdataupdater|customer experience improvement|\\feedback\\siuf|\\flighting\\featureconfig\\(usagedatareporting|governedfeatureusageprocessing|usagedataflushing|usagedatareceiver)|\\sustainability\\sustainabilitytelemetry|\\autochk\\proxy|diskdiagnosticdatacollector|\\softlanding\\") { return "WINDOWS" }
     if ($s -match "googleuserpeh|platform_experience_helper|default browser agent|officetelemetryagent|office performance monitor|operfmon|office clicktorun service monitor|(?<![a-z])nvtmrep|hptouchpointanalytics|autodesk cer|cer_service|consent manager launcher|(?<![a-z])af_(counter|uuid)_|(?<![a-z])auep|startauep|amdinstalluep|udcservice|universal device client|\\lenovo\\udc\\|ijplm|extended survey program|esrv_svc|systemusagereportsvc|intel\(r\) sur qc|intelsurqc") { return "TELEMETRY" }
     if ($s -match "edgeupdate|googleupdater|googleupdatetask|(?<![a-z])gupdatem?(?![a-z])|firefox background update|zen background update|vivaldiupdatecheck|mozillamaintenance|opera( gx)? scheduled|opera_autoupdate|bravesoftwareupdate|bravesoftware update|braveupdatecore|amd install manager|amdinstallmanager|softwareupdatenotification|ubisoft connect background update|amdinstalllauncher|amdlinkupdate|modifylinkupdate|amdscosupporttypeupdate|nordupdater|nvdriverupdatecheck|nvidia app selfupdate|cometupdater|zoomupdatetask|visualstudio\\updates|vsix auto update|overwolfupdater|overwolf updater|foxit(pdf)?readerupdateservice|foxit pdf reader update|klcp_update|amdautoupdate|plexupdateservice|plex update service|megasync update task|equalizerapoupdatechecker|office feature updates|office automatic updates|office serviceability manager|officesvcmgr|onedrive updater service|adskaccesscore|sunjavaupdatesched|jusched|amdx3dinstaller|nefarius_[a-z0-9]+_updater|hidhide_updater|nefariusvirtualpaddriverserviceupdater|vigembus_updater|fxsound\\update|gyazoupdatetask|cloudflarewarpupdater|warp-updater|dellclientmanagementservice|dell client management service|\\awcc\\update(?![a-z])|easeus update service|gaijin\.net updater|gjagent\.exe|dsaservice|dsaupdateservice") { return "BACKGROUND UPDATERS" }
     if ($s -match "(?<![a-z])gemini(?![a-z])") { return "GEMINI" }
@@ -8275,6 +8397,184 @@ function Restore-NicPowerState {
     return $changed
 }
 
+# Desktop vs portable check (laptops, tablets, handhelds). Any sign of a battery or portable chassis returns $false.
+# Cached for the session; returns $null only if WMI/CIM cannot be queried at all.
+function Test-IsDesktopPc {
+    if ($null -ne $Script:IsDesktopPcCache) { return $Script:IsDesktopPcCache }
+    $result = $null
+    try {
+        $hasBattery = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue).Count -gt 0
+        $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+        $sysType = [int]$cs.PCSystemType
+        $sysTypeEx = 0
+        if ($cs.PSObject.Properties['PCSystemTypeEx'] -and $null -ne $cs.PCSystemTypeEx) { $sysTypeEx = [int]$cs.PCSystemTypeEx }
+        $chassis = @(Get-CimInstance -ClassName Win32_SystemEnclosure -ErrorAction SilentlyContinue |
+            ForEach-Object { @($_.ChassisTypes) } | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ })
+        $portable = $hasBattery -or ($sysType -eq 2) -or ($sysTypeEx -in @(2, 8)) -or
+            (@($chassis | Where-Object { $PortableChassisTypes -contains $_ }).Count -gt 0)
+        $desktop = ($sysType -in @(1, 3)) -or (@($chassis | Where-Object { $DesktopChassisTypes -contains $_ }).Count -gt 0)
+        $result = (-not $portable) -and $desktop
+    } catch { }
+    $Script:IsDesktopPcCache = $result
+    return $result
+}
+
+$PowerPlanSubgroupUsb  = "2a737441-1930-4402-8d77-b2bebba308a3"
+$PowerPlanSettingUsb   = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
+$PowerPlanSubgroupPcie = "501a4d13-42af-4429-9fd1-a8218c268e20"
+$PowerPlanSettingPcie  = "ee12f906-d277-404b-b6da-e5fa1a576df5"
+
+# Reads the active Windows power plan GUID and friendly name without spawning powercfg on the fast path.
+function Get-ActivePowerSchemeInfo {
+    $guid = ""
+    $name = ""
+    $schemesRoot = "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes"
+    try {
+        $rawGuid = Get-RegistryValueFast -Path $schemesRoot -Name "ActivePowerScheme"
+        if ($rawGuid -and "$rawGuid" -match '([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})') {
+            $guid = $Matches[1].ToLowerInvariant()
+        }
+    } catch { }
+    if (-not $guid) {
+        try {
+            $r = Invoke-HiddenProcess -FilePath "powercfg.exe" -Arguments "/getactivescheme" -CaptureOutput -TimeoutMs 5000
+            if ($r.Output -match '([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})') {
+                $guid = $Matches[1].ToLowerInvariant()
+            }
+            if ($r.Output -match '\(([^)]+)\)\s*$') { $name = $Matches[1].Trim() }
+        } catch { }
+    }
+    if ($guid -and -not $name) {
+        try {
+            $fn = Get-RegistryValueFast -Path "$schemesRoot\$guid" -Name "FriendlyName"
+            if ($fn) {
+                $s = "$fn"
+                if ($s -match ';(.+)$') { $name = $Matches[1].Trim() }
+                elseif ($s -notmatch '^@') { $name = $s.Trim() }
+            }
+        } catch { }
+    }
+    $knownKind = switch ($guid) {
+        "381b4222-f694-41f0-9685-ff5bb260df2e" { "Balanced" }
+        "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c" { "HighPerformance" }
+        "a1841308-3541-4fab-bc81-f71556f20b4a" { "PowerSaver" }
+        "e9a42b02-d5df-448d-aa00-03f14749eb61" { "UltimatePerformance" }
+        default { "Custom" }
+    }
+    if (-not $name) {
+        $name = switch ($knownKind) {
+            "Balanced"            { "Balanced" }
+            "HighPerformance"     { "High performance" }
+            "PowerSaver"          { "Power saver" }
+            "UltimatePerformance" { "Ultimate Performance" }
+            default               { if ($guid) { "Custom ($guid)" } else { "Unknown" } }
+        }
+    }
+    return [PSCustomObject]@{ Guid = $guid; Name = $name; KnownKind = $knownKind }
+}
+
+# Reads the current AC index for a power plan setting directly from the registry, falling back to powercfg /q
+# (language-independent: the first 0xXXXXXXXX value under the setting GUID is always Current AC Power Setting Index).
+function Get-PowerPlanAcSettingValue {
+    param([string]$SchemeGuid, [string]$SubgroupGuid, [string]$SettingGuid)
+    if ([string]::IsNullOrWhiteSpace($SchemeGuid)) { return $null }
+    $paths = @(
+        "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\$SchemeGuid\$SubgroupGuid\$SettingGuid",
+        "HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerSettings\$SubgroupGuid\$SettingGuid\DefaultPowerSchemeValues\$SchemeGuid"
+    )
+    foreach ($p in $paths) {
+        $v = Get-RegistryValueFast -Path $p -Name "ACSettingIndex"
+        if ($null -ne $v) {
+            try { return [int]$v } catch { }
+        }
+    }
+    try {
+        $r = Invoke-HiddenProcess -FilePath "powercfg.exe" -Arguments "/q $SchemeGuid $SubgroupGuid $SettingGuid" -CaptureOutput -TimeoutMs 5000
+        if ($r.ExitCode -eq 0 -and $r.Output) {
+            $hexMatches = [regex]::Matches($r.Output, '0x([0-9a-fA-F]{8})')
+            if ($hexMatches.Count -ge 1) {
+                return [Convert]::ToInt32($hexMatches[0].Groups[1].Value, 16)
+            }
+        }
+    } catch { }
+    return $null
+}
+
+# Desktop-only AC power plan tweaks (USB Selective Suspend & PCIe Link State Power Management).
+# Never returned on laptops/handhelds (Test-IsDesktopPc -ne $true), so battery life is never affected.
+function Get-PowerPlanTweakPolicyItems {
+    if ((Test-IsDesktopPc) -ne $true) { return @() }
+    $scheme = Get-ActivePowerSchemeInfo
+    if (-not $scheme -or -not $scheme.Guid) { return @() }
+    $defs = @(
+        @{ Id = "TweakUsbSuspend"; Name = "USB Selective Suspend off (AC, $($scheme.Name))"; Subgroup = $PowerPlanSubgroupUsb; Setting = $PowerPlanSettingUsb; Category = "TWEAK_USBSUSPEND"; DefaultVal = 1 },
+        @{ Id = "TweakPcieAspm";   Name = "PCIe Link State Power Management off (AC, $($scheme.Name))"; Subgroup = $PowerPlanSubgroupPcie; Setting = $PowerPlanSettingPcie; Category = "TWEAK_PCIEASPM"; DefaultVal = 1 }
+    )
+    $out = [System.Collections.Generic.List[object]]::new()
+    foreach ($d in $defs) {
+        $cur = Get-PowerPlanAcSettingValue -SchemeGuid $scheme.Guid -SubgroupGuid $d.Subgroup -SettingGuid $d.Setting
+        if ($null -eq $cur) { continue }
+        [void]$out.Add([PSCustomObject]@{
+            Id            = $d.Id
+            Name          = $d.Name
+            Path          = "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\$($scheme.Guid)\$($d.Subgroup)\$($d.Setting)"
+            ValueName     = "ACSettingIndex"
+            Type          = "PowerPlan"
+            Value         = 0
+            DefaultValue  = [int]$d.DefaultVal
+            CurValue      = [int]$cur
+            SchemeGuid    = $scheme.Guid
+            SchemeName    = $scheme.Name
+            SubgroupGuid  = $d.Subgroup
+            SettingGuid   = $d.Setting
+            IsBlocked     = ([int]$cur -eq 0)
+            AtMost        = $false
+            Category      = $d.Category
+            App           = "WINDOWS TWEAKS"
+            IsProtected   = $false
+            OffInSettings = $false
+        })
+    }
+    return $out.ToArray()
+}
+
+function Get-PowerPlanTweakStateText {
+    param($Item)
+    if (-not $Item -or -not $Item.SchemeGuid) { return "" }
+    $cur = Get-PowerPlanAcSettingValue -SchemeGuid $Item.SchemeGuid -SubgroupGuid $Item.SubgroupGuid -SettingGuid $Item.SettingGuid
+    if ($null -eq $cur) { return "" }
+    return "pwr=$($Item.SchemeGuid):$([int]$cur)"
+}
+
+function Set-PowerPlanTweakBlocked {
+    param($Item)
+    if (-not $Item -or -not $Item.SchemeGuid) { return }
+    $r1 = Invoke-HiddenProcess -FilePath "powercfg.exe" -Arguments "/setacvalueindex $($Item.SchemeGuid) $($Item.SubgroupGuid) $($Item.SettingGuid) 0" -CaptureOutput -TimeoutMs 10000
+    if ($r1.ExitCode -ne 0) { throw "powercfg /setacvalueindex failed (exit $($r1.ExitCode)): $($r1.Output)" }
+    $r2 = Invoke-HiddenProcess -FilePath "powercfg.exe" -Arguments "/setactive $($Item.SchemeGuid)" -CaptureOutput -TimeoutMs 10000
+    if ($r2.ExitCode -ne 0) { Write-DiagnosticLog -Level "WARN" -Source "POLICY" -Message "powercfg /setactive returned $($r2.ExitCode) after $($Item.Id)." }
+}
+
+function Restore-PowerPlanTweakState {
+    param($Item, $Original = $null)
+    if (-not $Item -or -not $Item.SchemeGuid) { return $false }
+    $targetScheme = $Item.SchemeGuid
+    $writeVal = if ($Item.PSObject.Properties['DefaultValue'] -and $null -ne $Item.DefaultValue) { [int]$Item.DefaultValue } else { 1 }
+    if ($Original -and $Original.ContainsKey("pwr") -and $Original.pwr -and "$($Original.pwr)" -match '^([0-9a-fA-F\-]{36}):(\d+)$') {
+        $targetScheme = $Matches[1].ToLowerInvariant()
+        $writeVal = [int]$Matches[2]
+    }
+    $cur = Get-PowerPlanAcSettingValue -SchemeGuid $targetScheme -SubgroupGuid $Item.SubgroupGuid -SettingGuid $Item.SettingGuid
+    if ($null -ne $cur -and [int]$cur -eq $writeVal) { return $false }
+    $r1 = Invoke-HiddenProcess -FilePath "powercfg.exe" -Arguments "/setacvalueindex $targetScheme $($Item.SubgroupGuid) $($Item.SettingGuid) $writeVal" -CaptureOutput -TimeoutMs 10000
+    if ($r1.ExitCode -ne 0) { throw "powercfg /setacvalueindex restore failed (exit $($r1.ExitCode)): $($r1.Output)" }
+    $active = Get-ActivePowerSchemeInfo
+    if ($active -and $active.Guid -ieq $targetScheme) {
+        [void](Invoke-HiddenProcess -FilePath "powercfg.exe" -Arguments "/setactive $targetScheme" -CaptureOutput -TimeoutMs 10000)
+    }
+    return $true
+}
+
 # The opt-in category of a Windows policy item: "" for core items (blocked by Block Everything, no checkbox),
 # its Category, or WINDOWS (Block Windows extras) when it has none
 function Get-PolicyItemCategory {
@@ -8291,6 +8591,7 @@ function Get-PolicyItemKindLabel {
     if ("$($Item.Path)" -match '(?i)\\Software\\Valve\\Steam(\\|$)') { return "Steam setting" }
     if ($Item.PSObject.Properties['Type'] -and $Item.Type -eq "EtwLog") { return "Diagnostic log" }
     if ($Item.PSObject.Properties['Type'] -and $Item.Type -eq "NicPower") { return "Network adapter" }
+    if ($Item.PSObject.Properties['Type'] -and $Item.Type -eq "PowerPlan") { return "Power plan" }
     return "Windows setting"
 }
 
@@ -8368,6 +8669,8 @@ function Get-WindowsPolicyItems {
     }
     # Dynamic PCI network adapter power-saving items (Windows tweaks: NIC power-saving)
     foreach ($nicPol in @(Get-NicPowerPolicyItems)) { $nicPol }
+    # Dynamic desktop-only AC power plan tweaks (USB Selective Suspend & PCIe ASPM)
+    foreach ($pwrPol in @(Get-PowerPlanTweakPolicyItems)) { $pwrPol }
 }
 
 # Some Windows builds refuse writes to a policy key even for administrators (seen with the Widgets
@@ -8470,6 +8773,10 @@ function Set-WindowsPolicyValue {
         Set-NicPowerBlocked -Item $Item
         return
     }
+    if ($Item.Type -eq "PowerPlan") {
+        Set-PowerPlanTweakBlocked -Item $Item
+        return
+    }
     # AtMost: a lower number already there (diagnostic data off, set by the user or another tool) is left as
     # it is. Block Everything and Auto-Run set again items that already count as blocked, so this is checked here,
     # where the value is written, and not only when the item is read.
@@ -8512,6 +8819,9 @@ function Restore-WindowsPolicy {
     }
     if ($Item.Type -eq "NicPower") {
         return (Restore-NicPowerState -Item $Item -Original $Original)
+    }
+    if ($Item.Type -eq "PowerPlan") {
+        return (Restore-PowerPlanTweakState -Item $Item -Original $Original)
     }
     if (-not (Test-Path -LiteralPath $Item.Path)) { return $false }
     $cur = $null
@@ -10510,6 +10820,186 @@ function Get-LiveHookFeatureKey {
     return $null
 }
 
+# Extracts the loaded graphics API (DX12 / DX11 / Vulkan / DX9 / OpenGL) and upscaling / frame-gen / latency
+# DLL versions (DLSS, DLSS-G, DLSS-RR, Reflex, Streamline, AMD FSR, Intel XeSS, and NVIDIA App NGX overrides)
+# from the module list already read by Get-ProcessHookSnapshot. Never throws.
+function Get-LiveHookGraphicsInfo {
+    param([object[]]$Modules)
+    $apis = [System.Collections.Generic.List[string]]::new()
+    $features = [System.Collections.Generic.List[string]]::new()
+    $ngxOverrides = [System.Collections.Generic.List[string]]::new()
+    $seenFeat = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $dlssParts = [System.Collections.Generic.List[object]]::new()
+    $nvExtra = [System.Collections.Generic.List[string]]::new()
+    $amdParts = [System.Collections.Generic.List[object]]::new()
+    $intelParts = [System.Collections.Generic.List[object]]::new()
+    $ovEntries = [System.Collections.Generic.List[object]]::new()
+    $seenOv = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $hasDx12 = $false; $hasDx11 = $false; $hasDx9 = $false; $hasVk = $false; $hasGl = $false
+    $hasDlssG = $false; $hasStreamline = $false; $slInterposerVer = ""
+    $ngxRoot = (Join-Path $env:ProgramData "NVIDIA\NGX").TrimEnd('\') + '\'
+
+    $readVer = {
+        param($modObj, [string]$p)
+        if ($modObj -and $modObj.PSObject.Properties['Version'] -and -not [string]::IsNullOrWhiteSpace("$($modObj.Version)")) {
+            return "$($modObj.Version)".Trim()
+        }
+        if ([string]::IsNullOrWhiteSpace($p)) { return "" }
+        try {
+            $fv = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($p)
+            $v = "$($fv.FileVersion)".Trim()
+            if (-not $v) { $v = "$($fv.ProductVersion)".Trim() }
+            if ($v) {
+                $v = ($v -replace '\s*,\s*', '.').Trim()
+                if ($v -match '^(\d+(?:\.\d+){1,3})') { return $Matches[1] }
+            }
+        } catch { }
+        return ""
+    }
+
+    foreach ($m in @($Modules)) {
+        if (-not $m) { continue }
+        $n = "$($m.Name)".ToLowerInvariant()
+        $p = "$($m.Path)"
+        if ($n -in @("d3d12.dll", "d3d12core.dll")) { $hasDx12 = $true }
+        elseif ($n -eq "d3d11.dll") { $hasDx11 = $true }
+        elseif ($n -eq "d3d9.dll") { $hasDx9 = $true }
+        elseif ($n -eq "vulkan-1.dll") { $hasVk = $true }
+        elseif ($n -eq "opengl32.dll") { $hasGl = $true }
+
+        if ($p -and $p.StartsWith($ngxRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $ngxLbl = Get-NvidiaNgxModuleName -Path $p
+            if ($ngxLbl) {
+                $shortOv = ($ngxLbl -replace '\s+update$', '')
+                $shortOv = ($shortOv -replace '^PC Latency stats$', 'PC Latency' -replace '^Reflex low latency$', 'Reflex')
+                $ver = & $readVer $m $p
+                $ovKey = "$shortOv|$ver"
+                if ($seenOv.Add($ovKey)) {
+                    [void]$ovEntries.Add([PSCustomObject]@{ Name = $shortOv; Ver = $ver })
+                    $ovText = if ($ver) { "$shortOv ($ver)" } else { $shortOv }
+                    [void]$ngxOverrides.Add($ovText)
+                }
+            }
+        }
+
+        $featLabel = ""
+        $vendor = ""
+        $shortName = ""
+        if ($n -eq "nvngx_dlss.dll") { $featLabel = "DLSS"; $vendor = "DLSS"; $shortName = "Super Resolution" }
+        elseif ($n -eq "nvngx_dlssg.dll") { $featLabel = "DLSS Frame Generation"; $vendor = "DLSS"; $shortName = "Frame Generation"; $hasDlssG = $true }
+        elseif ($n -eq "nvngx_dlssd.dll") { $featLabel = "DLSS Ray Reconstruction"; $vendor = "DLSS"; $shortName = "Ray Reconstruction" }
+        elseif ($n -eq "sl.reflex.dll") { $featLabel = "NVIDIA Reflex"; $vendor = "NV" }
+        elseif ($n -eq "sl.dlss_g.dll") { $featLabel = "Streamline DLSS-G"; $vendor = "NV" }
+        elseif ($n -eq "sl.interposer.dll") { $hasStreamline = $true; $slInterposerVer = & $readVer $m $p; continue }
+        elseif ($n -match '^amd_fidelityfx_framegeneration' -or $n -match '^ffx_fsr3') { $featLabel = "AMD FSR 3"; $vendor = "AMD"; $shortName = "FSR 3" }
+        elseif ($n -match '^amd_fidelityfx_(vk|dx12|upscaler)' -or $n -match '^ffx_fsr2') { $featLabel = "AMD FSR"; $vendor = "AMD"; $shortName = "FSR" }
+        elseif ($n -eq "libxess.dll") { $featLabel = "Intel XeSS"; $vendor = "INTEL"; $shortName = "XeSS" }
+        elseif ($n -eq "libxess_fg.dll") { $featLabel = "Intel XeSS-FG"; $vendor = "INTEL"; $shortName = "XeSS-FG" }
+
+        if ($featLabel -and $seenFeat.Add($featLabel)) {
+            $ver = & $readVer $m $p
+            $full = if ($ver) { "$featLabel $ver" } else { $featLabel }
+            [void]$features.Add($full)
+            if ($vendor -eq "DLSS") { [void]$dlssParts.Add([PSCustomObject]@{ Full = $full; Short = $shortName; Ver = $ver }) }
+            elseif ($vendor -eq "NV") { [void]$nvExtra.Add($full) }
+            elseif ($vendor -eq "AMD") { [void]$amdParts.Add([PSCustomObject]@{ Full = $full; Short = $shortName; Ver = $ver }) }
+            elseif ($vendor -eq "INTEL") { [void]$intelParts.Add([PSCustomObject]@{ Full = $full; Short = $shortName; Ver = $ver }) }
+        }
+    }
+
+    if ($hasDlssG) {
+        for ($i = $features.Count - 1; $i -ge 0; $i--) {
+            if ($features[$i] -like "Streamline DLSS-G*") { $features.RemoveAt($i) }
+        }
+        for ($i = $nvExtra.Count - 1; $i -ge 0; $i--) {
+            if ($nvExtra[$i] -like "Streamline DLSS-G*") { $nvExtra.RemoveAt($i) }
+        }
+    }
+    if ($hasStreamline -and $features.Count -eq 0) {
+        $slText = if ($slInterposerVer) { "NVIDIA Streamline $slInterposerVer" } else { "NVIDIA Streamline" }
+        [void]$features.Add($slText)
+        [void]$nvExtra.Add($slText)
+    }
+
+    if ($hasDx12) { [void]$apis.Add("DirectX 12") }
+    if ($hasVk) { [void]$apis.Add("Vulkan") }
+    if ($hasDx11 -and -not $hasDx12) { [void]$apis.Add("DirectX 11") }
+    if ($hasDx9 -and -not $hasDx12 -and -not $hasDx11) { [void]$apis.Add("DirectX 9") }
+    if ($hasGl -and $apis.Count -eq 0) { [void]$apis.Add("OpenGL") }
+
+    # Build clean vendor groups (folding shared versions instead of repeating them)
+    $vendorGroups = [System.Collections.Generic.List[string]]::new()
+    $nvItems = [System.Collections.Generic.List[string]]::new()
+    if ($dlssParts.Count -gt 0) {
+        $dlssVers = @($dlssParts | ForEach-Object { $_.Ver } | Select-Object -Unique)
+        if ($dlssParts.Count -gt 1 -and $dlssVers.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($dlssVers[0])) {
+            $sub = ($dlssParts | ForEach-Object { $_.Short }) -join ", "
+            [void]$nvItems.Add("DLSS $($dlssVers[0]) ($sub)")
+        } else {
+            foreach ($dp in $dlssParts) { [void]$nvItems.Add($dp.Full) }
+        }
+    }
+    foreach ($ne in $nvExtra) { [void]$nvItems.Add($ne) }
+    if ($nvItems.Count -gt 0) { [void]$vendorGroups.Add(($nvItems -join ", ")) }
+
+    if ($amdParts.Count -gt 0) {
+        $amdStr = [System.Collections.Generic.List[string]]::new()
+        for ($i = 0; $i -lt $amdParts.Count; $i++) {
+            $ap = $amdParts[$i]
+            if ($i -eq 0) { [void]$amdStr.Add($ap.Full) }
+            else { [void]$amdStr.Add($(if ($ap.Ver) { "$($ap.Short) $($ap.Ver)" } else { $ap.Short })) }
+        }
+        [void]$vendorGroups.Add(($amdStr -join ", "))
+    }
+
+    if ($intelParts.Count -gt 0) {
+        $intStr = [System.Collections.Generic.List[string]]::new()
+        for ($i = 0; $i -lt $intelParts.Count; $i++) {
+            $ip = $intelParts[$i]
+            if ($i -eq 0) { [void]$intStr.Add($ip.Full) }
+            else { [void]$intStr.Add($(if ($ip.Ver) { "$($ip.Short) $($ip.Ver)" } else { $ip.Short })) }
+        }
+        [void]$vendorGroups.Add(($intStr -join ", "))
+    }
+
+    $ovLine = ""
+    if ($ovEntries.Count -gt 0) {
+        $ovVers = @($ovEntries | ForEach-Object { $_.Ver } | Select-Object -Unique)
+        if ($ovEntries.Count -gt 1 -and $ovVers.Count -eq 1 -and -not [string]::IsNullOrWhiteSpace($ovVers[0])) {
+            $ovLine = "NVIDIA driver overrides ($($ovVers[0])): $(($ovEntries | ForEach-Object { $_.Name }) -join ', ')"
+        } else {
+            $ovWord = if ($ovEntries.Count -gt 1) { "overrides" } else { "override" }
+            $ovLine = "NVIDIA driver ${ovWord}: $($ngxOverrides -join ', ')"
+        }
+    }
+
+    # Pack into clean, non-wrapping display lines (single line for simple games, aligned lines for heavy UE5 games)
+    $displayLines = [System.Collections.Generic.List[string]]::new()
+    $apiText = $apis -join " + "
+    $cur = $apiText
+    $maxLine = 104
+    foreach ($vg in $vendorGroups) {
+        if (-not $cur) {
+            $cur = $vg
+        } elseif (($cur.Length + $vg.Length + 5) -le $maxLine) {
+            $cur = "$cur  |  $vg"
+        } else {
+            [void]$displayLines.Add($cur)
+            $cur = $vg
+        }
+    }
+    if ($cur) { [void]$displayLines.Add($cur) }
+    if ($ovLine) { [void]$displayLines.Add($ovLine) }
+
+    return [PSCustomObject]@{
+        Apis         = @($apis.ToArray())
+        Features     = @($features.ToArray())
+        NgxOverrides = @($ngxOverrides.ToArray())
+        DisplayLines = @($displayLines.ToArray())
+        Summary      = ($displayLines -join "  |  ")
+    }
+}
+
 function Get-ProcessHookSnapshot {
     param([int]$TargetPid, $ExpectedStartUtc = $null, [string]$GamePath = "")
     if (-not $Script:StoreScanCompleted) {
@@ -10669,9 +11159,14 @@ function Get-ProcessHookSnapshot {
         $ownFileCount = @($allModules | Where-Object { $_.Path -and $_.Path -ine $GamePath -and -not $listedKeys.Contains($_.Key) -and $_.Path.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase) }).Count
     }
 
+    $gfxInfo = $null
+    if ($state -eq "PASS") {
+        try { $gfxInfo = Get-LiveHookGraphicsInfo -Modules $allModules.ToArray() } catch { }
+    }
+
     return [PSCustomObject]@{
         State = $state; Message = $message; Findings = $findings; GameRoot = $gameRoot; TotalModuleCount = $allModules.Count; HistoricalCapture = $historicalCapture; OwnFileCount = $ownFileCount
-        Bitness = $bitness; ModuleMethod = $moduleMethod; AntiCheat = $antiCheat; ModuleKeys = @($allModules | ForEach-Object { $_.Key })
+        Bitness = $bitness; ModuleMethod = $moduleMethod; AntiCheat = $antiCheat; ModuleKeys = @($allModules | ForEach-Object { $_.Key }); Graphics = $gfxInfo
     }
 }
 
@@ -11413,6 +11908,7 @@ function Get-TargetStateText {
                 return "value=$(if ($etwOn) { '1' } else { '0' })"
             }
             if ($o.Type -eq "NicPower") { return (Get-NicPowerStateText -Item $o) }
+            if ($o.Type -eq "PowerPlan") { return (Get-PowerPlanTweakStateText -Item $o) }
             $cur = $null
             try { $cur = (Get-ItemProperty -LiteralPath $o.Path -Name $o.ValueName -ErrorAction Stop).($o.ValueName) } catch { }
             if ($null -eq $cur) { return "value=absent" }
@@ -14823,12 +15319,14 @@ $ThemeResources = @'
             <Setter Property="Foreground" Value="#F4F4F5"/>
             <Setter Property="CaretBrush" Value="#F4F4F5"/>
             <Setter Property="BorderBrush" Value="#3A3A43"/>
+            <Setter Property="Padding" Value="8,0"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
                         <Border x:Name="Frame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="1" CornerRadius="6">
-                            <ScrollViewer x:Name="PART_ContentHost" Margin="8,0" VerticalAlignment="Center"/>
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -15111,8 +15609,10 @@ $ThemeResources
         </Grid.RowDefinitions>
 
         <DockPanel Grid.Row="2" Margin="0,6,0,0" LastChildFill="False">
-            <Button x:Name="BtnFpsCost" DockPanel.Dock="Left" Content="FPS cost" Padding="10,2" FontSize="11" Foreground="#38BDF8"
-                    ToolTip="See how much keeping each overlay or background app typically costs in FPS, frame time and 1% lows"/>
+            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                <Button x:Name="BtnFpsCost" Content="FPS cost" Padding="10,2" FontSize="11" Foreground="#38BDF8"
+                        ToolTip="See how much keeping each overlay or background app typically costs in FPS, frame time and 1% lows"/>
+            </StackPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <CheckBox x:Name="ChkStartMenu" Content="Start menu shortcut" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="0,0,14,0" Visibility="Collapsed"
                           ToolTip="Add ZeroHook to your Start menu, to open it from there and pin it to Start or the taskbar like other apps. The shortcut starts ZeroHook's own copy in C:\ProgramData\ZeroHook, which only administrators can change and ZeroHook keeps up to date, so it keeps working after the file you ran is deleted. It asks for administrator rights straight away: one UAC prompt. Untick to remove it. Shown when ZeroHook runs as a script."/>
@@ -15134,7 +15634,7 @@ $ThemeResources
                 <Button x:Name="BtnSystemScan" Content="Share System Scan" Foreground="#A78BFA" Margin="0,0,8,0"
                         ToolTip="Save an anonymized scan of your PC for GS (services, programs, tasks, startup entries, apps, drivers, Vulkan layers and recent crashes), so new bloat and hooks can be added"/>
                 <Button x:Name="BtnDiagnostics" Content="Diagnostics &#x25BE;"
-                        ToolTip="Bug reports, logs and debug mode. Use these when GS asks for them."/>
+                        ToolTip="Bug reports, logs, debug mode and profile export/import"/>
                 <!-- Diagnostics menu: the buttons keep their names, so their handlers and labels work as before -->
                 <Popup x:Name="PopDiagnostics" PlacementTarget="{Binding ElementName=BtnDiagnostics}" Placement="Custom"
                        HorizontalOffset="10" VerticalOffset="6" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
@@ -15142,13 +15642,19 @@ $ThemeResources
                         <Border.Effect>
                             <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.5" Color="#000000"/>
                         </Border.Effect>
-                        <StackPanel MinWidth="230">
-                            <TextBlock Text="DIAGNOSTICS" FontSize="10.5" FontWeight="SemiBold" Foreground="#9CA3AF"/>
-                            <TextBlock Text="For bug reports. GS may ask you for these." FontSize="11" Foreground="#6B7280" Margin="0,2,0,10"/>
+                        <StackPanel MinWidth="240">
+                            <TextBlock Text="BUG REPORTS" FontSize="10.5" FontWeight="SemiBold" Foreground="#9CA3AF"/>
+                            <TextBlock Text="For bug reports. GS may ask you for these." FontSize="11" Foreground="#6B7280" Margin="0,2,0,8"/>
                             <Button x:Name="BtnSaveBugReport" Content="Save Report" Foreground="#4ADE80" Margin="0,0,0,6" HorizontalContentAlignment="Left" Padding="12,5"
                                     ToolTip="Save the bug report as a .txt file to attach in Discord or email (long pastes get cut off)"/>
                             <Button x:Name="BtnOpenLogs" Content="Open Logs" Margin="0,0,0,6" HorizontalContentAlignment="Left" Padding="12,5" ToolTip="Open the ZeroHook logs folder"/>
-                            <Button x:Name="BtnDebugMode" Content="Debug Mode" Foreground="#FACC15" HorizontalContentAlignment="Left" Padding="12,5"/>
+                            <Button x:Name="BtnDebugMode" Content="Debug Mode" Foreground="#FACC15" Margin="0,0,0,4" HorizontalContentAlignment="Left" Padding="12,5"/>
+                            <Border Height="1" Background="#2C2C33" Margin="0,6,0,8"/>
+                            <TextBlock Text="PROFILE BACKUP" FontSize="10.5" FontWeight="SemiBold" Foreground="#9CA3AF" Margin="0,0,0,6"/>
+                            <Button x:Name="BtnDiagExportProfile" Content="Export Profile..." Margin="0,0,0,6" HorizontalContentAlignment="Left" Padding="12,5"
+                                    ToolTip="Save your ZeroHook options, Windows tweaks, Game launchers, RGB protector and Exclusions List to a JSON file"/>
+                            <Button x:Name="BtnDiagImportProfile" Content="Import Profile..." HorizontalContentAlignment="Left" Padding="12,5"
+                                    ToolTip="Load a saved ZeroHook profile JSON (skips apps not installed on this PC)"/>
                         </StackPanel>
                     </Border>
                 </Popup>
@@ -15178,7 +15684,7 @@ $ThemeResources
                     </Grid.RowDefinitions>
 
                     <StackPanel Grid.Row="0">
-                    <!-- Total line: what the six cards count, plus the Windows and browser settings, which have no card -->
+                    <!-- Total line: what the five block cards count -->
                     <Border x:Name="TotalBar" Background="#1C1C21" BorderBrush="#2C2C33" BorderThickness="1" CornerRadius="10" Padding="14,7" Margin="0,0,0,10">
                         <DockPanel LastChildFill="True">
                             <TextBlock DockPanel.Dock="Left" Text="TOTAL" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,1,12,0"/>
@@ -15241,80 +15747,88 @@ $ThemeResources
                                 <TextBlock x:Name="TxtCardStartupSub" Text="Run keys, shortcuts and tasks" FontSize="10.5" FontWeight="Normal" Foreground="#6B7280" TextTrimming="CharacterEllipsis"/>
                             </StackPanel>
                         </Button>
-                        <Button x:Name="CardLaunchers" Grid.Row="2" Grid.Column="4" Style="{StaticResource CardButton}">
+                        <Button x:Name="CardSettings" Grid.Row="2" Grid.Column="4" Style="{StaticResource CardButton}">
                             <StackPanel>
-                                <TextBlock Text="RUNNING IN BACKGROUND" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
-                                <TextBlock x:Name="TxtCardLauncherStatus" Text="SCANNING..." FontSize="17" FontWeight="Bold" Foreground="#E4E4E7" Margin="0,3,0,2"/>
-                                <TextBlock Text="Running overlay, RGB and cloud processes" FontSize="10.5" FontWeight="Normal" Foreground="#6B7280" TextTrimming="CharacterEllipsis"/>
+                                <TextBlock Text="WINDOWS &amp; BROWSER SETTINGS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
+                                <TextBlock x:Name="TxtCardSettingsStatus" Text="SCANNING..." FontSize="17" FontWeight="Bold" Foreground="#E4E4E7" Margin="0,3,0,2"/>
+                                <TextBlock x:Name="TxtCardSettingsSub" Text="Policies, Steam web views and tweaks" FontSize="10.5" FontWeight="Normal" Foreground="#6B7280" TextTrimming="CharacterEllipsis"/>
                             </StackPanel>
                         </Button>
                     </Grid>
                     </StackPanel>
 
-                    <DockPanel Grid.Row="1" Margin="0,12" LastChildFill="False">
-                        <!-- Options row: one "Block:" label instead of repeating it on every checkbox; right-side dialog buttons -->
-                        <DockPanel DockPanel.Dock="Bottom" Margin="2,10,0,0" LastChildFill="True">
-                        <Button x:Name="BtnRgbProtector" DockPanel.Dock="Right" Content="RGB protector: Off" Height="28" Padding="10,0" Margin="10,0,0,0" FontWeight="SemiBold" Foreground="#C084FC" VerticalAlignment="Top"
-                                ToolTip="Experimental. Keeps your RGB lighting while your RGB apps stay blocked: about a minute after you sign in, Auto-Run starts your RGB apps (SignalRGB, Corsair iCUE, ASUS Armoury Crate / Aura, OpenRGB), lets them set your lighting, then closes them again. Click to turn it on, choose apps and test it."/>
-                        <Button x:Name="BtnWindowsTweaks" DockPanel.Dock="Right" Content="Windows tweaks: Off" Height="28" Padding="10,0" Margin="10,0,0,0" FontWeight="SemiBold" Foreground="#38BDF8" VerticalAlignment="Top"
-                                ToolTip="Optional, reversible Windows tweaks (all off by default): Fault Tolerant Heap (FTH) off, Sleep Study diagnostics off, MMCSS CPU reserve (20% -> 10%), Windows Dynamic Lighting off, network adapter (NIC) power-saving off, and SysMain off (SSDs only, mostly 8-16 GB RAM). Click to view explanations and choose any you want."/>
-                        <Button x:Name="BtnGameLaunchers" DockPanel.Dock="Right" Content="Game launchers: Off" Height="28" Padding="10,0" Margin="10,0,0,0" FontWeight="SemiBold" Foreground="#38BDF8" VerticalAlignment="Top"
-                                ToolTip="Choose which game launchers (Steam, EA app, Epic, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar, Xbox app, Playnite, Discord) may not start with Windows. Games still open their launcher when you start them. With Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
-                        <Button x:Name="BtnGameMode" DockPanel.Dock="Right" Content="Game Mode list" Height="28" Padding="10,0" Margin="10,0,0,0" FontWeight="SemiBold" Foreground="#38BDF8" VerticalAlignment="Top"
-                                ToolTip="Windows turns Game Mode on only for the games on its own list. This window shows which of your games are on it and adds the ones that aren't, one at a time or all at once, the same way as 'Remember this is a game' in Game Bar. Remove takes a game off again. Game Mode's own switch in Windows Settings isn't changed. Worth it most on a Ryzen 9 with two CCDs (7900X3D, 7950X3D, 9900X, 9950X, 9900X3D, 9950X3D, 9950X3D2, 7945HX3D), where AMD's driver keeps a game on one CCD only in Game Mode. On other CPUs the gain is small. Add games only, not tools or launchers."/>
-                        <TextBlock DockPanel.Dock="Left" Text="Block:" VerticalAlignment="Top" Margin="0,3,10,0" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
-                        <WrapPanel Orientation="Horizontal">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,2">
-                                <CheckBox x:Name="ChkBlockFossilize" Content="Steam Fossilize" VerticalAlignment="Center" Margin="0,0,0,0"
-                                          ToolTip="Block Steam Fossilize: blocks Steam's shader-recording add-on in Vulkan games. In some launches Steam makes it run thousands of times every frame, which hurts 1% lows. Recommended. Click ? to learn more."/>
-                                <Button x:Name="BtnFossilizeInfo" Content="?" Style="{StaticResource InfoBadgeButton}" Margin="2,0,0,0"
-                                        ToolTip="What is Steam Fossilize?"/>
-                            </StackPanel>
-                            <CheckBox x:Name="ChkBlockSteamWebHelper" Content="Steam web helper" VerticalAlignment="Center" Margin="0,0,16,2" Visibility="Collapsed"
-                                      ToolTip="Steam web helper: turns off GPU accelerated rendering, hardware video decoding and smooth scrolling in Steam's Chromium web views (HKCU\Software\Valve\Steam). Stops steamwebhelper.exe from doing background GPU work during games (about 0.24 ms per game frame in a test). Steam's Store and Library may scroll slightly less smoothly on software rendering. Takes effect after restarting Steam. Shown only on PCs with Steam. On by default."/>
-                            <CheckBox x:Name="ChkBlockAiServices" Content="AI services" VerticalAlignment="Center" Margin="0,0,16,2"
-                                      ToolTip="Block AI assistant services: sets the background services of the Claude and ChatGPT desktop apps (CoworkVMService, CodexSandboxService) and Windows' own AI service (Windows AI Components Host, for Recall and Click to Do) to Manual, stops the Claude, ChatGPT (Codex), Gemini and Microsoft Copilot apps starting with Windows, turns off Office Actions Server, and sets Windows 11's documented AI policies to turn off Recall, Click To Do, the Settings AI agent, Paint AI and Notepad AI. Chat and Office keep working; the Claude and ChatGPT apps' local agent workspace or sandbox may stop working until you untick this. On by default."/>
-                            <CheckBox x:Name="ChkBlockTelemetry" Content="Telemetry" VerticalAlignment="Center" Margin="0,0,16,2"
-                                      ToolTip="Block telemetry: turns off things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry tasks and opt-outs, HP Insights Analytics, Canon's printer Extended Survey Program, Lenovo's Universal Device Client (set to Manual), the AMD User Experience Program, AppsFlyer tracking IDs, and Windows' own CEIP, Feedback, FeatureConfig UsageDataReporting, MRT, PerfTrack, Application Impact Telemetry and compatibility inventory collectors plus tips and promotions. For your account it also turns off suggested apps, Start/Settings/lock-screen suggestions, and the 'finish setting up your device' and welcome screens after updates. Nothing else changes. On by default."/>
-                            <CheckBox x:Name="ChkBlockWindows" Content="Windows extras" VerticalAlignment="Center" Margin="0,0,16,2"
-                                      ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, sets Downloaded Maps Manager to Manual, turns off the Widgets board, lock-screen widgets and news feed (with local Group Policy fallback on newer Windows 11 Pro/Enterprise builds) and keeps Widgets board and service from running in the background, turns off Phone Link and Cross-Device Resume in the background, stops Microsoft Teams and the Microsoft Start feed app starting with Windows, and turns off Bing web results, cloud search, search highlights and Microsoft Edge WebView2 processes in Windows Search (Windows 11). Widgets, Phone Link and search changes take effect after you sign out, the WebView2 processes after a restart. On by default; updating from an earlier version keeps your setting."/>
-                            <CheckBox x:Name="ChkBlockUpdaters" Content="Updaters" VerticalAlignment="Center" Margin="0,0,16,2"
-                                      ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's and Zen Browser's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet, Vivaldi, Visual Studio, Java, HidHide, FxSound and Gyazo updaters, GIGABYTE's OnFly X3D installer, Alienware Command Center's weekly update, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's, Cloudflare WARP's and Dell Update's services and Autodesk Access. Also turns off Windows Update Delivery Optimization peer-to-peer sharing (updates still download directly from Microsoft), stops the motherboard's BIOS installing apps such as GIGABYTE Update Service or Armoury Crate at every start (WPBT, from the next restart; leave this off on a laptop with anti-theft software), and stops Windows installing companion apps by itself when you plug in a device (drivers still install). Off by default."/>
-                            <CheckBox x:Name="ChkBlockBrowserAi" Content="Browser AI models" VerticalAlignment="Center" Margin="0,0,16,2"
-                                      ToolTip="Block browser AI model downloads: stops Chrome downloading Google's on-device AI model (Gemini Nano, about 4 GB, downloaded again if you delete it) and Microsoft Edge its own, and removes a model already downloaded. Chrome's writing help and on-device scam detection stop working, and Chrome and Edge show they are managed by your organization while this is on (ZeroHook keeps their Secure DNS on automatic, the browsers' default). Off by default."/>
-                            <CheckBox x:Name="ChkBlockPrivacy" Content="Privacy" VerticalAlignment="Center" Margin="0,0,16,2"
-                                      ToolTip="Privacy: turns off data Windows and Microsoft Edge send about you: optional diagnostic data (only the required data is sent, which also stops inking and typing samples), diagnostic log and crash dump collection sent to Microsoft, the advertising ID, tailored experiences, feedback requests, activity history, and Edge's optional diagnostic data and ad personalization. Set as policies, so unticking gives back your own choices. It doesn't make games faster. Windows Settings and Edge show these as managed by your organization, and Windows Insiders should leave this off. Off by default."/>
-                            <CheckBox x:Name="ChkBlockGameBarBg" Content="Game Bar background" VerticalAlignment="Center" Margin="0,0,16,2"
-                                      ToolTip="Block Game Bar in the background: keeps Xbox Game Bar from running in the background when you're not using it, so it doesn't start on its own and stay in memory. Win+G still opens it; pinned widgets, party chat and Xbox notifications stop while it's closed. Takes effect after you sign out or restart. Game Bar's recording and the controller's Xbox button are already off with Block Everything, so this saves memory, not frames. Off by default."/>
-                            <CheckBox x:Name="ChkBlockNvTelemetry" Content="NVIDIA telemetry" VerticalAlignment="Center" Margin="0,0,16,2" Visibility="Collapsed"
-                                      ToolTip="Block NVIDIA telemetry in games: blocks NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into your games. Only programs you start (games, launchers) are blocked; NVIDIA's own background services can still load it, because its LocalSystem Container service keeps crashing without it. DLSS keeps working. Close running games afterwards. The NVIDIA app and GeForce Experience need the library and won't open while it's blocked. Untick it to use them again: ZeroHook restarts NVIDIA's background service, so they open right away."/>
-                            <CheckBox x:Name="ChkBlockDeepDvc" Content="RTX Dynamic Vibrance" VerticalAlignment="Center" Margin="0,0,16,2" Visibility="Collapsed"
-                                      ToolTip="Block RTX Dynamic Vibrance: blocks NVIDIA's AI colour filter plugin (DeepDVC), which games load together with DLSS even when the effect is off: the copy your NVIDIA driver downloads and the sl.deepdvc.dll copies games ship. DLSS, Frame Generation and Reflex should keep working; RTX Dynamic Vibrance stops working in games. It also helps when Windows Errors shows games crashing in the plugin: a broken NVIDIA update of it can crash games that never use the effect. Restart the game afterwards. Using Steam's file verification may re-download a blocked .dll in the game folder; Block Everything and Auto-Run block it again. If a game shows an error or won't start, untick it."/>
-                            <CheckBox x:Name="ChkBlockAmdOverlay" Content="AMD overlay" VerticalAlignment="Center" Margin="0,0,16,2" Visibility="Collapsed"
-                                      ToolTip="Block AMD overlay: blocks AMD's overlay hook (amdihk64.dll / amdihk32.dll) so it can't load into your games, the same way ZeroHook blocks NVIDIA's capture DLL. AMD Software keeps running with its tuning and per-game settings; its in-game overlay, metrics overlay and recording stop working. Restart Windows afterwards. On by default on a PC whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, where your games run on that card. Not tested yet."/>
-                            <CheckBox x:Name="ChkBlockAmdSoftware" Content="AMD Software" VerticalAlignment="Center" Margin="0,0,16,2" Visibility="Collapsed"
-                                      ToolTip="Block AMD Software at startup: stops AMD Software (Adrenalin) starting with Windows, so its background programs (AMDRSServ.exe, amdow.exe) don't load AMD's overlay hook (amdihk64.dll) into your games. AMD's In-Game Overlay switch only hides the overlay. Also stops AMD Noise Suppression (microphone filter) starting with Windows and the CPU metrics task. Your graphics driver keeps working; AMD's metrics overlay, recording, Instant Replay and per-game controls work again once you open AMD Software yourself. If you undervolt or overclock your graphics card in AMD Software, leave this unticked: your tuning may not be applied at sign-in. Takes effect after a restart. On by default on a PC whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, where your games run on that card. Not tested yet."/>
-                            <CheckBox x:Name="ChkBlockAmdEvents" Content="AMD External Events" VerticalAlignment="Center" Margin="0,0,16,2" Visibility="Collapsed"
-                                      ToolTip="Block AMD External Events Utility: sets this service of AMD's display driver to Manual and stops it, with the client it starts in your account (atieclxx.exe), which reads your mouse input in the background. Shown only on a desktop whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, while no screen is connected to the AMD graphics: your screens' FreeSync or G-SYNC is then run by that card. ZeroHook looks at your screens at every launch and sign-in, and sets the service back to Automatic as soon as one is connected to the AMD graphics, where FreeSync in borderless windowed games needs it. Never on laptops, handhelds or all-in-ones. Restart Windows afterwards. On by default where it's shown."/>
-                            <CheckBox x:Name="ChkBlockBonjour" Content="Bonjour" VerticalAlignment="Center" Margin="0,0,16,2" Visibility="Collapsed"
-                                      ToolTip="Block Bonjour: blocks Bonjour's network name lookup add-on (mdnsNSP.dll). Apple's Bonjour has Windows load it into every program that looks up a network name, your games included. It only answers names that end in .local, so it costs games nothing; tick this if you want it out of them anyway. iTunes, iCloud and Bonjour printing keep working, because they talk to the Bonjour service directly, and other programs look up .local names with Windows' own resolver. Restart your games afterwards. Shown only on PCs with Bonjour."/>
-                            <CheckBox x:Name="ChkBlockOfficePush" Content="Office push" VerticalAlignment="Center" Margin="0,0,16,2" Visibility="Collapsed"
-                                      ToolTip="Block Office background push: turns off Microsoft Office's Office Background Push Maintenance scheduled task (opushutil.exe), which runs at sign-in and daily to keep Office's push notification channel active. Word, Excel and PowerPoint keep working; Office and Outlook desktop push notifications (such as live document comments or alerts) may stop until you untick this. Shown only on PCs with Microsoft Office. Off by default."/>
-                        </WrapPanel>
+                    <StackPanel Grid.Row="1" Margin="0,12">
+                        <DockPanel LastChildFill="False">
+                            <Button x:Name="BtnBlockAll" Content="Block Everything" Background="#15803D" BorderBrush="#16A34A" Height="36" Padding="20,4"
+                                    ToolTip="Recommended on first launch. Blocks all overlay hooks, services, startup items and tasks (respects the Exclusions List). Restart Windows afterwards and check your RGB and peripherals; anything can be undone with Restore Selected."/>
+                            <Button x:Name="BtnBlockOverlaysOnly" Content="Block Overlay Hooks Only" Background="#1D4ED8" BorderBrush="#2563EB" Height="36" Margin="8,0,0,0"
+                                    ToolTip="Block only overlay DLLs, Vulkan layers and Game Bar/DVR (respects the Exclusions List). Auto-Run then re-applies only these at sign-in, until you click Block Everything."/>
+                            <Button x:Name="BtnBlockSelected" Content="Block Selected..." Height="36" Margin="8,0,0,0"
+                                    ToolTip="Choose specific DLLs, Vulkan layers, services, startup items, tasks or settings that are still active, and block just those. Items on the Exclusions List aren't listed, and Auto-Run isn't turned on."/>
+                            <Button x:Name="BtnCustomBlock" Content="Exclusions List..." Foreground="#FBBF24" Height="36" Margin="8,0,0,0"
+                                    ToolTip="Choose items that must never be blocked"/>
+                            <Button x:Name="BtnRestoreAll" DockPanel.Dock="Right" Content="Restore Everything" Foreground="#F87171" BorderBrush="#7F1D1D" Height="36" Margin="8,0,0,0"
+                                    ToolTip="Put everything ZeroHook blocked back the way it was before, and turn Auto-Run off. What was already off before ZeroHook stays off, unless you tick the box in the window that follows."/>
+                            <Button x:Name="BtnRestoreSelected" DockPanel.Dock="Right" Content="Restore Selected..." Height="36"
+                                    ToolTip="Choose specific blocked DLLs, Vulkan layers, services, startup items, tasks or settings to put back the way they were"/>
                         </DockPanel>
-                        <Button x:Name="BtnBlockAll" Content="Block Everything" Background="#15803D" BorderBrush="#16A34A" Height="36" Padding="20,4"
-                                ToolTip="Recommended on first launch. Blocks all overlay hooks, services, startup items and tasks (respects the Exclusions List). Restart Windows afterwards and check your RGB and peripherals; anything can be undone with Restore Selected."/>
-                        <Button x:Name="BtnBlockOverlaysOnly" Content="Block Overlay Hooks Only" Background="#1D4ED8" BorderBrush="#2563EB" Height="36" Margin="8,0,0,0"
-                                ToolTip="Block only overlay DLLs, Vulkan layers and Game Bar/DVR (respects the Exclusions List). Auto-Run then re-applies only these at sign-in, until you click Block Everything."/>
-                        <Button x:Name="BtnBlockSelected" Content="Block Selected..." Height="36" Margin="8,0,0,0"
-                                ToolTip="Choose specific DLLs, Vulkan layers, services, startup items, tasks or settings that are still active, and block just those. Items on the Exclusions List aren't listed, and Auto-Run isn't turned on."/>
-                        <Button x:Name="BtnCustomBlock" Content="Exclusions List..." Foreground="#FBBF24" Height="36" Margin="8,0,0,0"
-                                ToolTip="Choose items that must never be blocked"/>
-                        <Button x:Name="BtnRestoreAll" DockPanel.Dock="Right" Content="Restore Everything" Foreground="#F87171" BorderBrush="#7F1D1D" Height="36" Margin="8,0,0,0"
-                                ToolTip="Put everything ZeroHook blocked back the way it was before, and turn Auto-Run off. What was already off before ZeroHook stays off, unless you tick the box in the window that follows."/>
-                        <Button x:Name="BtnRestoreSelected" DockPanel.Dock="Right" Content="Restore Selected..." Height="36"
-                                ToolTip="Choose specific blocked DLLs, Vulkan layers, services, startup items, tasks or settings to put back the way they were"/>
-                    </DockPanel>
+                        <!-- Full-width Block options row: one "Block:" label so checkboxes wrap cleanly into 1-2 rows -->
+                        <DockPanel Margin="2,10,0,0" LastChildFill="True">
+                            <TextBlock DockPanel.Dock="Left" Text="Block:" Width="46" VerticalAlignment="Top" Margin="0,3,6,0" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
+                            <WrapPanel Orientation="Horizontal">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
+                                    <CheckBox x:Name="ChkBlockFossilize" Content="Steam Fossilize" VerticalAlignment="Center" Margin="0,0,0,0"
+                                              ToolTip="Block Steam Fossilize: blocks Steam's shader-recording add-on in Vulkan games. In some launches Steam makes it run thousands of times every frame, which hurts 1% lows. Recommended. Click ? to learn more."/>
+                                    <Button x:Name="BtnFossilizeInfo" Content="?" Style="{StaticResource InfoBadgeButton}" Margin="2,0,0,0"
+                                            ToolTip="What is Steam Fossilize?"/>
+                                </StackPanel>
+                                <CheckBox x:Name="ChkBlockSteamWebHelper" Content="Steam web helper" VerticalAlignment="Center" Margin="0,0,14,4" Visibility="Collapsed"
+                                          ToolTip="Steam web helper: turns off GPU accelerated rendering, hardware video decoding and smooth scrolling in Steam's Chromium web views (HKCU\Software\Valve\Steam). Stops steamwebhelper.exe from doing background GPU work during games (about 0.24 ms per game frame in a test). Steam's Store and Library may scroll slightly less smoothly on software rendering. Takes effect after restarting Steam. Shown only on PCs with Steam. On by default."/>
+                                <CheckBox x:Name="ChkBlockAiServices" Content="AI services" VerticalAlignment="Center" Margin="0,0,14,4"
+                                          ToolTip="Block AI assistant services: sets the background services of the Claude and ChatGPT desktop apps (CoworkVMService, CodexSandboxService) and Windows' own AI service (Windows AI Components Host, for Recall and Click to Do) to Manual, stops the Claude, ChatGPT (Codex), Gemini and Microsoft Copilot apps starting with Windows, turns off Office Actions Server, and sets Windows 11's documented AI policies to turn off Recall, Click To Do, the Settings AI agent, Paint AI and Notepad AI. Chat and Office keep working; the Claude and ChatGPT apps' local agent workspace or sandbox may stop working until you untick this. On by default."/>
+                                <CheckBox x:Name="ChkBlockTelemetry" Content="Telemetry" VerticalAlignment="Center" Margin="0,0,14,4"
+                                          ToolTip="Block telemetry: turns off things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry tasks and opt-outs, HP Insights Analytics, Canon's printer Extended Survey Program, Lenovo's Universal Device Client (set to Manual), the AMD User Experience Program, AppsFlyer tracking IDs, and Windows' own CEIP, Feedback, FeatureConfig usage telemetry (UsageDataReporting, GovernedFeatureUsageProcessing, UsageDataFlushing, UsageDataReceiver), SustainabilityTelemetry, MRT, PerfTrack, Application Impact Telemetry and compatibility inventory collectors plus tips and promotions. For your account it also turns off suggested apps, Start/Settings/lock-screen suggestions, and the 'finish setting up your device' and welcome screens after updates. Nothing else changes. On by default."/>
+                                <CheckBox x:Name="ChkBlockWindows" Content="Windows extras" VerticalAlignment="Center" Margin="0,0,14,4"
+                                          ToolTip="Block Windows extras: turns off the Windows telemetry service (DiagTrack) and the compatibility and disk data tasks, sets Downloaded Maps Manager to Manual, turns off the Widgets board, lock-screen widgets and news feed (with local Group Policy fallback on newer Windows 11 Pro/Enterprise builds) and keeps Widgets board and service from running in the background, turns off Phone Link and Cross-Device Resume in the background, stops Microsoft Teams and the Microsoft Start feed app starting with Windows, and turns off Bing web results, cloud search, search highlights and Microsoft Edge WebView2 processes in Windows Search (Windows 11). Widgets, Phone Link and search changes take effect after you sign out, the WebView2 processes after a restart. On by default; updating from an earlier version keeps your setting."/>
+                                <CheckBox x:Name="ChkBlockUpdaters" Content="Updaters" VerticalAlignment="Center" Margin="0,0,14,4"
+                                          ToolTip="Block background updaters: turns off background updaters: Edge, Google and Brave updaters, Firefox's and Zen Browser's background update, Opera GX autoupdate, Ubisoft Connect's daily update, Brother's update notifier, NordVPN, NVIDIA App, Zoom, Perplexity Comet, Vivaldi, Visual Studio, Java, HidHide, FxSound and Gyazo updaters, GIGABYTE's OnFly X3D installer, Alienware Command Center's weekly update, and AMD Install Manager's update checks, plus Office feature updates and update checks, OneDrive's, Cloudflare WARP's and Dell Update's services and Autodesk Access. Also turns off Windows Update Delivery Optimization peer-to-peer sharing (updates still download directly from Microsoft), stops the motherboard's BIOS installing apps such as GIGABYTE Update Service or Armoury Crate at every start (WPBT, from the next restart; leave this off on a laptop with anti-theft software), and stops Windows installing companion apps by itself when you plug in a device (drivers still install). Off by default."/>
+                                <CheckBox x:Name="ChkBlockBrowserAi" Content="Browser AI models" VerticalAlignment="Center" Margin="0,0,14,4"
+                                          ToolTip="Block browser AI model downloads: stops Chrome downloading Google's on-device AI model (Gemini Nano, about 4 GB, downloaded again if you delete it) and Microsoft Edge its own, and removes a model already downloaded. Chrome's writing help and on-device scam detection stop working, and Chrome and Edge show they are managed by your organization while this is on (ZeroHook keeps their Secure DNS on automatic, the browsers' default). Off by default."/>
+                                <CheckBox x:Name="ChkBlockPrivacy" Content="Privacy" VerticalAlignment="Center" Margin="0,0,14,4"
+                                          ToolTip="Privacy: turns off data Windows and Microsoft Edge send about you: optional diagnostic data (only the required data is sent, which also stops inking and typing samples), diagnostic log and crash dump collection sent to Microsoft, the advertising ID, tailored experiences, feedback requests, activity history, and Edge's optional diagnostic data and ad personalization. Set as policies, so unticking gives back your own choices. It doesn't make games faster. Windows Settings and Edge show these as managed by your organization, and Windows Insiders should leave this off. Off by default."/>
+                                <CheckBox x:Name="ChkBlockGameBarBg" Content="Game Bar background" VerticalAlignment="Center" Margin="0,0,14,4"
+                                          ToolTip="Block Game Bar in the background: keeps Xbox Game Bar from running in the background when you're not using it, so it doesn't start on its own and stay in memory. Win+G still opens it; pinned widgets, party chat and Xbox notifications stop while it's closed. Takes effect after you sign out or restart. Game Bar's recording and the controller's Xbox button are already off with Block Everything, so this saves memory, not frames. Off by default."/>
+                                <CheckBox x:Name="ChkBlockNvTelemetry" Content="NVIDIA telemetry" VerticalAlignment="Center" Margin="0,0,14,4" Visibility="Collapsed"
+                                          ToolTip="Block NVIDIA telemetry in games: blocks NVIDIA's telemetry library (NvTelemetryAPI64.dll and its bridge), which DLSS loads into your games. Only programs you start (games, launchers) are blocked; NVIDIA's own background services can still load it, because its LocalSystem Container service keeps crashing without it. DLSS keeps working. Close running games afterwards. The NVIDIA app and GeForce Experience need the library and won't open while it's blocked. Untick it to use them again: ZeroHook restarts NVIDIA's background service, so they open right away."/>
+                                <CheckBox x:Name="ChkBlockDeepDvc" Content="RTX Dynamic Vibrance" VerticalAlignment="Center" Margin="0,0,14,4" Visibility="Collapsed"
+                                          ToolTip="Block RTX Dynamic Vibrance: blocks NVIDIA's AI colour filter plugin (DeepDVC), which games load together with DLSS even when the effect is off: the copy your NVIDIA driver downloads and the sl.deepdvc.dll copies games ship. DLSS, Frame Generation and Reflex should keep working; RTX Dynamic Vibrance stops working in games. It also helps when Windows Errors shows games crashing in the plugin: a broken NVIDIA update of it can crash games that never use the effect. Restart the game afterwards. Using Steam's file verification may re-download a blocked .dll in the game folder; Block Everything and Auto-Run block it again. If a game shows an error or won't start, untick it."/>
+                                <CheckBox x:Name="ChkBlockAmdOverlay" Content="AMD overlay" VerticalAlignment="Center" Margin="0,0,14,4" Visibility="Collapsed"
+                                          ToolTip="Block AMD overlay: blocks AMD's overlay hook (amdihk64.dll / amdihk32.dll) so it can't load into your games, the same way ZeroHook blocks NVIDIA's capture DLL. AMD Software keeps running with its tuning and per-game settings; its in-game overlay, metrics overlay and recording stop working. Restart Windows afterwards. On by default on a PC whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, where your games run on that card. Not tested yet."/>
+                                <CheckBox x:Name="ChkBlockAmdSoftware" Content="AMD Software" VerticalAlignment="Center" Margin="0,0,14,4" Visibility="Collapsed"
+                                          ToolTip="Block AMD Software at startup: stops AMD Software (Adrenalin) starting with Windows, so its background programs (AMDRSServ.exe, amdow.exe) don't load AMD's overlay hook (amdihk64.dll) into your games. AMD's In-Game Overlay switch only hides the overlay. Also stops AMD Noise Suppression (microphone filter) starting with Windows and the CPU metrics task. Your graphics driver keeps working; AMD's metrics overlay, recording, Instant Replay and per-game controls work again once you open AMD Software yourself. If you undervolt or overclock your graphics card in AMD Software, leave this unticked: your tuning may not be applied at sign-in. Takes effect after a restart. On by default on a PC whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, where your games run on that card. Not tested yet."/>
+                                <CheckBox x:Name="ChkBlockAmdEvents" Content="AMD External Events" VerticalAlignment="Center" Margin="0,0,14,4" Visibility="Collapsed"
+                                          ToolTip="Block AMD External Events Utility: sets this service of AMD's display driver to Manual and stops it, with the client it starts in your account (atieclxx.exe), which reads your mouse input in the background. Shown only on a desktop whose only AMD graphics is the one built into the CPU, next to an NVIDIA or Intel card, while no screen is connected to the AMD graphics: your screens' FreeSync or G-SYNC is then run by that card. ZeroHook looks at your screens at every launch and sign-in, and sets the service back to Automatic as soon as one is connected to the AMD graphics, where FreeSync in borderless windowed games needs it. Never on laptops, handhelds or all-in-ones. Restart Windows afterwards. On by default where it's shown."/>
+                                <CheckBox x:Name="ChkBlockBonjour" Content="Bonjour" VerticalAlignment="Center" Margin="0,0,14,4" Visibility="Collapsed"
+                                          ToolTip="Block Bonjour: blocks Bonjour's network name lookup add-on (mdnsNSP.dll). Apple's Bonjour has Windows load it into every program that looks up a network name, your games included. It only answers names that end in .local, so it costs games nothing; tick this if you want it out of them anyway. iTunes, iCloud and Bonjour printing keep working, because they talk to the Bonjour service directly, and other programs look up .local names with Windows' own resolver. Restart your games afterwards. Shown only on PCs with Bonjour."/>
+                                <CheckBox x:Name="ChkBlockOfficePush" Content="Office push" VerticalAlignment="Center" Margin="0,0,14,4" Visibility="Collapsed"
+                                          ToolTip="Block Office background push: turns off Microsoft Office's Office Background Push Maintenance scheduled task (opushutil.exe), which runs at sign-in and daily to keep Office's push notification channel active. Word, Excel and PowerPoint keep working; Office and Outlook desktop push notifications (such as live document comments or alerts) may stop until you untick this. Shown only on PCs with Microsoft Office. Off by default."/>
+                            </WrapPanel>
+                        </DockPanel>
+                        <!-- Compact strip for dialog buttons below the checkboxes so the Block row uses the full window width -->
+                        <DockPanel Margin="2,6,0,0" LastChildFill="True">
+                            <TextBlock DockPanel.Dock="Left" Text="More:" Width="46" VerticalAlignment="Center" Margin="0,0,6,0" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
+                            <WrapPanel Orientation="Horizontal">
+                                <Button x:Name="BtnGameMode" Content="Game Mode list" Height="28" Padding="10,0" Margin="0,0,8,2" FontWeight="SemiBold" Foreground="#38BDF8"
+                                        ToolTip="Windows turns Game Mode on only for the games on its own list. This window shows which of your games are on it and adds the ones that aren't, one at a time or all at once, the same way as 'Remember this is a game' in Game Bar. Remove takes a game off again. Game Mode's own switch in Windows Settings isn't changed. Worth it most on a Ryzen 9 with two CCDs (7900X3D, 7950X3D, 9900X, 9950X, 9900X3D, 9950X3D, 9950X3D2, 7945HX3D), where AMD's driver keeps a game on one CCD only in Game Mode. On other CPUs the gain is small. Add games only, not tools or launchers."/>
+                                <Button x:Name="BtnGameLaunchers" Content="Game launchers: Off" Height="28" Padding="10,0" Margin="0,0,8,2" FontWeight="SemiBold" Foreground="#38BDF8"
+                                        ToolTip="Choose which game launchers (Steam, EA app, Epic, GOG Galaxy, Ubisoft Connect, Riot Client, Battle.net, Rockstar, Xbox app, Playnite, Discord) may not start with Windows. Games still open their launcher when you start them. With Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."/>
+                                <Button x:Name="BtnWindowsTweaks" Content="Windows tweaks: Off" Height="28" Padding="10,0" Margin="0,0,8,2" FontWeight="SemiBold" Foreground="#38BDF8"
+                                        ToolTip="Optional, reversible Windows tweaks (all off by default): Fault Tolerant Heap (FTH) off, Sleep Study diagnostics off, MMCSS CPU reserve (20% -> 10%), Windows Dynamic Lighting off, network adapter (NIC) power-saving off, USB Selective Suspend off (AC, desktops), PCIe ASPM off (AC, desktops), and SysMain off (SSDs only, mostly 8-16 GB RAM). Click to view explanations and choose any you want."/>
+                                <Button x:Name="BtnRgbProtector" Content="RGB protector: Off" Height="28" Padding="10,0" Margin="0,0,0,2" FontWeight="SemiBold" Foreground="#C084FC"
+                                        ToolTip="Experimental. Keeps your RGB lighting while your RGB apps stay blocked: about a minute after you sign in, Auto-Run starts your RGB apps (SignalRGB, Corsair iCUE, ASUS Armoury Crate / Aura, OpenRGB), lets them set your lighting, then closes them again. Click to turn it on, choose apps and test it."/>
+                            </WrapPanel>
+                        </DockPanel>
+                    </StackPanel>
 
                     <Border Grid.Row="2" Background="#1C1C21" BorderBrush="#2C2C33" BorderThickness="1" CornerRadius="10" Padding="12">
                         <Grid>
@@ -15325,6 +15839,8 @@ $ThemeResources
                             </Grid.RowDefinitions>
                             <DockPanel Grid.Row="0" Margin="0,0,0,10">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button x:Name="BtnRunningApps" Content="Running apps (0)" Foreground="#71717A" Margin="0,0,8,0"
+                                            ToolTip="Watched apps currently open (launchers, overlays, RGB, hardware monitors, Adobe helpers) with tips. ZeroHook never closes open apps on its own."/>
                                     <Button x:Name="BtnOverlayStatus" Content="Overlay status" Foreground="#38BDF8" Margin="0,0,8,0"
                                             ToolTip="See which overlay DLLs were found, blocked or not found for each app, and Xbox Game Bar's state: recording, running in the background and running now"/>
                                     <Button x:Name="BtnToggleTask" Content="Auto-Run: ?" Margin="0,0,14,0"
@@ -15381,6 +15897,8 @@ $ThemeResources
                                         ToolTip="Keep checking the target while you play: DLLs that load or unload are listed under WHILE WATCHING, with the time. The Game Mode card then also shows whether Windows turns Game Mode on while the game is in front. Click again to stop."/>
                                 <Button x:Name="BtnScanNowHooks" Content="Scan once" Margin="8,0,0,0" ToolTip="Check once which DLLs the target has loaded"/>
                                 <Button x:Name="BtnClearHookLog" Content="Clear Hook Log" Margin="8,0,0,0" ToolTip="Empty the hook log below"/>
+                                <Button x:Name="BtnCopyHookSummary" Content="Copy summary" Foreground="#38BDF8" Margin="8,0,0,0"
+                                        ToolTip="Copy a clean masked summary (game, graphics API, DLSS/FSR/Reflex, Game Mode, FTH, active hooks) to the clipboard"/>
                                 <Button x:Name="BtnHookExcludeDefender" Content="Defender Exclude..." Foreground="#4ADE80" Margin="8,0,0,0"
                                         ToolTip="Add the selected game's folder or executable to Windows Defender exclusions"/>
                                 <CheckBox x:Name="ChkAutoAttach" Content="Auto-attach to games" VerticalAlignment="Center" Margin="12,0,0,0"
@@ -15517,6 +16035,8 @@ $ThemeResources
                                 ToolTip="Read Windows Defender's exclusions and the detected games again"/>
                         <Button x:Name="BtnDefRemoveManaged" DockPanel.Dock="Right" Content="Remove ZeroHook Exclusions" Foreground="#F87171" BorderBrush="#7F1D1D" Height="34" Padding="12,4"
                                 ToolTip="Removes every Windows Defender exclusion that was added through ZeroHook. Exclusions you added yourself are left alone."/>
+                        <Button x:Name="BtnDefCleanStale" DockPanel.Dock="Right" Content="Clean up uninstalled" Foreground="#FACC15" Height="34" Padding="8,4" Margin="0,0,6,0"
+                                ToolTip="Find and remove ZeroHook Defender exclusions whose game folder or executable no longer exists on disk"/>
                         <Button x:Name="BtnDefRemoveSelected" DockPanel.Dock="Right" Content="Remove Selected..." Height="34" Padding="8,4" Margin="0,0,6,0"
                                 ToolTip="Choose which Windows Defender exclusions to remove"/>
                     </DockPanel>
@@ -15618,6 +16138,138 @@ $ThemeResources
                     </Grid>
                 </Grid>
             </TabItem>
+            <TabItem x:Name="TabPcDiagnostics" Header="PC Diagnostics">
+                <Grid Margin="0,12,0,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Grid.Row="0" Margin="0,0,0,10" LastChildFill="False">
+                        <Border DockPanel.Dock="Left" Background="#1C1C21" BorderBrush="#2C2C33" BorderThickness="1" CornerRadius="8" Padding="4">
+                            <StackPanel Orientation="Horizontal">
+                                <Button x:Name="BtnDiagTabHealth" Content="PC Health Check" Height="28" Padding="14,3" Margin="0,0,4,0"/>
+                                <Button x:Name="BtnDiagTabDpc" Content="DPC &amp; Latency Check" Height="28" Padding="14,3" Margin="0,0,4,0"/>
+                                <Button x:Name="BtnDiagTabMsi" Content="MSI Mode &amp; Interrupts" Height="28" Padding="14,3"/>
+                            </StackPanel>
+                        </Border>
+                        <TextBlock DockPanel.Dock="Right" Text="Read-only hardware &amp; OS checks - ZeroHook changes nothing here"
+                                   FontSize="11.5" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                    </DockPanel>
+
+                    <Grid Grid.Row="1">
+                        <!-- Sub-tab 1: Gaming PC Health Check -->
+                        <Grid x:Name="PnlDiagHealth" Visibility="Visible">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <Border Grid.Row="0" Background="#1C1C21" BorderBrush="#2C2C33" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,10">
+                                <DockPanel LastChildFill="True">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock x:Name="TxtHcCopyNote" Text="" FontSize="11.5" Foreground="#4ADE80" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <Button x:Name="BtnHcRefresh" Content="Refresh" Height="28" Padding="12,3"/>
+                                        <Button x:Name="BtnHcCopy" Content="Copy summary" Foreground="#38BDF8" Height="28" Padding="12,3" Margin="8,0,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock x:Name="TxtHcSummary" Text="Open PC Diagnostics to run check..." FontSize="13" FontWeight="SemiBold" Foreground="#E4E4E7"/>
+                                        <TextBlock Text="Checks RAM speed (XMP/EXPO), monitor Hz, Resizable BAR, HAGS, Windowed/VRR, Power Plan, Game Mode, Core isolation, FTH and WerSvc."
+                                                   FontSize="11.5" Foreground="{StaticResource Muted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                <UniformGrid x:Name="HcPanel" Columns="2" VerticalAlignment="Top"/>
+                            </ScrollViewer>
+                        </Grid>
+
+                        <!-- Sub-tab 2: DPC & Interrupt Latency Check -->
+                        <Grid x:Name="PnlDiagDpc" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <Border Grid.Row="0" Background="#1C1C21" BorderBrush="#2C2C33" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <DockPanel LastChildFill="True">
+                                        <Button x:Name="BtnDpcStart" DockPanel.Dock="Left" Content="Start check" Background="#15803D" BorderBrush="#16A34A" Height="30" Padding="16,4" FontWeight="SemiBold"/>
+                                        <TextBlock DockPanel.Dock="Left" Text="Duration:" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="14,0,6,0"/>
+                                        <ComboBox x:Name="CmbDpcSeconds" DockPanel.Dock="Left" Width="110" VerticalAlignment="Center"/>
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                            <Button x:Name="BtnDpcCopy" Content="Copy report" Foreground="#38BDF8" Height="30" Padding="12,4" IsEnabled="False"/>
+                                            <Button x:Name="BtnDpcSave" Content="Save report (.txt)..." Height="30" Padding="12,4" Margin="8,0,0,0" IsEnabled="False"/>
+                                            <Button x:Name="BtnDpcClear" Content="Clear" Height="30" Padding="12,4" Margin="8,0,0,0" IsEnabled="False"
+                                                    ToolTip="Clear the current latency report and reset the summary cards"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="TxtDpcStatus" Text="Ready. Leave your PC idle (hands off mouse/keyboard) for a clean baseline."
+                                                   FontSize="12" Foreground="#38BDF8" VerticalAlignment="Center" Margin="14,0,0,0" TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                    <ProgressBar x:Name="PrgDpc" Height="6" Margin="0,8,0,0" Minimum="0" Maximum="100" Value="0" Background="#26262C" Foreground="#38BDF8" BorderThickness="0" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Border>
+                            <Grid Grid.Row="1" Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="10"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="10"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Background="#1C1C21" BorderBrush="#2C2C33" BorderThickness="1" CornerRadius="8" Padding="12,8">
+                                    <StackPanel>
+                                        <TextBlock Text="TIMER JITTER (99% / WORST)" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
+                                        <TextBlock x:Name="TxtDpcCardTimer" Text="-" FontSize="15" FontWeight="Bold" Foreground="#FFFFFF" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="2" Background="#1C1C21" BorderBrush="#2C2C33" BorderThickness="1" CornerRadius="8" Padding="12,8">
+                                    <StackPanel>
+                                        <TextBlock Text="WORST DRIVER DPC / ISR" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
+                                        <TextBlock x:Name="TxtDpcCardDriver" Text="-" FontSize="15" FontWeight="Bold" Foreground="#FFFFFF" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="4" Background="#1C1C21" BorderBrush="#2C2C33" BorderThickness="1" CornerRadius="8" Padding="12,8">
+                                    <StackPanel>
+                                        <TextBlock Text="BUSIEST CPU (INTERRUPTS)" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource Muted}"/>
+                                        <TextBlock x:Name="TxtDpcCardCpu" Text="-" FontSize="15" FontWeight="Bold" Foreground="#FFFFFF" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                            <Border Grid.Row="2" Background="#1C1C21" BorderBrush="#2C2C33" BorderThickness="1" CornerRadius="8" Padding="10">
+                                <TextBox x:Name="TxtDpcOutput" Background="#101013" Foreground="#D4D4D8" BorderThickness="0"
+                                         FontFamily="Consolas" FontSize="12" IsReadOnly="True" AcceptsReturn="True"
+                                         VerticalContentAlignment="Top"
+                                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Padding="8"
+                                         Text="Click 'Start check' to measure timer wake-up latency, per-CPU interrupt/DPC balance, and per-driver DPC/ISR times using built-in Windows kernel tracing (logman / WPR - no third-party driver).&#13;&#10;&#13;&#10;How to test:&#13;&#10;  - For a clean baseline, leave your PC idle (do not move the mouse, browse, or open apps) while it measures.&#13;&#10;  - If you are hunting a stutter that only happens in-game, you can also run a second check with the game running.&#13;&#10;&#13;&#10;Microsoft driver guidelines:&#13;&#10;  - A single DPC should stay under 100 us (0.1 ms)&#13;&#10;  - A single ISR should stay under 25 us"/>
+                            </Border>
+                        </Grid>
+
+                        <!-- Sub-tab 3: MSI Mode & Interrupt Affinity -->
+                        <Grid x:Name="PnlDiagMsi" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <Border Grid.Row="0" Background="#1C1C21" BorderBrush="#2C2C33" BorderThickness="1" CornerRadius="8" Padding="12,8" Margin="0,0,0,10">
+                                <DockPanel LastChildFill="True">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock x:Name="TxtMsiNote" Text="" FontSize="11.5" Foreground="#4ADE80" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        <Button x:Name="BtnMsiRefresh" Content="Refresh" Height="28" Padding="12,3"/>
+                                        <Button x:Name="BtnMsiCopy" Content="Copy summary" Foreground="#38BDF8" Height="28" Padding="12,3" Margin="8,0,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock x:Name="TxtMsiSummary" Text="Reading PCI devices..." FontSize="13" FontWeight="SemiBold" Foreground="#E4E4E7"/>
+                                        <TextBlock Text="PCI GPU, network, storage, USB and audio controllers: Message-Signaled Interrupts (MSI) vs legacy shared line IRQs and CPU affinity policy."
+                                                   FontSize="11.5" Foreground="{StaticResource Muted}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                <StackPanel x:Name="MsiPanel" Grid.IsSharedSizeScope="True"/>
+                            </ScrollViewer>
+                        </Grid>
+                    </Grid>
+                </Grid>
+            </TabItem>
         </TabControl>
     </Grid>
 </Window>
@@ -15645,6 +16297,8 @@ $ImgHeaderLogo        = $Window.FindName("ImgHeaderLogo")
 $MainTabs             = $Window.FindName("MainTabs")
 $BtnDiagnostics       = $Window.FindName("BtnDiagnostics")
 $PopDiagnostics       = $Window.FindName("PopDiagnostics")
+$BtnDiagExportProfile = $Window.FindName("BtnDiagExportProfile")
+$BtnDiagImportProfile = $Window.FindName("BtnDiagImportProfile")
 $BtnSaveBugReport     = $Window.FindName("BtnSaveBugReport")
 $BtnOpenLogs          = $Window.FindName("BtnOpenLogs")
 $BtnWindowsErrors     = $Window.FindName("BtnWindowsErrors")
@@ -15657,6 +16311,7 @@ $ChkStartMenu         = $Window.FindName("ChkStartMenu")
 $BtnDebugMode         = $Window.FindName("BtnDebugMode")
 $BtnAboutInfo         = $Window.FindName("BtnAboutInfo")
 $BtnFpsCost           = $Window.FindName("BtnFpsCost")
+$BtnRunningApps       = $Window.FindName("BtnRunningApps")
 $BtnOverlayStatus     = $Window.FindName("BtnOverlayStatus")
 $BtnRefresh           = $Window.FindName("BtnRefresh")
 $CardTask             = $Window.FindName("CardTask")
@@ -15665,14 +16320,14 @@ $CardVulkan           = $Window.FindName("CardVulkan")
 $BtnReapplyVulkan     = $Window.FindName("BtnReapplyVulkan")
 $CardServices         = $Window.FindName("CardServices")
 $CardStartup          = $Window.FindName("CardStartup")
-$CardLaunchers        = $Window.FindName("CardLaunchers")
+$CardSettings         = $Window.FindName("CardSettings")
 
 $TxtCardTaskStatus    = $Window.FindName("TxtCardTaskStatus")
 $TxtCardDllStatus     = $Window.FindName("TxtCardDllStatus")
 $TxtCardVulkanStatus  = $Window.FindName("TxtCardVulkanStatus")
 $TxtCardSvcStatus     = $Window.FindName("TxtCardSvcStatus")
 $TxtCardStartupStatus = $Window.FindName("TxtCardStartupStatus")
-$TxtCardLauncherStatus= $Window.FindName("TxtCardLauncherStatus")
+$TxtCardSettingsStatus= $Window.FindName("TxtCardSettingsStatus")
 $TotalBar             = $Window.FindName("TotalBar")
 $TxtTotalStatus       = $Window.FindName("TxtTotalStatus")
 $TxtTotalParts        = $Window.FindName("TxtTotalParts")
@@ -15707,6 +16362,7 @@ $TxtCardDllSub        = $Window.FindName("TxtCardDllSub")
 $TxtCardVulkanSub     = $Window.FindName("TxtCardVulkanSub")
 $TxtCardSvcSub        = $Window.FindName("TxtCardSvcSub")
 $TxtCardStartupSub    = $Window.FindName("TxtCardStartupSub")
+$TxtCardSettingsSub   = $Window.FindName("TxtCardSettingsSub")
 $BtnGameLaunchers     = $Window.FindName("BtnGameLaunchers")
 $BtnWindowsTweaks     = $Window.FindName("BtnWindowsTweaks")
 $BtnRgbProtector      = $Window.FindName("BtnRgbProtector")
@@ -15724,6 +16380,7 @@ $BtnLockForeground    = $Window.FindName("BtnLockForeground")
 $BtnToggleLiveMonitor = $Window.FindName("BtnToggleLiveMonitor")
 $BtnScanNowHooks      = $Window.FindName("BtnScanNowHooks")
 $BtnClearHookLog      = $Window.FindName("BtnClearHookLog")
+$BtnCopyHookSummary   = $Window.FindName("BtnCopyHookSummary")
 $BtnHookExcludeDefender = $Window.FindName("BtnHookExcludeDefender")
 $ChkAutoAttach        = $Window.FindName("ChkAutoAttach")
 $CmbPollInterval      = $Window.FindName("CmbPollInterval")
@@ -15748,6 +16405,7 @@ $ChkDefAlsoExcludeFile = $Window.FindName("ChkDefAlsoExcludeFile")
 $ChkDefRemoveOnRestore = $Window.FindName("ChkDefRemoveOnRestore")
 $ChkDefFolderAlsoExes = $Window.FindName("ChkDefFolderAlsoExes")
 $BtnDefRemoveManaged   = $Window.FindName("BtnDefRemoveManaged")
+$BtnDefCleanStale      = $Window.FindName("BtnDefCleanStale")
 $BtnDefRemoveSelected  = $Window.FindName("BtnDefRemoveSelected")
 $BtnDefRefresh         = $Window.FindName("BtnDefRefresh")
 $DefBanner             = $Window.FindName("DefBanner")
@@ -15766,6 +16424,45 @@ $TxtDefActiveSearchHint= $Window.FindName("TxtDefActiveSearchHint")
 $CmbDefActiveFilter    = $Window.FindName("CmbDefActiveFilter")
 $DefActivePanel        = $Window.FindName("DefActivePanel")
 $TabDefender           = $Window.FindName("TabDefender")
+$TabPcDiagnostics      = $Window.FindName("TabPcDiagnostics")
+$BtnDiagTabHealth      = $Window.FindName("BtnDiagTabHealth")
+$BtnDiagTabDpc         = $Window.FindName("BtnDiagTabDpc")
+$BtnDiagTabMsi         = $Window.FindName("BtnDiagTabMsi")
+$PnlDiagHealth         = $Window.FindName("PnlDiagHealth")
+$PnlDiagDpc            = $Window.FindName("PnlDiagDpc")
+$PnlDiagMsi            = $Window.FindName("PnlDiagMsi")
+$TxtHcSummary          = $Window.FindName("TxtHcSummary")
+$HcPanel               = $Window.FindName("HcPanel")
+$BtnHcRefresh          = $Window.FindName("BtnHcRefresh")
+$BtnHcCopy             = $Window.FindName("BtnHcCopy")
+$TxtHcCopyNote         = $Window.FindName("TxtHcCopyNote")
+$BtnDpcStart           = $Window.FindName("BtnDpcStart")
+$CmbDpcSeconds         = $Window.FindName("CmbDpcSeconds")
+$TxtDpcStatus          = $Window.FindName("TxtDpcStatus")
+$PrgDpc                = $Window.FindName("PrgDpc")
+$TxtDpcCardTimer       = $Window.FindName("TxtDpcCardTimer")
+$TxtDpcCardDriver      = $Window.FindName("TxtDpcCardDriver")
+$TxtDpcCardCpu         = $Window.FindName("TxtDpcCardCpu")
+$TxtDpcOutput          = $Window.FindName("TxtDpcOutput")
+$BtnDpcCopy            = $Window.FindName("BtnDpcCopy")
+$BtnDpcSave            = $Window.FindName("BtnDpcSave")
+$BtnDpcClear           = $Window.FindName("BtnDpcClear")
+$TxtMsiSummary         = $Window.FindName("TxtMsiSummary")
+$MsiPanel              = $Window.FindName("MsiPanel")
+$BtnMsiRefresh         = $Window.FindName("BtnMsiRefresh")
+$BtnMsiCopy            = $Window.FindName("BtnMsiCopy")
+$TxtMsiNote            = $Window.FindName("TxtMsiNote")
+
+$Script:PcHealthTabLoaded = $false
+$Script:PcHealthItems     = @()
+$Script:MsiTabLoaded      = $false
+$Script:MsiDevices        = @()
+$Script:PcDiagActiveSubTab = "Health"
+$Script:DpcPollTimer      = $null
+$Script:DpcCtx            = @{
+    Running = $false; TraceTool = ""; EtlPath = ""; WprpPath = ""; Seconds = 15
+    StartUtc = [DateTime]::MinValue; SnapA = $null; ReportText = ""
+}
 
 $Script:DefenderTabLoaded = $false
 # The last message of the tab's message bar as it was given, to write it again when the user name is shown or hidden
@@ -16024,6 +16721,7 @@ function Add-HookTimeline {
 # One line explaining the colours, under the target's header
 function Add-HookLegend {
     $para = New-Object System.Windows.Documents.Paragraph
+    $para.Margin = [System.Windows.Thickness]::new(0, 0, 0, 8)
     $parts = @(
         @("  Colours: ", $BrushMuted), @("red", $BrushRed), @(" = overlay or capture, ", $BrushMuted),
         @("yellow", $BrushYellow), @(" = mod or third-party DLL, ", $BrushMuted),
@@ -17245,6 +17943,17 @@ function Render-HookLogFromState {
         if ($noun -eq "game") { Write-SteamFossilizeEnvHookLog -Snapshot $snap -Target $target -Prefix "  " }
         Add-HookGameModeLine -Target $target
         Add-HookFthLine -Target $target
+        if ($snap.PSObject.Properties['Graphics'] -and $snap.Graphics -and $snap.Graphics.Summary) {
+            $gLines = if ($snap.Graphics.PSObject.Properties['DisplayLines'] -and @($snap.Graphics.DisplayLines).Count -gt 0) { @($snap.Graphics.DisplayLines) } else { @($snap.Graphics.Summary) }
+            for ($gi = 0; $gi -lt $gLines.Count; $gi++) {
+                if ($gi -eq 0) {
+                    Add-HookLog -Badge "  [GRAPHICS]  " -Message $gLines[$gi] -BadgeColor "Cyan" -MsgColor "Gray" -SkipDiagLog -NoScroll
+                } else {
+                    $cColor = if ($gLines[$gi] -like "NVIDIA driver override*") { "Muted" } else { "Gray" }
+                    Add-HookLog -Message ("              " + $gLines[$gi]) -MsgColor $cColor -SkipDiagLog -NoScroll
+                }
+            }
+        }
 
         foreach ($sec in $HookLogSections) {
             $secFindings = @($snap.Findings | Where-Object { (Get-HookFindingOrigin $_) -eq $sec.Origin })
@@ -17771,8 +18480,11 @@ function Invoke-HookMonitorStep {
         Write-DiagnosticLog -Level "INFO" -Source "LIVEHOOK" -Message "Baseline for $($target.Name) (PID $($target.Id), $($snap.Bitness), $($snap.ModuleMethod)): $($snap.TotalModuleCount) modules, $(Format-HookGroupSummary $snap), taken $($Script:HookBaseline.SinceStart) after game start. Anti-cheat: $(Format-AntiCheatText $snap.AntiCheat)"
     }
 
-    $liveEvents = if ($Script:ModuleEventPid -eq $target.Id) { " | live load events" } else { "" }
-    $TxtLiveHookStatus.Text = "MONITORING: $($target.Name) (PID $($target.Id), $($snap.Bitness)) | $(Format-HookGroupSummary $snap)$liveEvents"
+    $liveEvents = if ($Script:ModuleEventPid -eq $target.Id) { " | live events" } else { "" }
+    $modeLabel = if ($HookTimer -and $HookTimer.IsEnabled) { "WATCHING" } else { "SCANNED" }
+    $groupSummary = Format-HookGroupSummary $snap
+    $TxtLiveHookStatus.Text = "${modeLabel}: $groupSummary$liveEvents"
+    $TxtLiveHookStatus.ToolTip = "${modeLabel}: $($target.Name) (PID $($target.Id), $($snap.Bitness)) | $groupSummary$liveEvents"
     $TxtLiveHookStatus.Foreground = $BrushGreen
 
     $currentHookKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
@@ -18036,6 +18748,7 @@ function Get-LiveHookReportLines {
     [void]$lines.Add("Target: $($sum.Target) | $($snap.Bitness) | Method: $($snap.ModuleMethod) | State: $($snap.State) | Modules: $($snap.TotalModuleCount) | Live events: $(if ($Script:ModuleEventPid) { 'on' } else { 'off' })")
     $ac = Format-AntiCheatText $snap.AntiCheat
     if ($ac) { [void]$lines.Add("Anti-cheat: $ac") }
+    if ($snap.PSObject.Properties['Graphics'] -and $snap.Graphics -and $snap.Graphics.Summary) { [void]$lines.Add("Graphics: $($snap.Graphics.Summary)") }
     if ($snap.Message) { [void]$lines.Add("Message: $($snap.Message)") }
     if ($Script:HookBaseline) { [void]$lines.Add("Baseline taken $($Script:HookBaseline.SinceStart) after game start") }
     [void]$lines.Add("Loaded but blocked on disk: $($sum.LoadedButBlocked) | Loaded and not blocked: $($sum.NotBlocked)")
@@ -18060,6 +18773,73 @@ function Get-LiveHookReportLines {
         }
     }
     return $lines.ToArray()
+}
+
+# Copies a compact, username-masked Live DLL Hooks summary to the clipboard for Discord / troubleshooting.
+function Invoke-CopyLiveHookSummary {
+    $snap = $Script:LastHookSnapshot
+    $target = $Script:LastHookTargetInfo
+    if (-not $snap -or -not $target) {
+        $TxtLiveHookStatus.Text = "NOTHING TO COPY - Click Scan once or Start watching first"
+        $TxtLiveHookStatus.Foreground = $BrushYellow
+        return
+    }
+    $lines = [System.Collections.Generic.List[string]]::new()
+    [void]$lines.Add("ZeroHook v$AppDisplayVersion - Live DLL Hooks summary")
+    [void]$lines.Add("Target: $($target.Name) (PID $($target.Id), $($snap.Bitness)) | Modules: $($snap.TotalModuleCount) | State: $($snap.State)")
+    if ($target.Path) { [void]$lines.Add("Path: $(Hide-Username $target.Path)") }
+    if ($snap.PSObject.Properties['Graphics'] -and $snap.Graphics -and $snap.Graphics.Summary) {
+        [void]$lines.Add("Graphics: $($snap.Graphics.Summary)")
+    }
+    $ac = Format-AntiCheatText $snap.AntiCheat
+    if ($ac) { [void]$lines.Add("Anti-cheat: $ac") }
+    $gmView = Get-HookGameModeView
+    if ($gmView -and $gmView.Value -and $gmView.Value -ne "-") {
+        [void]$lines.Add("Game Mode: $($gmView.Value)")
+    }
+    try {
+        $fth = Get-FthStatusInfo
+        if ($fth.Supported -and $fth.Readable -and @($fth.Entries).Count -gt 0) {
+            $tPath = "$($target.Path)".Trim()
+            $tExe = if ($tPath) { [System.IO.Path]::GetFileName($tPath) } else { "$($target.Name).exe" }
+            $fthHit = @($fth.Entries | Where-Object { ($tPath -and $_.Path -ieq $tPath) -or (-not $tPath -and $_.ExeName -ieq $tExe) }).Count -gt 0
+            if ($fthHit) { [void]$lines.Add("FTH: ACTIVE (Fault Tolerant Heap enabled for this process)") }
+        }
+    } catch { }
+    [void]$lines.Add("Background recording: $($TxtHookCaptureState.Text)")
+    $ovFindings = @($snap.Findings | Where-Object { (Get-HookFindingOrigin $_) -eq "Overlay" })
+    $modFindings = @($snap.Findings | Where-Object { (Get-HookFindingOrigin $_) -eq "Mod" })
+    if ($snap.State -eq "INCONCLUSIVE") {
+        [void]$lines.Add("Hooks: Unavailable ($($snap.Message))")
+    } elseif ($ovFindings.Count -eq 0 -and $modFindings.Count -eq 0) {
+        [void]$lines.Add("Hooks: None (clean)")
+    } else {
+        if ($ovFindings.Count -gt 0) {
+            [void]$lines.Add("Overlays ($($ovFindings.Count)):")
+            foreach ($f in $ovFindings) {
+                $mods = @($f.Modules | ForEach-Object {
+                    $st = Get-HookDiskState -Path $_.Path -CategoryId $f.Id
+                    "$($_.Name)$(if ($st) { " [$st]" })"
+                })
+                [void]$lines.Add("  - $($f.Label): $(if ($mods.Count -gt 0) { $mods -join ', ' } else { $f.Scope })")
+            }
+        }
+        if ($modFindings.Count -gt 0) {
+            [void]$lines.Add("Mods / Third-party ($($modFindings.Count)):")
+            foreach ($f in $modFindings) {
+                $mods = @($f.Modules | ForEach-Object { $_.Name })
+                [void]$lines.Add("  - $($f.Label): $($mods -join ', ')")
+            }
+        }
+    }
+    try {
+        [System.Windows.Clipboard]::SetText(($lines -join "`r`n"))
+        $TxtLiveHookStatus.Text = "COPIED SUMMARY TO CLIPBOARD ($($target.Name))"
+        $TxtLiveHookStatus.Foreground = $BrushGreen
+        Write-DiagnosticLog -Level "INFO" -Source "LIVEHOOK" -Message "Copied Live DLL Hooks summary for $($target.Name) to clipboard."
+    } catch {
+        [void](Show-ZeroHookMessage -Title "Copy summary" -Kind Error -Heading "Could not copy to clipboard" -Text "$($_.Exception.Message)")
+    }
 }
 
 $HookTimer = New-Object System.Windows.Threading.DispatcherTimer
@@ -18294,20 +19074,21 @@ $ThemeResources
         "2. Auto-Run turns on with it. About a minute after every sign-in it blocks again whatever an update or Steam turned back on.",
         "3. Restart Windows, then check that your RGB lighting, mouse and keyboard software and controllers still work.",
         "4. Something stopped working? Restore Selected... brings back just that item; add it to the Exclusions List so it stays. Restore Everything undoes it all.",
-        "Using RGB lighting? Turn on RGB protector (right end of the Block row): your RGB app sets the lighting at sign-in and closes again, so it isn't polling your hardware while you play, which helps 1% lows.",
+        "Using RGB lighting? Turn on RGB protector (in the More row below the Block checkboxes): your RGB app sets the lighting at sign-in and closes again, so it isn't polling your hardware while you play, which helps 1% lows.",
         "Once it's set up, you can close ZeroHook: it doesn't need to run in the background. Auto-Run does its work at sign-in, and with Install updates automatically ticked it also updates ZeroHook and applies new blocks.",
         "Prefer a lighter touch? Block Overlay Hooks Only blocks just overlays, Vulkan layers and Game Bar recording, and leaves services, startup apps and tasks alone, and so does the Auto-Run it turns on."
     )
     Add-GuideTerms $how "The main window" @(
         "Total line:", "everything ZeroHook blocks on this PC as one number, split into hooks, Vulkan layers, services, startup apps and tasks, and Windows and browser settings. Kept items and unticked options aren't counted.",
-        "Status cards:", "Auto-Run, overlay hooks, Vulkan layers, services, startup apps and tasks, and what's running in the background. Click the Auto-Run card for the task's details. Reapply on the Vulkan card turns Steam's layers off again right away.",
+        "Status cards:", "Auto-Run, overlay hooks, Vulkan layers, services, startup apps and tasks, and Windows and browser settings. Click a card to filter the log to its items (the Auto-Run card shows the task's details). Reapply on the Vulkan card turns Steam's layers off again right away.",
         "Block Everything:", "blocks every listed item that isn't on your Exclusions List, plus what the ticked options cover.",
         "Block Selected...:", "blocks only the items you tick, out of the ones that are still active, with the same quick selects. Items on your Exclusions List and the items of options you haven't ticked aren't listed. It doesn't turn Auto-Run on; if Auto-Run is on, it re-applies your last Block Everything or Block Overlay Hooks Only at the next sign-in anyway.",
         "Exclusions List...:", "items ZeroHook never blocks. What you already excluded is listed first, under ALREADY EXCLUDED. Keeping an app's startup entry also keeps its services, so the app doesn't ask for admin rights at every start, and keeping RivaTuner's (RTSS) hook DLLs keeps its start with Windows. Quick selects tick whole groups, such as RGB & peripherals, controllers or recording & streaming, and show how many items each covers.",
         "Restore Selected...:", "puts back only the items you tick, the way they were before ZeroHook, with the same quick selects. Auto-Run blocks them again unless they're on the Exclusions List.",
         "Restore Everything:", "puts everything ZeroHook blocked back the way it was before and turns Auto-Run off. What was already off before ZeroHook stays off, unless you tick the box in its window.",
-        "Block row:", "the options. Each one applies as soon as you tick or untick it; the Options tab explains them. Game Mode list, Game launchers, Windows tweaks and RGB protector, at the right, open their own windows.",
+        "Block row:", "the options. Each one applies as soon as you tick or untick it; the Options tab explains them. Game Mode list, Game launchers, Windows tweaks and RGB protector sit in the More row right underneath and open their own windows.",
         "Activity log:", "what ZeroHook found and its state, grouped by app. Click [+] to open a group. App filter shows one app, Reset View shows everything again, and Full Rescan scans everything, your games included.",
+        "Running apps:", "next to Overlay status above the activity log. Lists watched apps that are open right now (launchers, overlays, RGB, hardware monitors, Adobe helpers) with tips; ZeroHook never closes open apps on its own. Turns yellow only when an active warning needs attention (such as Afterburner GPU Power percent polling, two hardware monitors running together, or RTSS running while its hooks are blocked).",
         "Overlay status:", "per app, which overlay DLLs were found, blocked or not found, and Xbox Game Bar: its recording, whether it may run in the background, and whether it runs now.",
         "Auto-Run:", "turns the sign-in task on or off. It runs once, about a minute after you sign in, and then exits. It re-applies the Block you used last: everything after Block Everything, only the overlay hooks after Block Overlay Hooks Only. Each Windows account that uses ZeroHook has its own."
     )
@@ -18348,7 +19129,7 @@ $ThemeResources
         "Keep in mind:", "chat and Office keep working. If the Claude or ChatGPT app's local agent workspace or sandbox stops working, untick this."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "AI"))
     Add-GuideTerms $opt "Telemetry (on by default)" @(
-        "Turns off:", "things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry tasks and opt-outs, HP Insights Analytics, Canon's printer Extended Survey Program, Autodesk's crash reporter, Lenovo's Universal Device Client (set to Manual), the AMD User Experience Program, AppsFlyer tracking IDs, and Windows' own feedback, CEIP, FeatureConfig UsageDataReporting, MRT, PerfTrack, Application Impact Telemetry (AIT), AppCompat inventory and tips tasks.",
+        "Turns off:", "things that only send usage data: Firefox's Default Browser Agent, Chrome's usage metrics helper, Office and NVIDIA telemetry tasks and opt-outs, HP Insights Analytics, Canon's printer Extended Survey Program, Autodesk's crash reporter, Lenovo's Universal Device Client (set to Manual), the AMD User Experience Program, AppsFlyer tracking IDs, and Windows' own feedback, CEIP, FeatureConfig usage telemetry (UsageDataReporting, GovernedFeatureUsageProcessing, UsageDataFlushing, UsageDataReceiver), SustainabilityTelemetry, MRT, PerfTrack, Application Impact Telemetry (AIT), AppCompat inventory and tips tasks.",
         "For your account:", "suggested Store apps that Windows installs by itself, Start, Settings and lock-screen suggestions, and the 'Let's finish setting up your device' and welcome screens after updates.",
         "Good to know:", "Windows turns its tips task (SoftLandingCreativeManagementTask) back on at every sign-in. ZeroHook and Auto-Run turn it off again, and the log shows it in grey as WINDOWS TURNS THIS BACK ON. Nothing else changes."
     ) -Pill (New-GuideStatePill (Get-OptionalCategoryEnabled "TELEMETRY"))
@@ -18423,8 +19204,8 @@ $ThemeResources
         "Keep in mind:", "games still open their launcher when you start them, and you can open any launcher yourself. With Auto-Run on, Steam, Epic, GOG Galaxy and Discord overlay and Vulkan layer blocks are still re-applied 20 seconds after they start."
     ) -Pill (New-GuideStatePill (@(Get-BlockedGameLaunchers).Count -gt 0))
     Add-GuideTerms $opt "Windows tweaks (none by default)" @(
-        "What it holds:", "six optional, 100% reversible Windows tweaks in the Windows tweaks button at the right of the Block row: Fault Tolerant Heap (FTH) off (x64), Sleep Study and Power Efficiency Diagnostics off, MMCSS background CPU reserve (20% -> 10%), Windows 11 Dynamic Lighting off, PCI network adapter (NIC) power-saving off, and SysMain (SuperFetch) service off (SSDs only; mostly 8-16 GB RAM).",
-        "How Restore works:", "every item's original value (including each PCI network adapter's individual power-saving properties) is recorded before changing, so unticking or Restore Everything puts everything back cleanly without resetting Windows networking."
+        "What it holds:", "eight optional, 100% reversible Windows tweaks in the Windows tweaks button below the Block row: Fault Tolerant Heap (FTH) off (x64), Sleep Study and Power Efficiency Diagnostics off, MMCSS background CPU reserve (20% -> 10%), Windows 11 Dynamic Lighting off, PCI network adapter (NIC) power-saving off, USB Selective Suspend off (AC power, desktops only), PCIe Link State Power Management (ASPM) off (AC power, desktops only), and SysMain (SuperFetch) service off (SSDs only; mostly 8-16 GB RAM).",
+        "How Restore works:", "every item's original value (including each PCI network adapter's individual power-saving properties and your active power plan's AC indexes) is recorded before changing, so unticking or Restore Everything puts everything back cleanly without resetting Windows networking or power plans."
     ) -Pill (New-GuideStatePill (@(Get-EnabledWindowsTweaks).Count -gt 0))
     Add-GuideTerms $opt "Game Mode list (nothing added by default)" @(
         "What it does:", "Windows turns Game Mode on only for the games on its own list. The window shows which of your detected games are on it, and Add puts a game Windows doesn't recognise on the list, the same way as 'Remember this is a game' in Game Bar. Click the Game Mode list button at the right of the options.",
@@ -18453,7 +19234,7 @@ $ThemeResources
 
     # --- Tabs & tools ---
     $tools = $InfoWin.FindName("ToolsPanel")
-    Add-GuideIntro $tools "The other two tabs of the main window, and the tools at the top of it."
+    Add-GuideIntro $tools "The other three tabs of the main window, and the tools at the top of it."
     Add-GuideCard $tools "Live DLL Hooks: see what is loaded in a game" @(
         "1. Choose a running game or program, or click Pick game window (3s) and switch to the game. Tick Auto-attach to games to start watching by itself whenever a game opens. 32-bit and 64-bit both work.",
         "2. Scan once checks one time. Start watching keeps checking while you play and lists DLLs that load or unload under WHILE WATCHING, with the time, even ones that load and unload quickly.",
@@ -18481,6 +19262,12 @@ $ThemeResources
         "Know the cost: Defender doesn't check files in an excluded folder, so a virus there isn't caught, mods and downloads included. Only exclude games you trust and play now, and remove a game's exclusion when you stop playing it.",
         "Restore Everything leaves these exclusions alone, unless you tick 'Restore Everything also removes the exclusions ZeroHook added' on the tab."
     )
+    Add-GuideCard $tools "PC Diagnostics (read-only checks)" @(
+        "Read-only hardware and Windows checks in one tab; ZeroHook changes nothing here.",
+        "PC Health Check: checks 10 common gaming PC settings at a glance - RAM speed (XMP/EXPO) and channel layout, each monitor's refresh rate against its max Hz, Resizable BAR (ReBAR / SAM), Hardware Accelerated GPU Scheduling (HAGS), Windowed games optimizations and VRR, active Power Plan plus USB Selective Suspend and PCIe ASPM, Windows Game Mode, Core isolation (VBS / Memory integrity), Fault Tolerant Heap (FTH), and Windows Error Reporting (WerSvc).",
+        "DPC & Latency Check: measures timer wake-up jitter, per-CPU interrupt/DPC load and per-driver DPC/ISR times for 15, 30 or 60 seconds using Windows' built-in kernel tracer (WPR / logman, no third-party driver), comparing drivers against Microsoft's guidelines (100 us DPC, 25 us ISR). Leave your PC idle while the check runs so mouse movement or open apps don't skew the results. Includes Copy, Save (.txt) and Clear buttons.",
+        "MSI Mode & Interrupts: lists PCI GPU, network, storage, USB and audio controllers, showing whether each uses Message-Signaled Interrupts (MSI) or legacy shared line IRQs and its CPU interrupt affinity policy."
+    )
     Add-GuideCard $tools "Windows Errors" @(
         "Crashes, freezes, graphics driver resets, blue screens, bad shutdowns, hardware errors, low memory, drive errors, CPU slowdowns from power or heat limits, and Windows services that crashed or stopped with an error, recorded by Windows and explained in plain words.",
         "Repeats of the same problem are grouped with how many times it happened, and each crash shows how long the program had been running, so a crash at launch stands out from one after hours of play.",
@@ -18499,6 +19286,7 @@ $ThemeResources
         "Save Report:", "writes a bug report file for GS, with user and computer names masked. Besides the log it has your options, your PC's main parts and antivirus, Windows Defender's status and the exclusions added through ZeroHook, the changes ZeroHook made, recent errors grouped by how often they happened, and your last clicks. Attach the file in Discord or email; a pasted report is usually too long for one message.",
         "Open Logs:", "opens the folder with ZeroHook's logs.",
         "Debug Mode:", "detailed logging for $DebugModeHours hours, including the Auto-Run task at the next sign-in, then it switches itself off. Turn it on, reproduce the problem, then click Save Report. The Diagnostics button is yellow while it is on.",
+        "Export Profile... / Import Profile...:", "under PROFILE BACKUP in the Diagnostics menu. Saves or loads your ZeroHook options, Windows tweaks, Game launchers, RGB protector choices and Exclusions List as a portable JSON file (user profile paths are normalized to %USERPROFILE% so it is safe to move to another PC). Importing loads your choices without running Block Everything until you click it.",
         "Your user name:", "on screen, ZeroHook shows %USERNAME% in place of your Windows user name. Click it in the activity log, the Live DLL Hooks log or a list on the Defender Exclusions tab to see the real name and paths, and click again to hide them. It's hidden again every time ZeroHook starts, and the log file, reports and scans always hide it."
     )
     Add-GuideCard $tools "Updates and patch notes" @(
@@ -22537,6 +23325,1995 @@ $ThemeResources
     [void]$costWin.ShowDialog()
 }
 
+# --- GAMING PC HEALTH CHECK (READ-ONLY) ---
+# Compiled lazily only when the user opens PC Health Check, so normal startup never runs csc.exe.
+function Ensure-DisplayRefreshNative {
+    if ('ZeroHook.DisplayRefreshNative' -as [type]) { return }
+    $code = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+namespace ZeroHook
+{
+    public sealed class DisplayModeInfo
+    {
+        public string DeviceName;
+        public string MonitorName;
+        public bool IsPrimary;
+        public int Width;
+        public int Height;
+        public int CurrentHz;
+        public int MaxHzAtRes;
+    }
+
+    public sealed class GpuHagsInfo
+    {
+        public string AdapterName;
+        public bool IsSoftware;
+        public bool HwSchSupported;
+        public bool HwSchEnabled;
+        public bool HwSchEnabledByDefault;
+    }
+
+    public sealed class PciGpuBarInfo
+    {
+        public string Name;
+        public string PnpDeviceId;
+        public string PdoName;
+        public double MaxBarMb;
+        public bool ResourceFound;
+    }
+
+    public static class DisplayRefreshNative
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DISPLAY_DEVICE
+        {
+            public int cb;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+            public int StateFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DEVMODE
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public short dmSpecVersion;
+            public short dmDriverVersion;
+            public short dmSize;
+            public short dmDriverExtra;
+            public int dmFields;
+            public int dmPositionX;
+            public int dmPositionY;
+            public int dmDisplayOrientation;
+            public int dmDisplayFixedOutput;
+            public short dmColor;
+            public short dmDuplex;
+            public short dmYResolution;
+            public short dmTTOption;
+            public short dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public short dmLogPixels;
+            public int dmBitsPerPel;
+            public int dmPelsWidth;
+            public int dmPelsHeight;
+            public int dmDisplayFlags;
+            public int dmDisplayFrequency;
+            public int dmICMMethod;
+            public int dmICMIntent;
+            public int dmMediaType;
+            public int dmDitherType;
+            public int dmReserved1;
+            public int dmReserved2;
+            public int dmPanningWidth;
+            public int dmPanningHeight;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern bool EnumDisplayDevices(string lpDevice, uint iDevNum, ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern bool EnumDisplaySettings(string lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode);
+
+        public static DisplayModeInfo[] GetDisplays()
+        {
+            List<DisplayModeInfo> list = new List<DisplayModeInfo>();
+            for (uint i = 0; i < 32; i++)
+            {
+                DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
+                dd.cb = Marshal.SizeOf(dd);
+                if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
+                if ((dd.StateFlags & 0x1) == 0) continue; // DISPLAY_DEVICE_ATTACHED_TO_DESKTOP
+                DEVMODE cur = new DEVMODE();
+                cur.dmSize = (short)Marshal.SizeOf(cur);
+                if (!EnumDisplaySettings(dd.DeviceName, -1, ref cur)) continue; // ENUM_CURRENT_SETTINGS
+                int maxHz = cur.dmDisplayFrequency;
+                DEVMODE mode = new DEVMODE();
+                mode.dmSize = (short)Marshal.SizeOf(mode);
+                for (int m = 0; m < 4096; m++)
+                {
+                    if (!EnumDisplaySettings(dd.DeviceName, m, ref mode)) break;
+                    if (mode.dmPelsWidth == cur.dmPelsWidth && mode.dmPelsHeight == cur.dmPelsHeight && mode.dmDisplayFrequency > maxHz)
+                        maxHz = mode.dmDisplayFrequency;
+                }
+                string monName = dd.DeviceString;
+                DISPLAY_DEVICE mon = new DISPLAY_DEVICE();
+                mon.cb = Marshal.SizeOf(mon);
+                if (EnumDisplayDevices(dd.DeviceName, 0, ref mon, 0) && !string.IsNullOrEmpty(mon.DeviceString))
+                    monName = mon.DeviceString;
+                DisplayModeInfo info = new DisplayModeInfo();
+                info.DeviceName = dd.DeviceName;
+                info.MonitorName = monName;
+                info.IsPrimary = (dd.StateFlags & 0x4) != 0;
+                info.Width = cur.dmPelsWidth;
+                info.Height = cur.dmPelsHeight;
+                info.CurrentHz = cur.dmDisplayFrequency;
+                info.MaxHzAtRes = maxHz;
+                list.Add(info);
+            }
+            return list.ToArray();
+        }
+
+        // --- Live HAGS status via D3DKMT (dxgkrnl.sys KMTQAITYPE_WDDM_2_7_CAPS) ---
+        [StructLayout(LayoutKind.Sequential)]
+        struct D3DKMT_LUID { public uint LowPart; public int HighPart; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct D3DKMT_ADAPTERINFO
+        {
+            public uint hAdapter;
+            public D3DKMT_LUID AdapterLuid;
+            public uint NumOfSources;
+            public int bPresentMoveRegionsPreferred;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct D3DKMT_ENUMADAPTERS2
+        {
+            public uint NumAdapters;
+            public IntPtr pAdapters;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct D3DKMT_QUERYADAPTERINFO
+        {
+            public uint hAdapter;
+            public uint Type;
+            public IntPtr pPrivateDriverData;
+            public uint PrivateDriverDataSize;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct D3DKMT_CLOSEADAPTER { public uint hAdapter; }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct D3DKMT_ADAPTERREGISTRYINFO
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string AdapterString;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string BiosString;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string DacType;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string ChipType;
+        }
+
+        [DllImport("gdi32.dll")] static extern int D3DKMTEnumAdapters2(ref D3DKMT_ENUMADAPTERS2 arg);
+        [DllImport("gdi32.dll")] static extern int D3DKMTQueryAdapterInfo(ref D3DKMT_QUERYADAPTERINFO arg);
+        [DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(ref D3DKMT_CLOSEADAPTER arg);
+
+        public static GpuHagsInfo[] GetGpuHags()
+        {
+            List<GpuHagsInfo> list = new List<GpuHagsInfo>();
+            D3DKMT_ENUMADAPTERS2 ea = new D3DKMT_ENUMADAPTERS2();
+            if (D3DKMTEnumAdapters2(ref ea) != 0 || ea.NumAdapters == 0) return list.ToArray();
+            if (ea.NumAdapters > 128) ea.NumAdapters = 128;
+            int sz = Marshal.SizeOf(typeof(D3DKMT_ADAPTERINFO));
+            ea.pAdapters = Marshal.AllocHGlobal(sz * (int)ea.NumAdapters);
+            try
+            {
+                if (D3DKMTEnumAdapters2(ref ea) != 0) return list.ToArray();
+                int regSz = Marshal.SizeOf(typeof(D3DKMT_ADAPTERREGISTRYINFO));
+                IntPtr p4 = Marshal.AllocHGlobal(4);
+                IntPtr pReg = Marshal.AllocHGlobal(regSz);
+                try
+                {
+                    for (uint i = 0; i < ea.NumAdapters; i++)
+                    {
+                        D3DKMT_ADAPTERINFO ai = (D3DKMT_ADAPTERINFO)Marshal.PtrToStructure(IntPtr.Add(ea.pAdapters, (int)i * sz), typeof(D3DKMT_ADAPTERINFO));
+                        try
+                        {
+                            Marshal.WriteInt32(p4, 0);
+                            D3DKMT_QUERYADAPTERINFO qType = new D3DKMT_QUERYADAPTERINFO { hAdapter = ai.hAdapter, Type = 15, pPrivateDriverData = p4, PrivateDriverDataSize = 4 };
+                            bool isSw = false;
+                            if (D3DKMTQueryAdapterInfo(ref qType) == 0)
+                            {
+                                uint aType = (uint)Marshal.ReadInt32(p4);
+                                isSw = (aType & 4u) != 0; // SoftwareDevice
+                            }
+
+                            string name = "";
+                            D3DKMT_QUERYADAPTERINFO qReg = new D3DKMT_QUERYADAPTERINFO { hAdapter = ai.hAdapter, Type = 8, pPrivateDriverData = pReg, PrivateDriverDataSize = (uint)regSz };
+                            if (D3DKMTQueryAdapterInfo(ref qReg) == 0)
+                            {
+                                D3DKMT_ADAPTERREGISTRYINFO ri = (D3DKMT_ADAPTERREGISTRYINFO)Marshal.PtrToStructure(pReg, typeof(D3DKMT_ADAPTERREGISTRYINFO));
+                                name = ri.AdapterString ?? "";
+                            }
+
+                            Marshal.WriteInt32(p4, 0);
+                            D3DKMT_QUERYADAPTERINFO q27 = new D3DKMT_QUERYADAPTERINFO { hAdapter = ai.hAdapter, Type = 70, pPrivateDriverData = p4, PrivateDriverDataSize = 4 };
+                            if (D3DKMTQueryAdapterInfo(ref q27) == 0)
+                            {
+                                uint caps = (uint)Marshal.ReadInt32(p4);
+                                GpuHagsInfo hi = new GpuHagsInfo();
+                                hi.AdapterName = name.Trim();
+                                hi.IsSoftware = isSw;
+                                hi.HwSchSupported = (caps & 1u) != 0;
+                                hi.HwSchEnabled = (caps & 2u) != 0;
+                                hi.HwSchEnabledByDefault = (caps & 4u) != 0;
+                                list.Add(hi);
+                            }
+                        }
+                        finally
+                        {
+                            D3DKMT_CLOSEADAPTER cl = new D3DKMT_CLOSEADAPTER { hAdapter = ai.hAdapter };
+                            D3DKMTCloseAdapter(ref cl);
+                        }
+                    }
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(p4);
+                    Marshal.FreeHGlobal(pReg);
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(ea.pAdapters);
+            }
+            return list.ToArray();
+        }
+
+        // --- PCI GPU Memory BAR sizes via SetupAPI + kernel PnP ResourceMap (no WMI) ---
+        static readonly Guid GUID_DEVCLASS_DISPLAY = new Guid("4d36e968-e325-11ce-bfc1-08002be10318");
+        static readonly UIntPtr HKEY_LOCAL_MACHINE = new UIntPtr(0x80000002u);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct SP_DEVINFO_DATA
+        {
+            public uint cbSize;
+            public Guid ClassGuid;
+            public uint DevInst;
+            public IntPtr Reserved;
+        }
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr SetupDiGetClassDevsW(ref Guid ClassGuid, string Enumerator, IntPtr hwndParent, uint Flags);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        static extern bool SetupDiEnumDeviceInfo(IntPtr DeviceInfoSet, uint MemberIndex, ref SP_DEVINFO_DATA DeviceInfoData);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool SetupDiGetDeviceRegistryPropertyW(IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData, uint Property, out uint PropertyRegDataType, byte[] PropertyBuffer, uint PropertyBufferSize, out uint RequiredSize);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool SetupDiGetDeviceInstanceIdW(IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData, System.Text.StringBuilder DeviceInstanceId, uint DeviceInstanceIdSize, out uint RequiredSize);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+        static extern int RegOpenKeyExW(UIntPtr hKey, string lpSubKey, uint ulOptions, uint samDesired, out IntPtr phkResult);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+        static extern int RegQueryValueExW(IntPtr hKey, string lpValueName, IntPtr lpReserved, out uint lpType, byte[] lpData, ref uint lpcbData);
+
+        [DllImport("advapi32.dll")]
+        static extern int RegCloseKey(IntPtr hKey);
+
+        static string GetDevStrProp(IntPtr h, ref SP_DEVINFO_DATA d, uint prop)
+        {
+            uint dt, req;
+            byte[] buf = new byte[1024];
+            if (SetupDiGetDeviceRegistryPropertyW(h, ref d, prop, out dt, buf, (uint)buf.Length, out req) && req >= 2)
+                return System.Text.Encoding.Unicode.GetString(buf, 0, (int)req).TrimEnd('\0');
+            return "";
+        }
+
+        static byte[] ReadRegRawBytes(IntPtr hKey, string valName)
+        {
+            uint typ = 0, cb = 0;
+            int rc = RegQueryValueExW(hKey, valName, IntPtr.Zero, out typ, null, ref cb);
+            if (rc != 0 || cb == 0 || cb > 65536) return null;
+            byte[] buf = new byte[cb];
+            rc = RegQueryValueExW(hKey, valName, IntPtr.Zero, out typ, buf, ref cb);
+            return (rc == 0) ? buf : null;
+        }
+
+        static double ParseMaxBarMb(byte[] raw)
+        {
+            if (raw == null || raw.Length < 32) return 0;
+            uint fullCount = BitConverter.ToUInt32(raw, 0);
+            int off = 4;
+            int stride = (IntPtr.Size == 8) ? 20 : 16; // CM_PARTIAL_RESOURCE_DESCRIPTOR (wdm.h pshpack4)
+            double maxMb = 0;
+            for (uint f = 0; f < fullCount && off + 16 <= raw.Length; f++)
+            {
+                uint pCount = BitConverter.ToUInt32(raw, off + 12);
+                off += 16;
+                for (uint p = 0; p < pCount && off + stride <= raw.Length; p++)
+                {
+                    byte rType = raw[off];
+                    ushort flags = BitConverter.ToUInt16(raw, off + 2);
+                    uint len32 = BitConverter.ToUInt32(raw, off + 12);
+                    ulong lenBytes = len32;
+                    if (rType == 7) // CmResourceTypeMemoryLarge
+                    {
+                        if ((flags & 0x0200) != 0) lenBytes = (ulong)len32 << 8;       // CM_RESOURCE_MEMORY_LARGE_40
+                        else if ((flags & 0x0400) != 0) lenBytes = (ulong)len32 << 16; // CM_RESOURCE_MEMORY_LARGE_48
+                        else if ((flags & 0x0800) != 0) lenBytes = (ulong)len32 << 32; // CM_RESOURCE_MEMORY_LARGE_64
+                    }
+                    if (rType == 3 || rType == 7)
+                    {
+                        double mb = lenBytes / (1024.0 * 1024.0);
+                        if (mb > maxMb) maxMb = mb;
+                    }
+                    off += stride;
+                }
+            }
+            return maxMb;
+        }
+
+        public static PciGpuBarInfo[] GetPciGpuBars()
+        {
+            List<PciGpuBarInfo> list = new List<PciGpuBarInfo>();
+            Guid g = GUID_DEVCLASS_DISPLAY;
+            IntPtr h = SetupDiGetClassDevsW(ref g, "PCI", IntPtr.Zero, 2); // DIGCF_PRESENT
+            if (h == IntPtr.Zero || h == new IntPtr(-1)) return list.ToArray();
+            IntPtr hKey = IntPtr.Zero;
+            try
+            {
+                RegOpenKeyExW(HKEY_LOCAL_MACHINE, @"HARDWARE\RESOURCEMAP\PnP Manager\PnpManager", 0, 0x20019u, out hKey);
+                SP_DEVINFO_DATA d = new SP_DEVINFO_DATA();
+                d.cbSize = (uint)Marshal.SizeOf(d);
+                for (uint i = 0; SetupDiEnumDeviceInfo(h, i, ref d); i++)
+                {
+                    System.Text.StringBuilder sb = new System.Text.StringBuilder(512);
+                    uint req;
+                    string pnp = SetupDiGetDeviceInstanceIdW(h, ref d, sb, (uint)sb.Capacity, out req) ? sb.ToString() : "";
+                    string desc = GetDevStrProp(h, ref d, 0); // SPDRP_DEVICEDESC
+                    string pdo = GetDevStrProp(h, ref d, 14); // SPDRP_PHYSICAL_DEVICE_OBJECT_NAME
+                    PciGpuBarInfo info = new PciGpuBarInfo();
+                    info.Name = desc.Trim();
+                    info.PnpDeviceId = pnp;
+                    info.PdoName = pdo;
+                    info.MaxBarMb = 0;
+                    info.ResourceFound = false;
+                    if (hKey != IntPtr.Zero && !string.IsNullOrEmpty(pdo))
+                    {
+                        byte[] raw = ReadRegRawBytes(hKey, pdo + ".Translated");
+                        if (raw == null) raw = ReadRegRawBytes(hKey, pdo + ".Raw");
+                        if (raw != null)
+                        {
+                            info.ResourceFound = true;
+                            info.MaxBarMb = ParseMaxBarMb(raw);
+                        }
+                    }
+                    list.Add(info);
+                }
+            }
+            finally
+            {
+                if (hKey != IntPtr.Zero) RegCloseKey(hKey);
+                SetupDiDestroyDeviceInfoList(h);
+            }
+            return list.ToArray();
+        }
+    }
+}
+'@
+    Add-Type -TypeDefinition $code -ErrorAction Stop
+}
+
+# Collects read-only gaming readiness checks (RAM XMP/EXPO, Monitor Hz, ReBAR, HAGS, Windowed/VRR, Power Plan,
+# Game Mode / Dual-CCD Ryzen, Core isolation / VBS, FTH, and WerSvc). Never changes anything; never throws.
+function Get-PcHealthCheckData {
+    $items = [System.Collections.Generic.List[object]]::new()
+    $addCard = {
+        param([string]$Title, [string]$Status, [string]$Level, [string]$Summary, [string]$Tip)
+        # Level: Good, Warn, Info, Unknown
+        [void]$items.Add([PSCustomObject]@{
+            Title = $Title; Status = $Status; Level = $Level; Summary = $Summary; Tip = $Tip
+        })
+    }
+
+    $isDesktop = Test-IsDesktopPc
+
+    # 1. RAM speed (XMP / EXPO) & channel layout
+    try {
+        $sticks = @(Get-CimInstance -ClassName Win32_PhysicalMemory -ErrorAction Stop)
+        if ($sticks.Count -gt 0) {
+            $totalGb = [math]::Round((($sticks | Measure-Object -Property Capacity -Sum).Sum) / 1GB, 0)
+            $speeds = @($sticks | ForEach-Object { if ($_.ConfiguredClockSpeed -and [int]$_.ConfiguredClockSpeed -gt 0) { [int]$_.ConfiguredClockSpeed } elseif ($_.Speed) { [int]$_.Speed } else { 0 } } | Where-Object { $_ -gt 0 })
+            $ratedSpeeds = @($sticks | ForEach-Object { if ($_.Speed) { [int]$_.Speed } else { 0 } } | Where-Object { $_ -gt 0 })
+            $effSpeed = if ($speeds.Count -gt 0) { ($speeds | Measure-Object -Minimum).Minimum } else { 0 }
+            $ratedSpeed = if ($ratedSpeeds.Count -gt 0) { ($ratedSpeeds | Measure-Object -Maximum).Maximum } else { 0 }
+            $smType = 0
+            if ($sticks[0].PSObject.Properties['SMBIOSMemoryType'] -and $sticks[0].SMBIOSMemoryType) { $smType = [int]$sticks[0].SMBIOSMemoryType }
+            $ddr = switch ($smType) {
+                24 { "DDR3" } 26 { "DDR4" } 30 { "LPDDR4" } 34 { "DDR5" } 35 { "LPDDR5" }
+                default { if ($effSpeed -ge 4200) { "DDR5" } elseif ($effSpeed -ge 2133) { "DDR4" } else { "DDR" } }
+            }
+            $stickGb = if ($sticks.Count -gt 0) { [math]::Round(($sticks[0].Capacity / 1GB), 0) } else { 0 }
+            $cfgText = "${totalGb} GB $ddr ($($sticks.Count)x${stickGb} GB)$(if ($effSpeed -gt 0) { " @ $effSpeed MT/s" })"
+            $xmpSuspect = ($ddr -eq "DDR4" -and $effSpeed -gt 0 -and $effSpeed -le 2666) -or
+                          ($ddr -eq "DDR5" -and $effSpeed -gt 0 -and $effSpeed -le 4800) -or
+                          ($ratedSpeed -gt 0 -and $effSpeed -gt 0 -and ($ratedSpeed - $effSpeed) -ge 200)
+            if ($sticks.Count -eq 1 -and $isDesktop -eq $true -and $ddr -notin @("LPDDR4", "LPDDR5")) {
+                & $addCard "RAM speed & channels" "Single-channel" "Warn" "$cfgText - only 1 RAM module detected." "Running 1 stick cuts memory bandwidth roughly in half and noticeably hurts 1% lows in CPU-bound games. If you have a second stick, check it is seated properly in slots A2/B2."
+            } elseif ($xmpSuspect) {
+                & $addCard "RAM speed (XMP / EXPO)" "Check XMP/EXPO" "Warn" "$cfgText (looks like JEDEC base speed)." "If your RAM kit is rated higher, enabling XMP (Intel) or EXPO / DOCP (AMD) in BIOS can add 10-20% FPS and smoother 1% lows in CPU-bound games."
+            } else {
+                & $addCard "RAM speed & channels" "Good" "Good" "$cfgText." "Memory speed and module layout look healthy."
+            }
+        } else {
+            & $addCard "RAM speed & channels" "Unknown" "Unknown" "Could not read physical memory sticks from SMBIOS." "Some VMs and custom BIOS builds omit SMBIOS memory tables."
+        }
+    } catch {
+        & $addCard "RAM speed & channels" "Unknown" "Unknown" "Could not query Win32_PhysicalMemory." "Run ZeroHook as administrator on Windows to read SMBIOS memory speed."
+    }
+
+    # 2. Monitor refresh rate
+    try {
+        Ensure-DisplayRefreshNative
+        $displays = @([ZeroHook.DisplayRefreshNative]::GetDisplays())
+        if ($displays.Count -gt 0) {
+            $below = @($displays | Where-Object { $_.CurrentHz -gt 0 -and $_.MaxHzAtRes -gt ($_.CurrentHz + 5) })
+            $descParts = @($displays | ForEach-Object {
+                $pTag = if ($_.IsPrimary) { " [Primary]" } else { "" }
+                $maxNote = if ($_.MaxHzAtRes -gt ($_.CurrentHz + 5)) { " (supports up to $($_.MaxHzAtRes) Hz!)" } else { "" }
+                "$($_.Width)x$($_.Height) @ $($_.CurrentHz) Hz$maxNote$pTag"
+            })
+            if ($below.Count -gt 0) {
+                & $addCard "Monitor refresh rate" "Below max Hz" "Warn" ($descParts -join "  |  ") "Windows is running at least one monitor below its highest supported refresh rate. Open Settings > System > Display > Advanced display > Choose a refresh rate."
+            } else {
+                & $addCard "Monitor refresh rate" "At max Hz" "Good" ($descParts -join "  |  ") "Every active display is running at its maximum refresh rate for its current resolution."
+            }
+        } else {
+            & $addCard "Monitor refresh rate" "Unknown" "Unknown" "No attached displays returned by EnumDisplaySettings." "Check Settings > System > Display > Advanced display to confirm your monitor Hz."
+        }
+    } catch {
+        & $addCard "Monitor refresh rate" "Unknown" "Unknown" "Could not read display refresh rates." "Check Settings > System > Display > Advanced display."
+    }
+
+    # 3. Resizable BAR (ReBAR / SAM) - native SetupAPI + kernel PnP ResourceMap (no WMI)
+    try {
+        Ensure-DisplayRefreshNative
+        $gpus = @([ZeroHook.DisplayRefreshNative]::GetPciGpuBars() | Where-Object { "$($_.Name)" -notmatch '(?i)Microsoft Basic Display Adapter' })
+        $discrete = @($gpus | Where-Object { "$($_.PnpDeviceId)" -match '(?i)\\VEN_(10DE|1002|8086)&' -and "$($_.Name)" -notmatch $AmdBuiltInGraphicsPattern -and "$($_.Name)" -notmatch '(?i)Intel\(R\)\s+(UHD|Iris|HD)\s+Graphics|^Intel\(R\)\s+Graphics$' })
+        $targetGpus = if ($discrete.Count -gt 0) { $discrete } else { $gpus }
+        if ($targetGpus.Count -gt 0) {
+            $bestMb = 0.0
+            $gpuNames = @()
+            foreach ($g in $targetGpus) {
+                if ($g.Name) { $gpuNames += $g.Name }
+                if ($g.ResourceFound -and $g.MaxBarMb -gt $bestMb) { $bestMb = [double]$g.MaxBarMb }
+            }
+            $gpuLabel = ($gpuNames | Select-Object -Unique) -join ", "
+            if ($bestMb -gt 512) {
+                $gbText = if ($bestMb -ge 1024) { "$([math]::Round($bestMb / 1024, 0)) GB" } else { "$([math]::Round($bestMb, 0)) MB" }
+                & $addCard "Resizable BAR (ReBAR / SAM)" "Enabled" "Good" "$gpuLabel - Large Memory Range detected ($gbText BAR)." "Above 4G Decoding and Resizable BAR / Smart Access Memory are active."
+            } elseif ($bestMb -gt 0 -and $discrete.Count -gt 0) {
+                & $addCard "Resizable BAR (ReBAR / SAM)" "Off" "Warn" "$gpuLabel - largest PCI memory window is $([math]::Round($bestMb, 0)) MB (standard non-ReBAR limit)." "Turn on 'Above 4G Decoding' and 'Resizable BAR' (AMD SAM) in BIOS (requires UEFI / CSM off). Can improve FPS by 3-10% in modern DX12 and Vulkan games."
+            } else {
+                & $addCard "Resizable BAR (ReBAR / SAM)" "Info" "Info" "$gpuLabel - integrated GPU or Large Memory Range not exposed." "Verify Resizable BAR in NVIDIA Control Panel > System Information or AMD Software > Performance > Tuning."
+            }
+        } else {
+            & $addCard "Resizable BAR (ReBAR / SAM)" "Unknown" "Unknown" "No active PCI display adapter detected." "Check NVIDIA Control Panel > System Information or AMD Software."
+        }
+    } catch {
+        & $addCard "Resizable BAR (ReBAR / SAM)" "Unknown" "Unknown" "Could not read PCI memory ranges from Windows PnP." "Check NVIDIA Control Panel > System Information or AMD Software > Performance > Tuning."
+    }
+
+    # 4. Hardware-Accelerated GPU Scheduling (HAGS) - live dxgkrnl WDDM 2.7 caps + HwSchMode registry fallback
+    $hagsDetected = $false
+    try {
+        Ensure-DisplayRefreshNative
+        $hwAdapters = @([ZeroHook.DisplayRefreshNative]::GetGpuHags() | Where-Object { -not $_.IsSoftware })
+        if ($hwAdapters.Count -gt 0) {
+            $hagsDetected = $true
+            $enAdapters = @($hwAdapters | Where-Object { $_.HwSchEnabled })
+            $supAdapters = @($hwAdapters | Where-Object { $_.HwSchSupported })
+            if ($enAdapters.Count -gt 0) {
+                $adNames = (@($enAdapters | ForEach-Object { $_.AdapterName } | Where-Object { $_ } | Select-Object -Unique) -join ", ")
+                $adTag = if ($adNames) { " on $adNames" } else { "" }
+                & $addCard "GPU Scheduling (HAGS)" "On" "Good" "Hardware-Accelerated GPU Scheduling is active$adTag." "Recommended on modern GPUs and required for NVIDIA DLSS Frame Generation."
+            } elseif ($supAdapters.Count -gt 0) {
+                & $addCard "GPU Scheduling (HAGS)" "Off" "Info" "Hardware-Accelerated GPU Scheduling is supported by your GPU but currently off." "If you use DLSS Frame Generation or want lower scheduling overhead on RTX 30/40/50 or Radeon RX 6000/7000/9000, enable it in Settings > System > Display > Graphics > Default graphics settings (needs restart)."
+            } else {
+                & $addCard "GPU Scheduling (HAGS)" "Not supported" "Info" "Your current GPU / driver does not advertise WDDM 2.7 Hardware-Accelerated GPU Scheduling." "Older GPUs and drivers use classic software GPU scheduling."
+            }
+        }
+    } catch { }
+    if (-not $hagsDetected) {
+        $hagsVal = Get-RegistryValueFast -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "HwSchMode"
+        if ($null -ne $hagsVal -and [int]$hagsVal -eq 2) {
+            & $addCard "GPU Scheduling (HAGS)" "On" "Good" "Hardware-Accelerated GPU Scheduling is enabled (HwSchMode = 2)." "Recommended on modern GPUs and required for NVIDIA DLSS Frame Generation."
+        } elseif ($null -ne $hagsVal -and [int]$hagsVal -eq 1) {
+            & $addCard "GPU Scheduling (HAGS)" "Off" "Info" "Hardware-Accelerated GPU Scheduling is off (HwSchMode = 1)." "If you use DLSS Frame Generation or want lower scheduling overhead on RTX 30/40/50 or Radeon RX 6000/7000/9000, enable it in Settings > System > Display > Graphics > Default graphics settings (needs restart)."
+        } else {
+            & $addCard "GPU Scheduling (HAGS)" "Default / Not set" "Info" "HwSchMode registry value is not explicitly set (Windows uses its default for your GPU)." "Check Settings > System > Display > Graphics > Default graphics settings."
+        }
+    }
+
+    # 5. Optimizations for Windowed Games & VRR
+    $build = Get-WindowsBuildNumber
+    $dxRaw = [string](Get-RegistryValueFast -Path "$UserRegRoot\Software\Microsoft\DirectX\UserGpuPreferences" -Name "DirectXUserGlobalSettings")
+    $swapOff = ($dxRaw -match '(?i)SwapEffectUpgradeEnable=0')
+    $vrrOn = ($dxRaw -match '(?i)VRROptimizeEnable=1')
+    $autoHdrOn = ($dxRaw -match '(?i)AutoHDREnable=1')
+    $dxParts = @()
+    $dxParts += "Windowed optimizations: $(if ($swapOff) { 'OFF' } elseif ($build -ge 22621) { 'ON' } else { 'Windows 11 feature' })"
+    $dxParts += "VRR optimization: $(if ($vrrOn) { 'ON' } else { 'Off / default' })"
+    if ($autoHdrOn) { $dxParts += "Auto HDR: ON" }
+    if ($build -ge 22621 -and $swapOff) {
+        & $addCard "Windowed games & VRR" "Windowed opt. OFF" "Warn" ($dxParts -join "  |  ") "Turning on 'Optimizations for windowed games' in Settings > System > Display > Graphics > Default graphics settings cuts borderless DX10/DX11 latency and enables Flip Model / VRR."
+    } else {
+        & $addCard "Windowed games & VRR" "Good" "Good" ($dxParts -join "  |  ") "Borderless windowed presentation settings look good for low-latency Flip Model and VRR."
+    }
+
+    # 6. Power Plan + USB Selective Suspend + PCIe ASPM
+    $scheme = Get-ActivePowerSchemeInfo
+    $usbVal = Get-PowerPlanAcSettingValue -SchemeGuid $scheme.Guid -SubgroupGuid $PowerPlanSubgroupUsb -SettingGuid $PowerPlanSettingUsb
+    $pcieVal = Get-PowerPlanAcSettingValue -SchemeGuid $scheme.Guid -SubgroupGuid $PowerPlanSubgroupPcie -SettingGuid $PowerPlanSettingPcie
+    $usbText = if ($null -eq $usbVal) { "unknown" } elseif ($usbVal -eq 0) { "Off" } else { "On" }
+    $pcieText = switch ($pcieVal) { 0 { "Off" } 1 { "Moderate savings" } 2 { "Max savings" } default { "unknown" } }
+    $pwrSummary = "Plan: $($scheme.Name)  |  USB Selective Suspend (AC): $usbText  |  PCIe ASPM (AC): $pcieText"
+    if ($scheme.KnownKind -eq "PowerSaver") {
+        & $addCard "Power Plan & USB/PCIe" "Power saver" "Warn" $pwrSummary "Power saver aggressively throttles CPU boost clocks and increases frame-time spikes. Switch to Balanced or High performance in Control Panel > Power Options."
+    } elseif ($isDesktop -eq $true -and (($null -ne $usbVal -and $usbVal -ne 0) -or ($null -ne $pcieVal -and $pcieVal -ne 0))) {
+        & $addCard "Power Plan & USB/PCIe" "Sleep features on" "Warn" $pwrSummary "On desktops, USB Selective Suspend and PCIe Link State Power Management can cause mouse/audio wake hitches and PCIe link wake latency. You can turn both off cleanly in ZeroHook's Windows tweaks window."
+    } else {
+        & $addCard "Power Plan & USB/PCIe" "Good" "Good" $pwrSummary "Active power plan and link power settings look good for gaming."
+    }
+
+    # 7. Windows Game Mode & Dual-CCD Ryzen
+    $gmOn = Test-WindowsGameModeOn
+    $cpuName = ""
+    try { $c = Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Select-Object -First 1; $cpuName = "$($c.Name)".Trim() } catch { }
+    $dualCcd = ($cpuName -match '(?i)Ryzen\s+9\s+(7900X|7950X|9900X|9950X|7945HX)')
+    $gmSum = "Windows Game Mode: $(if ($gmOn) { 'ON' } else { 'OFF' })$(if ($cpuName) { "  |  CPU: $cpuName" })"
+    if (-not $gmOn) {
+        $extraCcd = if ($dualCcd) { " Especially important on your dual-CCD Ryzen 9 so AMD's 3D V-Cache driver parks games onto one CCD." } else { "" }
+        & $addCard "Windows Game Mode" "OFF" "Warn" $gmSum "Turn Game Mode ON in Settings > Gaming > Game Mode.$extraCcd"
+    } elseif ($dualCcd) {
+        & $addCard "Windows Game Mode" "ON (Dual-CCD)" "Good" $gmSum "Game Mode is on. On dual-CCD Ryzen 9 CPUs, use ZeroHook's 'Game Mode list' button to add games Windows didn't recognise automatically."
+    } else {
+        & $addCard "Windows Game Mode" "ON" "Good" $gmSum "Windows Game Mode is enabled."
+    }
+
+    # 8. Core isolation (VBS / Memory integrity)
+    $vbs = Get-VbsStatusInfo
+    if ($vbs.Available) {
+        if ($vbs.VbsRunning -or $vbs.HvciRunning) {
+            & $addCard "Core isolation (VBS / HVCI)" "On" "Info" $vbs.SummaryText "VBS / Memory integrity adds ~2-5% CPU-bound overhead on recent CPUs (5-10%+ on older CPUs). Trade-off: turning it off lowers kernel-driver protection and some anti-cheats require it. See Guide > Tips & files."
+        } elseif ($vbs.HvciConfigured -or $vbs.VbsStatusText -eq "configured on") {
+            & $addCard "Core isolation (VBS / HVCI)" "Configured on" "Info" $vbs.SummaryText "VBS / Memory integrity is configured on in Windows. Trade-off: turning it off can improve CPU-bound FPS/1% lows by ~2-5%, though some anti-cheats require it. See Guide > Tips & files."
+        } else {
+            & $addCard "Core isolation (VBS / HVCI)" "Off" "Good" $vbs.SummaryText "VBS and Memory integrity are off (best CPU-bound FPS and 1% lows; some anti-cheats like FACEIT may require Memory integrity on)."
+        }
+    } else {
+        & $addCard "Core isolation (VBS / HVCI)" "Unknown" "Unknown" "Could not read Core isolation / VBS status." "Check Windows Security > Device security > Core isolation."
+    }
+
+    # 9. Fault Tolerant Heap (FTH)
+    $fth = Get-FthStatusInfo
+    if ($fth.Supported -and $fth.Readable) {
+        $fthCnt = @($fth.Entries).Count
+        if ($fthCnt -gt 0) {
+            $exNames = (@($fth.Entries | Select-Object -First 5 | ForEach-Object { $_.ExeName }) -join ", ")
+            & $addCard "Fault Tolerant Heap (FTH)" "$fthCnt app(s) tracked" "Warn" "Windows currently has FTH enabled on $fthCnt program(s): $exNames." "FTH slows memory allocations on tracked apps until cleared. Open Windows Errors > Clear FTH list (or turn on FTH off in Windows tweaks)."
+        } elseif (-not $fth.Enabled) {
+            & $addCard "Fault Tolerant Heap (FTH)" "Off" "Good" "Fault Tolerant Heap is turned off (0 apps tracked)." "No programs are currently slowed down by Fault Tolerant Heap."
+        } else {
+            & $addCard "Fault Tolerant Heap (FTH)" "Clean" "Good" "Fault Tolerant Heap is clean (0 apps tracked)." "No programs are currently slowed down by Fault Tolerant Heap."
+        }
+    }
+
+    # 10. Windows Error Reporting (WerSvc)
+    $werOff = Get-WerDisabledInfo
+    if ($werOff) {
+        & $addCard "Windows Error Reporting" "Disabled" "Warn" "Windows Error Reporting (WerSvc) is $($werOff.State.ToLowerInvariant())." "With WerSvc off, game crashes and freezes won't be logged to Event Viewer or shown in ZeroHook's Windows Errors window."
+    } else {
+        & $addCard "Windows Error Reporting" "Normal" "Good" "Windows Error Reporting (WerSvc) is available." "Game crashes and driver hangs will be recorded normally for Windows Errors."
+    }
+
+    return $items.ToArray()
+}
+
+function Format-PcHealthCheckText {
+    param([object[]]$Items)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    [void]$lines.Add("ZeroHook v$AppDisplayVersion - Gaming PC Health Check ($(Get-Date -Format 'yyyy-MM-dd HH:mm'))")
+    [void]$lines.Add("")
+    foreach ($it in @($Items)) {
+        [void]$lines.Add("[$($it.Status.ToUpper())] $($it.Title)")
+        [void]$lines.Add("  $(Hide-Username $it.Summary)")
+        if ($it.Level -eq "Warn" -and $it.Tip) { [void]$lines.Add("  Tip: $($it.Tip)") }
+    }
+    return ($lines -join "`r`n")
+}
+
+function Refresh-PcHealthCheckTab {
+    if (-not $HcPanel -or -not $TxtHcSummary) { return }
+    $bc = [System.Windows.Media.BrushConverter]::new()
+    $HcPanel.Children.Clear()
+    if ($TxtHcCopyNote) { $TxtHcCopyNote.Text = "" }
+    $TxtHcSummary.Text = "Checking hardware and Windows gaming settings..."
+    $TxtHcSummary.Foreground = $bc.ConvertFromString("#E4E4E7")
+    try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
+
+    $items = @(Get-PcHealthCheckData)
+    $Script:PcHealthItems = $items
+    $Script:PcHealthTabLoaded = $true
+    $goodCnt = @($items | Where-Object { $_.Level -eq "Good" }).Count
+    $warnCnt = @($items | Where-Object { $_.Level -eq "Warn" }).Count
+    $infoCnt = @($items | Where-Object { $_.Level -in @("Info", "Unknown") }).Count
+    $TxtHcSummary.Text = "$goodCnt good   |   $warnCnt worth checking   |   $infoCnt info"
+    $TxtHcSummary.Foreground = $bc.ConvertFromString($(if ($warnCnt -gt 0) { "#FBBF24" } else { "#4ADE80" }))
+
+    # Show warnings first so actionable issues are immediately visible
+    $ordered = @($items | Sort-Object @{ Expression = { switch ($_.Level) { "Warn" { 0 } "Info" { 1 } "Good" { 2 } default { 3 } } } })
+    $cardIdx = 0
+    foreach ($it in $ordered) {
+        $pillBg, $pillBd, $pillFg = switch ($it.Level) {
+            "Good" { "#102A1E", "#166534", "#4ADE80" }
+            "Warn" { "#2A2410", "#854D0E", "#FBBF24" }
+            "Info" { "#132638", "#1E4B6E", "#38BDF8" }
+            default { "#202026", "#3F3F46", "#A1A1AA" }
+        }
+        $card = New-Object System.Windows.Controls.Border
+        $card.Background = $bc.ConvertFromString("#1C1C21")
+        $card.BorderBrush = $bc.ConvertFromString($(if ($it.Level -eq "Warn") { "#854D0E" } else { "#2C2C33" }))
+        $card.BorderThickness = [System.Windows.Thickness]::new(1)
+        $card.CornerRadius = [System.Windows.CornerRadius]::new(8)
+        $card.Padding = [System.Windows.Thickness]::new(14, 10, 14, 11)
+        $rightGap = if (($cardIdx % 2) -eq 0) { 8 } else { 0 }
+        $card.Margin = [System.Windows.Thickness]::new(0, 0, $rightGap, 8)
+        $cardIdx++
+        $st = New-Object System.Windows.Controls.StackPanel
+
+        $hdr = New-Object System.Windows.Controls.DockPanel
+        $pill = New-Object System.Windows.Controls.Border
+        $pill.Background = $bc.ConvertFromString($pillBg)
+        $pill.BorderBrush = $bc.ConvertFromString($pillBd)
+        $pill.BorderThickness = [System.Windows.Thickness]::new(1)
+        $pill.CornerRadius = [System.Windows.CornerRadius]::new(4)
+        $pill.Padding = [System.Windows.Thickness]::new(8, 2, 8, 2)
+        [System.Windows.Controls.DockPanel]::SetDock($pill, [System.Windows.Controls.Dock]::Right)
+        $pTxt = New-Object System.Windows.Controls.TextBlock
+        $pTxt.Text = $it.Status
+        $pTxt.FontSize = 11.5
+        $pTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $pTxt.Foreground = $bc.ConvertFromString($pillFg)
+        $pill.Child = $pTxt
+        [void]$hdr.Children.Add($pill)
+
+        $tTxt = New-Object System.Windows.Controls.TextBlock
+        $tTxt.Text = $it.Title
+        $tTxt.FontSize = 13.5
+        $tTxt.FontWeight = [System.Windows.FontWeights]::Bold
+        $tTxt.Foreground = $bc.ConvertFromString("#FFFFFF")
+        $tTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [void]$hdr.Children.Add($tTxt)
+        [void]$st.Children.Add($hdr)
+
+        $sTxt = New-Object System.Windows.Controls.TextBlock
+        $sTxt.Text = (Hide-Username $it.Summary)
+        $sTxt.FontSize = 12
+        $sTxt.Foreground = $bc.ConvertFromString("#F4F4F5")
+        $sTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
+        $sTxt.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+        [void]$st.Children.Add($sTxt)
+
+        if ($it.Tip) {
+            $tipTxt = New-Object System.Windows.Controls.TextBlock
+            $tipTxt.Text = $it.Tip
+            $tipTxt.FontSize = 11.5
+            $tipTxt.Foreground = $bc.ConvertFromString("#A1A1AA")
+            $tipTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
+            $tipTxt.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
+            [void]$st.Children.Add($tipTxt)
+        }
+        $card.Child = $st
+        [void]$HcPanel.Children.Add($card)
+    }
+}
+
+# --- DPC & INTERRUPT LATENCY CHECK (BUILT-IN WINDOWS TRACE, ZERO THIRD-PARTY DRIVERS) ---
+# Lazily compiled only when the user runs a DPC & Latency Check.
+function Ensure-DpcBenchNative {
+    if ('ZeroHook.DpcBench.ZhEtlDpcParser' -as [type]) { return }
+    $code = @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+namespace ZeroHook.DpcBench
+{
+    public sealed class ZhDpcTimerResult
+    {
+        public int Count;
+        public bool HighResolution;
+        public double MedianUs;
+        public double P90ExtraUs;
+        public double P99ExtraUs;
+        public double P999ExtraUs;
+        public double WorstExtraUs;
+        public int Over100;
+        public int Over500;
+        public int Over1000;
+        public int GcOver500;
+    }
+
+    public static class ZhDpcTimer
+    {
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern IntPtr CreateWaitableTimerExW(IntPtr attributes, string name, uint flags, uint access);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetWaitableTimer(IntPtr timer, ref long dueTime, int period, IntPtr completion, IntPtr argument, bool resume);
+        [DllImport("kernel32.dll")]
+        static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetCurrentThread();
+        [DllImport("kernel32.dll")]
+        static extern bool SetThreadPriority(IntPtr thread, int priority);
+        [DllImport("winmm.dll")]
+        static extern uint timeBeginPeriod(uint milliseconds);
+        [DllImport("winmm.dll")]
+        static extern uint timeEndPeriod(uint milliseconds);
+
+        static volatile bool cancelFlag;
+        static volatile bool running;
+        static Thread worker;
+        public static ZhDpcTimerResult LastResult;
+
+        public static bool IsRunning { get { return running; } }
+
+        public static void Start(int seconds)
+        {
+            cancelFlag = false;
+            LastResult = null;
+            running = true;
+            worker = new Thread(delegate() { Run(seconds); });
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
+        public static void Cancel() { cancelFlag = true; }
+        public static void Join() { if (worker != null) worker.Join(); }
+
+        static double Quantile(double[] sorted, double q)
+        {
+            int i = (int)Math.Round(q * (sorted.Length - 1));
+            if (i < 0) i = 0;
+            if (i >= sorted.Length) i = sorted.Length - 1;
+            return sorted[i];
+        }
+
+        static void Run(int seconds)
+        {
+            try
+            {
+                SetThreadPriority(GetCurrentThread(), 15);
+                IntPtr timer = CreateWaitableTimerExW(IntPtr.Zero, null, 0x2, 0x1F0003);
+                bool hiRes = timer != IntPtr.Zero;
+                if (!hiRes)
+                {
+                    timer = CreateWaitableTimerExW(IntPtr.Zero, null, 0, 0x1F0003);
+                    timeBeginPeriod(1);
+                }
+                long freq = Stopwatch.Frequency;
+                int max = seconds * 1000 + 200;
+                double[] late = new double[max];
+                bool[] gc = new bool[max];
+                long due = -10000L; // 1 ms
+                long first = Stopwatch.GetTimestamp();
+                long stop = first + (long)seconds * freq;
+                int n = 0;
+                while (n < max && !cancelFlag)
+                {
+                    long s = Stopwatch.GetTimestamp();
+                    if (s >= stop) break;
+                    int c0 = GC.CollectionCount(0);
+                    SetWaitableTimer(timer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false);
+                    WaitForSingleObject(timer, 0xFFFFFFFF);
+                    long e = Stopwatch.GetTimestamp();
+                    late[n] = (e - s) * 1000000.0 / freq - 1000.0;
+                    gc[n] = GC.CollectionCount(0) != c0;
+                    n++;
+                }
+                if (!hiRes) timeEndPeriod(1);
+                if (timer != IntPtr.Zero) CloseHandle(timer);
+
+                ZhDpcTimerResult res = new ZhDpcTimerResult();
+                res.Count = n;
+                res.HighResolution = hiRes;
+                if (n > 0)
+                {
+                    double[] vals = new double[n];
+                    Array.Copy(late, vals, n);
+                    double[] sorted = (double[])vals.Clone();
+                    Array.Sort(sorted);
+                    double med = Quantile(sorted, 0.5);
+                    res.MedianUs = med;
+                    double[] extra = new double[n];
+                    for (int i = 0; i < n; i++)
+                    {
+                        double ex = vals[i] - med;
+                        extra[i] = ex;
+                        if (ex > 100.0) res.Over100++;
+                        if (ex > 500.0) { res.Over500++; if (gc[i]) res.GcOver500++; }
+                        if (ex > 1000.0) res.Over1000++;
+                    }
+                    Array.Sort(extra);
+                    res.P90ExtraUs = Quantile(extra, 0.90);
+                    res.P99ExtraUs = Quantile(extra, 0.99);
+                    res.P999ExtraUs = Quantile(extra, 0.999);
+                    res.WorstExtraUs = extra[n - 1];
+                }
+                LastResult = res;
+            }
+            finally
+            {
+                running = false;
+            }
+        }
+    }
+
+    public sealed class ZhDpcCpuRow
+    {
+        public int Cpu;
+        public double DpcPct;
+        public double IrqPct;
+        public double IrqPerSec;
+        public double DpcPerSec;
+        public double SwitchesPerSec;
+    }
+
+    public sealed class ZhDpcSnap : IDisposable
+    {
+        [DllImport("ntdll.dll")]
+        static extern int NtQuerySystemInformation(int infoClass, IntPtr info, int length, out int returnLength);
+
+        const int CpuSize = 48;
+        const int IrqSize = 24;
+        const int MaxCpus = 256;
+
+        IntPtr cpuBuf;
+        IntPtr irqBuf;
+        int cpuLen, irqLen;
+        public long Tick;
+        public bool Ok;
+
+        public ZhDpcSnap()
+        {
+            cpuBuf = Marshal.AllocHGlobal(CpuSize * MaxCpus);
+            irqBuf = Marshal.AllocHGlobal(IrqSize * MaxCpus);
+        }
+
+        public void Take()
+        {
+            Tick = Stopwatch.GetTimestamp();
+            Ok = NtQuerySystemInformation(8, cpuBuf, CpuSize * MaxCpus, out cpuLen) == 0
+              && NtQuerySystemInformation(23, irqBuf, IrqSize * MaxCpus, out irqLen) == 0;
+        }
+
+        public void Dispose()
+        {
+            if (cpuBuf != IntPtr.Zero) { Marshal.FreeHGlobal(cpuBuf); cpuBuf = IntPtr.Zero; }
+            if (irqBuf != IntPtr.Zero) { Marshal.FreeHGlobal(irqBuf); irqBuf = IntPtr.Zero; }
+        }
+
+        public static ZhDpcCpuRow[] Diff(ZhDpcSnap a, ZhDpcSnap b)
+        {
+            if (a == null || b == null || !a.Ok || !b.Ok) return new ZhDpcCpuRow[0];
+            int n = Math.Min(a.cpuLen / CpuSize, b.cpuLen / CpuSize);
+            if (n > MaxCpus) n = MaxCpus;
+            double secs = (b.Tick - a.Tick) / (double)Stopwatch.Frequency;
+            if (n <= 0 || secs <= 0) return new ZhDpcCpuRow[0];
+            ZhDpcCpuRow[] rows = new ZhDpcCpuRow[n];
+            for (int c = 0; c < n; c++)
+            {
+                int p = c * CpuSize;
+                int q = c * IrqSize;
+                ZhDpcCpuRow r = new ZhDpcCpuRow();
+                r.Cpu = c;
+                r.DpcPct = (Marshal.ReadInt64(b.cpuBuf, p + 24) - Marshal.ReadInt64(a.cpuBuf, p + 24)) / (secs * 1e5);
+                r.IrqPct = (Marshal.ReadInt64(b.cpuBuf, p + 32) - Marshal.ReadInt64(a.cpuBuf, p + 32)) / (secs * 1e5);
+                r.IrqPerSec = unchecked((uint)Marshal.ReadInt32(b.cpuBuf, p + 40) - (uint)Marshal.ReadInt32(a.cpuBuf, p + 40)) / secs;
+                r.DpcPerSec = unchecked((uint)Marshal.ReadInt32(b.irqBuf, q + 4) - (uint)Marshal.ReadInt32(a.irqBuf, q + 4)) / secs;
+                r.SwitchesPerSec = unchecked((uint)Marshal.ReadInt32(b.irqBuf, q) - (uint)Marshal.ReadInt32(a.irqBuf, q)) / secs;
+                rows[c] = r;
+            }
+            return rows;
+        }
+    }
+
+    public sealed class ZhDriverDpcRow
+    {
+        public string Kind;
+        public string Driver;
+        public double CallsPerSec;
+        public double AvgUs;
+        public double MaxUs;
+        public double TotalUs;
+        public int OverLimit;
+        public int Over500;
+        public int Over1000;
+        public string TopCpus;
+    }
+
+    public sealed class ZhDpcSpikeRow
+    {
+        public double Us;
+        public string Kind;
+        public string Driver;
+        public int Cpu;
+        public double AtSec;
+    }
+
+    public sealed class ZhEtlParseResult
+    {
+        public bool Ok;
+        public string Error;
+        public double SpanSeconds;
+        public int KernelImages;
+        public int TotalEvents;
+        public ZhDriverDpcRow[] TopDpc;
+        public ZhDriverDpcRow[] TopIsr;
+        public ZhDpcSpikeRow[] WorstSpikes;
+    }
+
+    // Native C# port of etl_dpcisr.py: parses uncompressed 64-bit Windows kernel ETL traces in milliseconds.
+    public static class ZhEtlDpcParser
+    {
+        struct Ev { public byte Kind; public byte Cpu; public ulong EndTs; public ulong StartTs; public ulong Routine; }
+        struct Img { public ulong Base; public ulong Size; public string Name; }
+
+        class Acc
+        {
+            public int Count;
+            public double TotalUs;
+            public double MaxUs;
+            public int OverLim;
+            public int Over500;
+            public int Over1000;
+            public Dictionary<int, int> Cpus = new Dictionary<int, int>();
+        }
+
+        static ushort U16(byte[] d, int o) { return (ushort)(d[o] | (d[o + 1] << 8)); }
+        static uint U32(byte[] d, int o) { return (uint)(d[o] | (d[o + 1] << 8) | (d[o + 2] << 16) | (d[o + 3] << 24)); }
+        static ulong U64(byte[] d, int o) { return (ulong)U32(d, o) | ((ulong)U32(d, o + 4) << 32); }
+
+        static int HeaderLen(byte htype)
+        {
+            if (htype == 1 || htype == 2) return 32;
+            if (htype == 3 || htype == 4) return 24;
+            if (htype == 16 || htype == 17) return 16;
+            return 0;
+        }
+
+        public static ZhEtlParseResult Parse(string etlPath)
+        {
+            ZhEtlParseResult res = new ZhEtlParseResult();
+            res.TopDpc = new ZhDriverDpcRow[0];
+            res.TopIsr = new ZhDriverDpcRow[0];
+            res.WorstSpikes = new ZhDpcSpikeRow[0];
+            try
+            {
+                if (!File.Exists(etlPath)) { res.Error = "Trace file not found."; return res; }
+                byte[] data = File.ReadAllBytes(etlPath);
+                List<Ev> events = new List<Ev>(65536);
+                Dictionary<ulong, Img> imgMap = new Dictionary<ulong, Img>();
+                ulong freq = 0;
+
+                int off = 0;
+                int len = data.Length;
+                while (off + 0x48 <= len)
+                {
+                    uint bsize = U32(data, off);
+                    if (bsize < 0x48 || off + bsize > (uint)len) break;
+                    byte cpu = data[off + 0x28];
+                    uint used = U32(data, off + 0x30);
+                    int end = off + (int)Math.Min(used, bsize);
+                    int p = off + 0x48;
+                    while (p + 8 <= end)
+                    {
+                        byte htype = data[p + 2];
+                        byte flags = data[p + 3];
+                        if ((flags & 0xC0) != 0xC0) break;
+                        int hdr = HeaderLen(htype);
+                        int esize;
+                        if (hdr > 0)
+                        {
+                            esize = U16(data, p + 4);
+                            if (esize < hdr || p + esize > end) break;
+                            byte etype = data[p + 6];
+                            byte group = data[p + 7];
+                            ulong ts = U64(data, p + (hdr == 16 ? 8 : 16));
+                            int plOff = p + hdr;
+                            int plLen = esize - hdr;
+
+                            if (group == 0x0F && (etype == 0x44 || etype == 0x45 || etype == 0x42) && plLen >= 16)
+                            {
+                                Ev ev;
+                                ev.Kind = 0; // DPC
+                                ev.Cpu = cpu;
+                                ev.EndTs = ts;
+                                ev.StartTs = U64(data, plOff);
+                                ev.Routine = U64(data, plOff + 8);
+                                events.Add(ev);
+                            }
+                            else if (group == 0x0F && (etype == 0x43 || etype == 0x32) && plLen >= 16)
+                            {
+                                Ev ev;
+                                ev.Kind = 1; // ISR
+                                ev.Cpu = cpu;
+                                ev.EndTs = ts;
+                                ev.StartTs = U64(data, plOff);
+                                ev.Routine = U64(data, plOff + 8);
+                                events.Add(ev);
+                            }
+                            else if (((group == 20 && (etype == 2 || etype == 3 || etype == 4 || etype == 10)) || (group == 3 && etype == 10)) && plLen >= 58)
+                            {
+                                ulong baseAddr = U64(data, plOff);
+                                ulong imgSize = U64(data, plOff + 8);
+                                if (baseAddr >= 0xFFFF800000000000UL)
+                                {
+                                    int strOff = plOff + 56;
+                                    int strMax = plLen - 56;
+                                    int strBytes = 0;
+                                    while (strBytes + 1 < strMax && (data[strOff + strBytes] != 0 || data[strOff + strBytes + 1] != 0))
+                                        strBytes += 2;
+                                    string full = Encoding.Unicode.GetString(data, strOff, strBytes);
+                                    int slash = full.LastIndexOfAny(new char[] { '\\', '/' });
+                                    string leaf = slash >= 0 ? full.Substring(slash + 1) : full;
+                                    if (!string.IsNullOrEmpty(leaf))
+                                    {
+                                        Img im; im.Base = baseAddr; im.Size = imgSize; im.Name = leaf;
+                                        imgMap[baseAddr] = im;
+                                    }
+                                }
+                            }
+                            else if (group == 0 && etype == 0 && plLen >= 264 && freq == 0)
+                            {
+                                freq = U64(data, plOff + 256);
+                            }
+                        }
+                        else
+                        {
+                            esize = U16(data, p);
+                        }
+                        if (esize < 8) break;
+                        p += (esize + 7) & ~7;
+                    }
+                    off += (int)bsize;
+                }
+
+                res.KernelImages = imgMap.Count;
+                res.TotalEvents = events.Count;
+                if (events.Count == 0)
+                {
+                    res.Error = "No DPC/ISR events found in trace (the trace may be compressed or empty).";
+                    return res;
+                }
+                if (freq < 1000000UL || freq > 10000000000UL) freq = 10000000UL;
+
+                Img[] imgs = new Img[imgMap.Count];
+                imgMap.Values.CopyTo(imgs, 0);
+                Array.Sort(imgs, delegate(Img x, Img y) { return x.Base.CompareTo(y.Base); });
+                ulong[] bases = new ulong[imgs.Length];
+                for (int i = 0; i < imgs.Length; i++) bases[i] = imgs[i].Base;
+
+                ulong firstTs = ulong.MaxValue, lastTs = 0;
+                for (int i = 0; i < events.Count; i++)
+                {
+                    if (events[i].EndTs < firstTs) firstTs = events[i].EndTs;
+                    if (events[i].EndTs > lastTs) lastTs = events[i].EndTs;
+                }
+                double span = (lastTs > firstTs) ? ((double)(lastTs - firstTs) / (double)freq) : 1.0;
+                if (span <= 0) span = 1.0;
+                res.SpanSeconds = span;
+
+                Dictionary<string, Acc> dpcStats = new Dictionary<string, Acc>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, Acc> isrStats = new Dictionary<string, Acc>(StringComparer.OrdinalIgnoreCase);
+                List<ZhDpcSpikeRow> spikes = new List<ZhDpcSpikeRow>(256);
+
+                for (int i = 0; i < events.Count; i++)
+                {
+                    Ev ev = events[i];
+                    if (ev.EndTs < ev.StartTs) continue;
+                    double us = (double)(ev.EndTs - ev.StartTs) * 1000000.0 / (double)freq;
+                    if (us < 0 || us > 1000000.0) continue;
+                    double atSec = (ev.StartTs >= firstTs) ? ((double)(ev.StartTs - firstTs) / (double)freq) : 0.0;
+                    if (atSec < 0.1) continue; // skip 0.1s trace startup burst
+
+                    string mod = "unknown";
+                    int idx = Array.BinarySearch(bases, ev.Routine);
+                    if (idx < 0) idx = (~idx) - 1;
+                    if (idx >= 0 && idx < imgs.Length && ev.Routine >= imgs[idx].Base && ev.Routine < imgs[idx].Base + imgs[idx].Size)
+                        mod = imgs[idx].Name;
+
+                    bool isIsr = (ev.Kind == 1);
+                    Dictionary<string, Acc> map = isIsr ? isrStats : dpcStats;
+                    Acc a;
+                    if (!map.TryGetValue(mod, out a)) { a = new Acc(); map[mod] = a; }
+                    a.Count++;
+                    a.TotalUs += us;
+                    if (us > a.MaxUs) a.MaxUs = us;
+                    double lim = isIsr ? 25.0 : 100.0;
+                    if (us > lim) a.OverLim++;
+                    if (us > 500.0) a.Over500++;
+                    if (us > 1000.0) a.Over1000++;
+                    int cc; a.Cpus.TryGetValue(ev.Cpu, out cc); a.Cpus[ev.Cpu] = cc + 1;
+
+                    if (us >= lim)
+                    {
+                        ZhDpcSpikeRow sp = new ZhDpcSpikeRow();
+                        sp.Us = us;
+                        sp.Kind = isIsr ? "ISR" : "DPC";
+                        sp.Driver = mod;
+                        sp.Cpu = ev.Cpu;
+                        sp.AtSec = atSec;
+                        spikes.Add(sp);
+                    }
+                }
+
+                res.TopDpc = BuildRows("DPC", dpcStats, span, 10);
+                res.TopIsr = BuildRows("ISR", isrStats, span, 10);
+                spikes.Sort(delegate(ZhDpcSpikeRow x, ZhDpcSpikeRow y) { return y.Us.CompareTo(x.Us); });
+                int spCnt = Math.Min(10, spikes.Count);
+                res.WorstSpikes = new ZhDpcSpikeRow[spCnt];
+                for (int i = 0; i < spCnt; i++) res.WorstSpikes[i] = spikes[i];
+                res.Ok = true;
+            }
+            catch (Exception ex)
+            {
+                res.Error = ex.Message;
+            }
+            return res;
+        }
+
+        static ZhDriverDpcRow[] BuildRows(string kind, Dictionary<string, Acc> map, double span, int limit)
+        {
+            List<KeyValuePair<string, Acc>> list = new List<KeyValuePair<string, Acc>>(map);
+            list.Sort(delegate(KeyValuePair<string, Acc> x, KeyValuePair<string, Acc> y) { return y.Value.TotalUs.CompareTo(x.Value.TotalUs); });
+            int n = Math.Min(limit, list.Count);
+            ZhDriverDpcRow[] outRows = new ZhDriverDpcRow[n];
+            for (int i = 0; i < n; i++)
+            {
+                string drv = list[i].Key;
+                Acc a = list[i].Value;
+                List<KeyValuePair<int, int>> cList = new List<KeyValuePair<int, int>>(a.Cpus);
+                cList.Sort(delegate(KeyValuePair<int, int> x, KeyValuePair<int, int> y) { return y.Value.CompareTo(x.Value); });
+                List<string> cParts = new List<string>();
+                for (int j = 0; j < Math.Min(3, cList.Count); j++)
+                    cParts.Add(string.Format(CultureInfo.InvariantCulture, "CPU{0}:{1}%", cList[j].Key, (int)Math.Round(100.0 * cList[j].Value / a.Count)));
+                ZhDriverDpcRow r = new ZhDriverDpcRow();
+                r.Kind = kind;
+                r.Driver = drv;
+                r.CallsPerSec = a.Count / span;
+                r.AvgUs = a.TotalUs / a.Count;
+                r.MaxUs = a.MaxUs;
+                r.TotalUs = a.TotalUs;
+                r.OverLimit = a.OverLim;
+                r.Over500 = a.Over500;
+                r.Over1000 = a.Over1000;
+                r.TopCpus = string.Join(", ", cParts.ToArray());
+                outRows[i] = r;
+            }
+            return outRows;
+        }
+    }
+}
+'@
+    Add-Type -TypeDefinition $code -ErrorAction Stop
+}
+
+function Stop-ActiveDpcTrace {
+    param([bool]$SaveEtl = $false)
+    if ($Script:DpcPollTimer) { try { $Script:DpcPollTimer.Stop() } catch { } }
+    $ctx = $Script:DpcCtx
+    if (-not $ctx) { return }
+    if ($ctx.Running -and -not $SaveEtl) {
+        try {
+            if ('ZeroHook.DpcBench.ZhDpcTimer' -as [type]) {
+                [ZeroHook.DpcBench.ZhDpcTimer]::Cancel()
+                [ZeroHook.DpcBench.ZhDpcTimer]::Join()
+            }
+        } catch { }
+        if ($ctx.SnapA) { try { $ctx.SnapA.Dispose() } catch { }; $ctx.SnapA = $null }
+    }
+    if ($ctx.TraceTool -eq "logman") {
+        try { [void](Invoke-HiddenProcess -FilePath "logman.exe" -Arguments 'stop "NT Kernel Logger" -ets' -CaptureOutput -TimeoutMs 15000) } catch { }
+    } elseif ($ctx.TraceTool -eq "wpr") {
+        if ($SaveEtl -and $ctx.EtlPath) {
+            try { [void](Invoke-HiddenProcess -FilePath "wpr.exe" -Arguments "-stop `"$($ctx.EtlPath)`" -skipPdbGen" -CaptureOutput -TimeoutMs 25000) } catch { }
+        } else {
+            try { [void](Invoke-HiddenProcess -FilePath "wpr.exe" -Arguments "-cancel" -CaptureOutput -TimeoutMs 15000) } catch { }
+        }
+    }
+    $ctx.TraceTool = ""
+    if (-not $SaveEtl) {
+        foreach ($tp in @($ctx.EtlPath, $ctx.WprpPath)) {
+            if ($tp -and (Test-Path -LiteralPath $tp)) { try { Remove-Item -LiteralPath $tp -Force -ErrorAction SilentlyContinue } catch { } }
+        }
+        $ctx.EtlPath = ""; $ctx.WprpPath = ""
+        $ctx.Running = $false
+    }
+}
+
+function Complete-DpcLatencyCapture {
+    if ($Script:DpcPollTimer) { $Script:DpcPollTimer.Stop() }
+    $ctx = $Script:DpcCtx
+    $bc = [System.Windows.Media.BrushConverter]::new()
+    $snapB = $null
+    try {
+        $TxtDpcStatus.Text = "Stopping trace and analyzing drivers..."
+        $PrgDpc.IsIndeterminate = $true
+        try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
+        [ZeroHook.DpcBench.ZhDpcTimer]::Join()
+        $snapB = New-Object ZeroHook.DpcBench.ZhDpcSnap
+        $snapB.Take()
+        $hadTrace = ($ctx.TraceTool -ne "")
+        $traceUsed = $ctx.TraceTool
+        $etlFile = $ctx.EtlPath
+        Stop-ActiveDpcTrace -SaveEtl $true
+
+        $tRes = [ZeroHook.DpcBench.ZhDpcTimer]::LastResult
+        $cpuRows = [ZeroHook.DpcBench.ZhDpcSnap]::Diff($ctx.SnapA, $snapB)
+        $etlRes = $null
+        if ($hadTrace -and $etlFile -and (Test-Path -LiteralPath $etlFile)) {
+            $etlRes = [ZeroHook.DpcBench.ZhEtlDpcParser]::Parse($etlFile)
+        }
+
+        $lines = [System.Collections.Generic.List[string]]::new()
+        [void]$lines.Add("ZeroHook v$AppDisplayVersion - DPC & Interrupt Latency Report ($(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))")
+        [void]$lines.Add("Duration: $($ctx.Seconds) s  |  Trace: $(if ($hadTrace) { $traceUsed } else { 'unavailable (timer + CPU counters only)' })")
+        [void]$lines.Add("")
+
+        if ($tRes -and $tRes.Count -gt 0) {
+            $TxtDpcCardTimer.Text = ("{0:0} us / {1:0.00} ms" -f $tRes.P99ExtraUs, ($tRes.WorstExtraUs / 1000.0))
+            $TxtDpcCardTimer.Foreground = $bc.ConvertFromString($(if ($tRes.WorstExtraUs -ge 2000 -or $tRes.Over1000 -ge 5) { "#F87171" } elseif ($tRes.P99ExtraUs -ge 250 -or $tRes.Over500 -ge 3) { "#FBBF24" } else { "#4ADE80" }))
+            [void]$lines.Add("1. TIMER WAKE-UP LATENCY (1 ms time-critical timer, $(if ($tRes.HighResolution) { 'high-res' } else { 'standard' }))")
+            [void]$lines.Add(("   Samples: {0}  |  Baseline median: {1:0.0} us" -f $tRes.Count, $tRes.MedianUs))
+            [void]$lines.Add(("   Extra delay: 90% = {0:0.0} us  |  99% = {1:0.0} us  |  99.9% = {2:0.0} us  |  Worst = {3:0.0} us ({4:0.00} ms)" -f $tRes.P90ExtraUs, $tRes.P99ExtraUs, $tRes.P999ExtraUs, $tRes.WorstExtraUs, ($tRes.WorstExtraUs / 1000.0)))
+            [void]$lines.Add(("   Delays > 100 us: {0}  |  > 500 us: {1}  |  > 1000 us: {2}" -f $tRes.Over100, $tRes.Over500, $tRes.Over1000))
+            if ($tRes.GcOver500 -gt 0) { [void]$lines.Add("   Note: $($tRes.GcOver500) delay(s) > 500 us happened during .NET GC inside this window (not your PC).") }
+            [void]$lines.Add("")
+        }
+
+        if ($cpuRows -and $cpuRows.Length -gt 0) {
+            $totIrq = 0.0; $totDpc = 0.0; $busiest = $cpuRows[0]
+            foreach ($cr in $cpuRows) {
+                $totIrq += $cr.IrqPerSec; $totDpc += $cr.DpcPerSec
+                if ($cr.IrqPerSec -gt $busiest.IrqPerSec) { $busiest = $cr }
+            }
+            $share = if ($totIrq -gt 0) { [math]::Round(100.0 * $busiest.IrqPerSec / $totIrq, 0) } else { 0 }
+            $TxtDpcCardCpu.Text = "CPU $($busiest.Cpu) ($share%)"
+            $TxtDpcCardCpu.Foreground = $bc.ConvertFromString($(if ($share -ge 65 -and $cpuRows.Length -ge 4) { "#FBBF24" } else { "#4ADE80" }))
+            [void]$lines.Add("2. PER-CPU INTERRUPT & DPC LOAD")
+            [void]$lines.Add(("   {0,-6} {1,7} {2,11} {3,12} {4,10} {5,11}" -f "CPU", "DPC %", "Interrupt %", "Int/s", "DPC/s", "Switches/s"))
+            foreach ($cr in $cpuRows) {
+                [void]$lines.Add(("   {0,-6} {1,6:0.00}% {2,10:0.00}% {3,12:0} {4,10:0} {5,11:0}" -f ("CPU " + $cr.Cpu), $cr.DpcPct, $cr.IrqPct, $cr.IrqPerSec, $cr.DpcPerSec, $cr.SwitchesPerSec))
+            }
+            if ($share -ge 65 -and $cpuRows.Length -ge 4) {
+                [void]$lines.Add("   Note: CPU $($busiest.Cpu) handled $share% of all hardware interrupts. Check MSI Mode & Interrupts on this tab.")
+            }
+            [void]$lines.Add("")
+        }
+
+        if ($etlRes -and $etlRes.Ok) {
+            if ($etlRes.WorstSpikes.Length -gt 0) {
+                $w = $etlRes.WorstSpikes[0]
+                $TxtDpcCardDriver.Text = ("{0} ({1:0} us {2})" -f $w.Driver, $w.Us, $w.Kind)
+                $TxtDpcCardDriver.Foreground = $bc.ConvertFromString($(if ($w.Us -ge 1000) { "#F87171" } elseif ($w.Us -ge 250) { "#FBBF24" } else { "#4ADE80" }))
+            } else {
+                $TxtDpcCardDriver.Text = "Clean (< 100 us)"
+                $TxtDpcCardDriver.Foreground = $bc.ConvertFromString("#4ADE80")
+            }
+            [void]$lines.Add(("3. TOP DRIVERS BY DPC TIME (span {0:0.1} s, {1} kernel images, {2} events; limit: 100 us)" -f $etlRes.SpanSeconds, $etlRes.KernelImages, $etlRes.TotalEvents))
+            if ($etlRes.TopDpc.Length -gt 0) {
+                [void]$lines.Add(("   {0,-24} {1,8} {2,8} {3,9} {4,7} {5,7}  {6}" -f "Driver", "Calls/s", "Avg us", "Max us", ">100us", ">500us", "Main CPUs"))
+                foreach ($dr in $etlRes.TopDpc) {
+                    [void]$lines.Add(("   {0,-24} {1,8:0.1} {2,8:0.1} {3,9:0.1} {4,7} {5,7}  {6}" -f $dr.Driver, $dr.CallsPerSec, $dr.AvgUs, $dr.MaxUs, $dr.OverLimit, $dr.Over500, $dr.TopCpus))
+                }
+            } else { [void]$lines.Add("   (no DPC events)") }
+            [void]$lines.Add("")
+            [void]$lines.Add("4. TOP DRIVERS BY ISR TIME (limit: 25 us)")
+            if ($etlRes.TopIsr.Length -gt 0) {
+                [void]$lines.Add(("   {0,-24} {1,8} {2,8} {3,9} {4,7} {5,7}  {6}" -f "Driver", "Calls/s", "Avg us", "Max us", ">25us", ">500us", "Main CPUs"))
+                foreach ($dr in $etlRes.TopIsr) {
+                    [void]$lines.Add(("   {0,-24} {1,8:0.1} {2,8:0.1} {3,9:0.1} {4,7} {5,7}  {6}" -f $dr.Driver, $dr.CallsPerSec, $dr.AvgUs, $dr.MaxUs, $dr.OverLimit, $dr.Over500, $dr.TopCpus))
+                }
+            } else { [void]$lines.Add("   (no ISR events)") }
+            [void]$lines.Add("")
+            if ($etlRes.WorstSpikes.Length -gt 0) {
+                [void]$lines.Add("5. LONGEST SINGLE DPC / ISR SPIKES")
+                foreach ($sp in $etlRes.WorstSpikes) {
+                    [void]$lines.Add(("   {0,8:0.1} us  {1,-3}  {2,-24} CPU {3,2}  at {4:0.2} s" -f $sp.Us, $sp.Kind, $sp.Driver, $sp.Cpu, $sp.AtSec))
+                }
+            }
+        } else {
+            $TxtDpcCardDriver.Text = "No kernel trace"
+            $TxtDpcCardDriver.Foreground = $bc.ConvertFromString("#FBBF24")
+            [void]$lines.Add("3. PER-DRIVER DPC/ISR TRACE")
+            [void]$lines.Add("   $(if ($etlRes -and $etlRes.Error) { $etlRes.Error } else { 'Kernel trace did not start (requires administrator and a free NT Kernel Logger or WPR session).' })")
+        }
+
+        $ctx.ReportText = ($lines -join "`r`n")
+        $TxtDpcOutput.Text = $ctx.ReportText
+        $BtnDpcCopy.IsEnabled = $true
+        $BtnDpcSave.IsEnabled = $true
+        if ($BtnDpcClear) { $BtnDpcClear.IsEnabled = $true }
+        $TxtDpcStatus.Text = "Done."
+        $TxtDpcStatus.Foreground = $bc.ConvertFromString("#4ADE80")
+    } catch {
+        $TxtDpcStatus.Text = "Failed: $($_.Exception.Message)"
+        $TxtDpcStatus.Foreground = $bc.ConvertFromString("#F87171")
+        $TxtDpcOutput.Text = "DPC & Latency Check failed: $($_.Exception.Message)"
+        if ($BtnDpcClear) { $BtnDpcClear.IsEnabled = $true }
+    } finally {
+        if ($ctx.SnapA) { $ctx.SnapA.Dispose(); $ctx.SnapA = $null }
+        if ($snapB) { $snapB.Dispose() }
+        Stop-ActiveDpcTrace -SaveEtl $false
+        $PrgDpc.IsIndeterminate = $false
+        $PrgDpc.Visibility = [System.Windows.Visibility]::Collapsed
+        $BtnDpcStart.IsEnabled = $true
+        $CmbDpcSeconds.IsEnabled = $true
+        $BtnDpcStart.Content = "Start check"
+    }
+}
+
+function Initialize-DpcLatencyTab {
+    if (-not $BtnDpcStart -or -not $CmbDpcSeconds) { return }
+    $Script:DpcDefaultStatusText = $TxtDpcStatus.Text
+    $Script:DpcDefaultOutputText = $TxtDpcOutput.Text
+
+    $CmbDpcSeconds.Items.Clear()
+    foreach ($secOpt in @(15, 30)) {
+        $ci = New-Object System.Windows.Controls.ComboBoxItem
+        $ci.Content = "$secOpt seconds"
+        $ci.Tag = $secOpt
+        [void]$CmbDpcSeconds.Items.Add($ci)
+    }
+    $CmbDpcSeconds.SelectedIndex = 0
+
+    $Script:DpcPollTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $Script:DpcPollTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+
+    $Script:DpcPollTimer.Add_Tick({
+        $ctx = $Script:DpcCtx
+        if (-not $ctx.Running) { $Script:DpcPollTimer.Stop(); return }
+        $elapsed = ([DateTime]::UtcNow - $ctx.StartUtc).TotalSeconds
+        $pct = [math]::Min(100, [math]::Max(0, ($elapsed / [math]::Max(1, $ctx.Seconds)) * 100.0))
+        $PrgDpc.Value = $pct
+        $rem = [math]::Max(0, [math]::Ceiling($ctx.Seconds - $elapsed))
+        $TxtDpcStatus.Text = "Measuring... ${rem}s left - leave your PC idle$(if ($ctx.TraceTool) { " (kernel trace: $($ctx.TraceTool))" })"
+        if (-not [ZeroHook.DpcBench.ZhDpcTimer]::IsRunning -and $elapsed -ge 1.0) {
+            Complete-DpcLatencyCapture
+        }
+    })
+
+    $BtnDpcStart.Add_Click({
+        $ctx = $Script:DpcCtx
+        if ($ctx.Running) { return }
+        $bc = [System.Windows.Media.BrushConverter]::new()
+        $sec = if ($CmbDpcSeconds.SelectedItem -and $CmbDpcSeconds.SelectedItem.Tag) { [int]$CmbDpcSeconds.SelectedItem.Tag } else { 15 }
+        $ctx.Seconds = $sec
+        $ctx.Running = $true
+        $BtnDpcStart.IsEnabled = $false
+        $CmbDpcSeconds.IsEnabled = $false
+        $BtnDpcCopy.IsEnabled = $false
+        $BtnDpcSave.IsEnabled = $false
+        if ($BtnDpcClear) { $BtnDpcClear.IsEnabled = $false }
+        $TxtDpcCardTimer.Text = "..."; $TxtDpcCardDriver.Text = "..."; $TxtDpcCardCpu.Text = "..."
+        $TxtDpcCardTimer.Foreground = $bc.ConvertFromString("#E4E4E7")
+        $TxtDpcCardDriver.Foreground = $bc.ConvertFromString("#E4E4E7")
+        $TxtDpcCardCpu.Foreground = $bc.ConvertFromString("#E4E4E7")
+        $PrgDpc.IsIndeterminate = $true
+        $PrgDpc.Visibility = [System.Windows.Visibility]::Visible
+        $TxtDpcStatus.Text = "Preparing native latency sampler and kernel trace..."
+        $TxtDpcStatus.Foreground = $bc.ConvertFromString("#38BDF8")
+        try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
+
+        try {
+            Ensure-DpcBenchNative
+            $stamp = [DateTime]::UtcNow.ToString("yyyyMMdd-HHmmss")
+            $ctx.EtlPath = Join-Path $env:TEMP "ZeroHook-DpcTrace-$stamp.etl"
+            $ctx.WprpPath = Join-Path $env:TEMP "ZeroHook-DpcTrace-$stamp.wprp"
+            $ctx.TraceTool = ""
+
+            # Try NT Kernel Logger via logman first; fall back to WPR if another profiler holds it
+            try {
+                $q = Invoke-HiddenProcess -FilePath "logman.exe" -Arguments 'query "NT Kernel Logger" -ets' -CaptureOutput -TimeoutMs 5000
+                if ($q.ExitCode -ne 0) {
+                    $st = Invoke-HiddenProcess -FilePath "logman.exe" -Arguments "start `"NT Kernel Logger`" -p `"Windows Kernel Trace`" `"(dpc,isr,img)`" -ct perf -bs 1024 -nb 64 512 -o `"$($ctx.EtlPath)`" -ets" -CaptureOutput -TimeoutMs 10000
+                    if ($st.ExitCode -eq 0) { $ctx.TraceTool = "logman" }
+                }
+            } catch { }
+            if (-not $ctx.TraceTool) {
+                try {
+                    $wprXml = @"
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0" Author="ZeroHook">
+  <Profiles>
+    <SystemCollector Id="ZhCollector" Name="ZeroHook DPC Collector">
+      <BufferSize Value="1024" />
+      <Buffers Value="128" />
+    </SystemCollector>
+    <SystemProvider Id="ZhProvider">
+      <Keywords>
+        <Keyword Value="ProcessThread" />
+        <Keyword Value="Loader" />
+        <Keyword Value="DPC" />
+        <Keyword Value="Interrupt" />
+      </Keywords>
+    </SystemProvider>
+    <Profile Id="ZeroHookDpc.Verbose.File" Name="ZeroHookDpc" Description="DPC and ISR times" LoggingMode="File" DetailLevel="Verbose">
+      <Collectors>
+        <SystemCollectorId Value="ZhCollector">
+          <SystemProviderId Value="ZhProvider" />
+        </SystemCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>
+"@
+                    [System.IO.File]::WriteAllText($ctx.WprpPath, $wprXml, (New-Object System.Text.UTF8Encoding($false)))
+                    $wst = Invoke-HiddenProcess -FilePath "wpr.exe" -Arguments "-start `"$($ctx.WprpPath)!ZeroHookDpc`" -filemode" -CaptureOutput -TimeoutMs 10000
+                    if ($wst.ExitCode -eq 0) { $ctx.TraceTool = "wpr" }
+                } catch { }
+            }
+
+            $ctx.SnapA = New-Object ZeroHook.DpcBench.ZhDpcSnap
+            $ctx.SnapA.Take()
+            $ctx.StartUtc = [DateTime]::UtcNow
+            $PrgDpc.IsIndeterminate = $false
+            $PrgDpc.Value = 0
+            [ZeroHook.DpcBench.ZhDpcTimer]::Start($sec)
+            $Script:DpcPollTimer.Start()
+        } catch {
+            $TxtDpcStatus.Text = "Could not start: $($_.Exception.Message)"
+            $TxtDpcStatus.Foreground = $bc.ConvertFromString("#F87171")
+            Stop-ActiveDpcTrace -SaveEtl $false
+            $PrgDpc.IsIndeterminate = $false
+            $PrgDpc.Visibility = [System.Windows.Visibility]::Collapsed
+            $BtnDpcStart.IsEnabled = $true
+            $CmbDpcSeconds.IsEnabled = $true
+        }
+    })
+
+    $BtnDpcCopy.Add_Click({
+        $ctx = $Script:DpcCtx
+        if (-not $ctx.ReportText) { return }
+        try {
+            [System.Windows.Clipboard]::SetText($ctx.ReportText)
+            $TxtDpcStatus.Text = "Report copied to clipboard."
+            $TxtDpcStatus.Foreground = ([System.Windows.Media.BrushConverter]::new()).ConvertFromString("#4ADE80")
+        } catch { }
+    })
+
+    if ($BtnDpcClear) {
+        $BtnDpcClear.Add_Click({
+            $ctx = $Script:DpcCtx
+            if ($ctx.Running) { return }
+            $bc = [System.Windows.Media.BrushConverter]::new()
+            $ctx.ReportText = ""
+            $TxtDpcOutput.Text = $Script:DpcDefaultOutputText
+            $TxtDpcCardTimer.Text = "-"; $TxtDpcCardDriver.Text = "-"; $TxtDpcCardCpu.Text = "-"
+            $TxtDpcCardTimer.Foreground = $bc.ConvertFromString("#FFFFFF")
+            $TxtDpcCardDriver.Foreground = $bc.ConvertFromString("#FFFFFF")
+            $TxtDpcCardCpu.Foreground = $bc.ConvertFromString("#FFFFFF")
+            $BtnDpcCopy.IsEnabled = $false
+            $BtnDpcSave.IsEnabled = $false
+            $BtnDpcClear.IsEnabled = $false
+            $TxtDpcStatus.Text = $Script:DpcDefaultStatusText
+            $TxtDpcStatus.Foreground = $bc.ConvertFromString("#38BDF8")
+        })
+    }
+
+    $BtnDpcSave.Add_Click({
+        $ctx = $Script:DpcCtx
+        if (-not $ctx.ReportText) { return }
+        $dlg = New-Object Microsoft.Win32.SaveFileDialog
+        $dlg.Title = "Save DPC & Latency Report"
+        $dlg.Filter = "Text files (*.txt)|*.txt"
+        $dlg.FileName = "ZeroHook-DpcLatency-$(Get-Date -Format 'yyyyMMdd-HHmmss').txt"
+        try { $dlg.InitialDirectory = [Environment]::GetFolderPath("Desktop") } catch { }
+        if ($dlg.ShowDialog($Window) -eq $true) {
+            try {
+                [System.IO.File]::WriteAllText($dlg.FileName, $ctx.ReportText, (New-Object System.Text.UTF8Encoding($false)))
+                $TxtDpcStatus.Text = "Saved to $(Hide-Username $dlg.FileName)"
+                $TxtDpcStatus.Foreground = ([System.Windows.Media.BrushConverter]::new()).ConvertFromString("#4ADE80")
+            } catch {
+                [void](Show-ZeroHookMessage -Title "Save report" -Kind Error -Heading "Could not save file" -Text "$($_.Exception.Message)")
+            }
+        }
+    })
+}
+
+# --- MSI MODE & INTERRUPT AFFINITY VIEWER (READ-ONLY) ---
+# Inspects active PCI GPU, NIC, NVMe/Storage, USB host and Audio controllers under
+# HKLM:\SYSTEM\CurrentControlSet\Enum\PCI\*\*\Device Parameters\Interrupt Management. Never modifies registry.
+function Get-MsiInterruptDevices {
+    $classLabels = @{
+        "{4d36e968-e325-11ce-bfc1-08002be10318}" = "GPU"
+        "{4d36e972-e325-11ce-bfc1-08002be10318}" = "Network"
+        "{4d36e97b-e325-11ce-bfc1-08002be10318}" = "Storage"
+        "{4d36e96a-e325-11ce-bfc1-08002be10318}" = "Storage"
+        "{36fc9e60-c465-11cf-8056-444553540000}" = "USB"
+        "{4d36e96c-e325-11ce-bfc1-08002be10318}" = "Audio"
+    }
+    $policyNames = @{
+        0 = "Default (OS managed)"
+        1 = "All close processors"
+        2 = "One close processor"
+        3 = "All processors"
+        4 = "Specified cores"
+        5 = "Spread across cores"
+    }
+    $prioNames = @{ 0 = "Undefined"; 1 = "Low"; 2 = "Normal"; 3 = "High" }
+
+    # Prefer present PCI devices via Win32_PnPEntity when CIM is reachable; otherwise fall back to all PCI enum keys
+    $presentIds = $null
+    try {
+        $pnp = @(Get-CimInstance -ClassName Win32_PnPEntity -Filter "PNPDeviceID LIKE 'PCI\\%' AND Status = 'OK'" -ErrorAction Stop)
+        if ($pnp.Count -gt 0) {
+            $presentIds = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($p in $pnp) { if ($p.PNPDeviceID) { [void]$presentIds.Add([string]$p.PNPDeviceID) } }
+        }
+    } catch { }
+
+    $out = [System.Collections.Generic.List[object]]::new()
+    $pciRoot = "HKLM:\SYSTEM\CurrentControlSet\Enum\PCI"
+    if (-not (Test-Path -LiteralPath $pciRoot)) { return @() }
+    foreach ($venKey in @(Get-ChildItem -LiteralPath $pciRoot -ErrorAction SilentlyContinue)) {
+        foreach ($instKey in @(Get-ChildItem -LiteralPath $venKey.PSPath -ErrorAction SilentlyContinue)) {
+            $pnpId = "PCI\$($venKey.PSChildName)\$($instKey.PSChildName)"
+            if ($null -ne $presentIds -and -not $presentIds.Contains($pnpId)) { continue }
+            $clsGuid = "$($instKey.GetValue('ClassGUID'))".ToLowerInvariant()
+            if (-not $classLabels.ContainsKey($clsGuid)) { continue }
+            $cat = $classLabels[$clsGuid]
+            $rawName = "$($instKey.GetValue('FriendlyName'))"
+            if (-not $rawName) { $rawName = "$($instKey.GetValue('DeviceDesc'))" }
+            if ($rawName -match '^@[^;]+;(.+)$') { $rawName = $Matches[1] }
+            elseif ($rawName -match ';(.+)$' -and $rawName -notmatch ';\([^)]+\)$') { $rawName = $Matches[1] }
+            # Decode INF format-string descriptions like "%1 USB %2 eXtensible Host Controller - %3 (Microsoft);(AMD,3.10,1.20)"
+            if ($rawName -match '^(.+?);\(([^)]+)\)$') {
+                $tpl = $Matches[1]
+                $tplArgs = $Matches[2] -split ','
+                for ($ai = 0; $ai -lt $tplArgs.Count; $ai++) {
+                    $tpl = $tpl.Replace("%$($ai + 1)", $tplArgs[$ai].Trim())
+                }
+                $rawName = $tpl
+            }
+            $rawName = $rawName.Trim()
+            if (-not $rawName) { continue }
+            # Under USB class, keep host controllers only (skip hubs/composite devices which don't have PCI MSI)
+            if ($cat -eq "USB" -and $rawName -notmatch '(?i)Host Controller|xHCI|eHCI|oHCI|uHCI') { continue }
+
+            $irqRoot = "$($instKey.PSPath)\Device Parameters\Interrupt Management"
+            $msiPath = "$irqRoot\MessageSignaledInterruptProperties"
+            $affPath = "$irqRoot\Affinity Policy"
+            $msiSup = Get-RegistryValueFast -Path $msiPath -Name "MSISupported"
+            $msiLim = Get-RegistryValueFast -Path $msiPath -Name "MessageNumberLimit"
+            $msiOn = ($null -ne $msiSup -and [int]$msiSup -eq 1)
+            $msiText = if ($msiOn) {
+                if ($null -ne $msiLim -and [int]$msiLim -gt 0) { "MSI ON (limit $([int]$msiLim))" } else { "MSI ON" }
+            } elseif ($null -ne $msiSup) { "Line IRQ (MSI off)" } else { "Line IRQ (default)" }
+
+            $polVal = Get-RegistryValueFast -Path $affPath -Name "DevicePolicy"
+            $prioVal = Get-RegistryValueFast -Path $affPath -Name "DevicePriority"
+            $maskBytes = Get-RegistryValueFast -Path $affPath -Name "AssignmentSetOverride"
+            $polText = if ($null -ne $polVal -and $policyNames.ContainsKey([int]$polVal)) { $policyNames[[int]$polVal] } elseif ($null -ne $polVal) { "Policy $([int]$polVal)" } else { "Default (OS managed)" }
+            if ($maskBytes -is [byte[]] -and $maskBytes.Length -gt 0) {
+                $cores = [System.Collections.Generic.List[int]]::new()
+                for ($bi = 0; $bi -lt $maskBytes.Length; $bi++) {
+                    $bv = [int]$maskBytes[$bi]
+                    for ($bit = 0; $bit -lt 8; $bit++) {
+                        if (($bv -band (1 -shl $bit)) -ne 0) { [void]$cores.Add($bi * 8 + $bit) }
+                    }
+                }
+                if ($cores.Count -gt 0) { $polText += " [CPU $($cores -join ', ')]" }
+            }
+            if ($null -ne $prioVal -and $prioNames.ContainsKey([int]$prioVal) -and [int]$prioVal -ne 0) {
+                $polText += " ($($prioNames[[int]$prioVal]) prio)"
+            }
+            [void]$out.Add([PSCustomObject]@{
+                Category = $cat; Name = $rawName; MsiOn = $msiOn; MsiText = $msiText; PolicyText = $polText; PnpId = $pnpId
+            })
+        }
+    }
+    $catOrder = @{ "GPU" = 0; "Network" = 1; "Storage" = 2; "USB" = 3; "Audio" = 4 }
+    return @($out.ToArray() | Sort-Object @{ Expression = { $catOrder[$_.Category] } }, Name)
+}
+
+function Format-MsiInterruptText {
+    param([object[]]$Devices)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    [void]$lines.Add("ZeroHook v$AppDisplayVersion - MSI Mode & Interrupt Affinity (read-only)")
+    [void]$lines.Add("")
+    foreach ($d in @($Devices)) {
+        [void]$lines.Add(("  [{0,-7}] {1,-44} | {2,-18} | {3}" -f $d.Category, $d.Name, $d.MsiText, $d.PolicyText))
+    }
+    return ($lines -join "`r`n")
+}
+
+function Refresh-MsiAffinityTab {
+    if (-not $MsiPanel -or -not $TxtMsiSummary) { return }
+    $bc = [System.Windows.Media.BrushConverter]::new()
+    $MsiPanel.Children.Clear()
+    if ($TxtMsiNote) { $TxtMsiNote.Text = "" }
+    $TxtMsiSummary.Text = "Reading PCI devices..."
+    $TxtMsiSummary.Foreground = $bc.ConvertFromString("#E4E4E7")
+    try { $Window.Dispatcher.Invoke([Action]{ }, [System.Windows.Threading.DispatcherPriority]::Background) } catch { }
+
+    $devs = @(Get-MsiInterruptDevices)
+    $Script:MsiDevices = $devs
+    $Script:MsiTabLoaded = $true
+    $msiOnCnt = @($devs | Where-Object { $_.MsiOn }).Count
+    $irqCnt = $devs.Count - $msiOnCnt
+    $TxtMsiSummary.Text = "$($devs.Count) PCI devices   |   $msiOnCnt using MSI   |   $irqCnt using legacy Line IRQ"
+    $TxtMsiSummary.Foreground = $bc.ConvertFromString($(if ($irqCnt -gt 0) { "#FBBF24" } else { "#4ADE80" }))
+
+    if ($devs.Count -eq 0) {
+        $empty = New-Object System.Windows.Controls.TextBlock
+        $empty.Text = "No PCI GPU, network, storage, USB or audio controllers could be enumerated."
+        $empty.Foreground = $bc.ConvertFromString("#A1A1AA")
+        $empty.Margin = [System.Windows.Thickness]::new(4, 8, 4, 8)
+        [void]$MsiPanel.Children.Add($empty)
+        return
+    }
+
+    # Column header row aligned to the cards via SharedSizeGroup
+    $hdrGrid = New-Object System.Windows.Controls.Grid
+    $hdrGrid.Margin = [System.Windows.Thickness]::new(13, 0, 13, 6)
+    $hc0 = New-Object System.Windows.Controls.ColumnDefinition; $hc0.Width = [System.Windows.GridLength]::Auto; $hc0.SharedSizeGroup = "MsiCat"
+    $hc1 = New-Object System.Windows.Controls.ColumnDefinition; $hc1.Width = [System.Windows.GridLength]::Auto; $hc1.SharedSizeGroup = "MsiDev"
+    $hc2 = New-Object System.Windows.Controls.ColumnDefinition; $hc2.Width = [System.Windows.GridLength]::Auto; $hc2.SharedSizeGroup = "MsiBadge"
+    $hc3 = New-Object System.Windows.Controls.ColumnDefinition; $hc3.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+    [void]$hdrGrid.ColumnDefinitions.Add($hc0); [void]$hdrGrid.ColumnDefinitions.Add($hc1); [void]$hdrGrid.ColumnDefinitions.Add($hc2); [void]$hdrGrid.ColumnDefinitions.Add($hc3)
+    $hdrLabels = @("TYPE", "DEVICE", "MSI MODE", "INTERRUPT AFFINITY")
+    for ($hi = 0; $hi -lt $hdrLabels.Count; $hi++) {
+        $ht = New-Object System.Windows.Controls.TextBlock
+        $ht.Text = $hdrLabels[$hi]
+        $ht.FontSize = 10.5; $ht.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $ht.Foreground = $bc.ConvertFromString("#71717A")
+        if ($hi -eq 0) { $ht.MinWidth = 72; $ht.Margin = [System.Windows.Thickness]::new(0, 0, 12, 0) }
+        elseif ($hi -eq 1) { $ht.Margin = [System.Windows.Thickness]::new(0, 0, 28, 0) }
+        elseif ($hi -eq 2) { $ht.MinWidth = 148; $ht.Margin = [System.Windows.Thickness]::new(0, 0, 20, 0) }
+        [System.Windows.Controls.Grid]::SetColumn($ht, $hi)
+        [void]$hdrGrid.Children.Add($ht)
+    }
+    [void]$MsiPanel.Children.Add($hdrGrid)
+
+    foreach ($d in $devs) {
+        $card = New-Object System.Windows.Controls.Border
+        $card.Background = $bc.ConvertFromString("#1C1C21")
+        $card.BorderBrush = $bc.ConvertFromString($(if (-not $d.MsiOn) { "#854D0E" } else { "#2C2C33" }))
+        $card.BorderThickness = [System.Windows.Thickness]::new(1)
+        $card.CornerRadius = [System.Windows.CornerRadius]::new(6)
+        $card.Padding = [System.Windows.Thickness]::new(12, 8, 12, 8)
+        $card.Margin = [System.Windows.Thickness]::new(0, 0, 0, 6)
+
+        $g = New-Object System.Windows.Controls.Grid
+        $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto; $c0.SharedSizeGroup = "MsiCat"
+        $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::Auto; $c1.SharedSizeGroup = "MsiDev"
+        $c2 = New-Object System.Windows.Controls.ColumnDefinition; $c2.Width = [System.Windows.GridLength]::Auto; $c2.SharedSizeGroup = "MsiBadge"
+        $c3 = New-Object System.Windows.Controls.ColumnDefinition; $c3.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        [void]$g.ColumnDefinitions.Add($c0); [void]$g.ColumnDefinitions.Add($c1); [void]$g.ColumnDefinitions.Add($c2); [void]$g.ColumnDefinitions.Add($c3)
+
+        $catTxt = New-Object System.Windows.Controls.TextBlock
+        $catTxt.Text = $d.Category
+        $catTxt.FontSize = 11.5; $catTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $catTxt.Foreground = $bc.ConvertFromString("#38BDF8")
+        $catTxt.MinWidth = 72
+        $catTxt.Margin = [System.Windows.Thickness]::new(0, 0, 12, 0)
+        $catTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [System.Windows.Controls.Grid]::SetColumn($catTxt, 0)
+        [void]$g.Children.Add($catTxt)
+
+        $nameTxt = New-Object System.Windows.Controls.TextBlock
+        $nameTxt.Text = $d.Name
+        $nameTxt.FontSize = 12.5; $nameTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $nameTxt.Foreground = $bc.ConvertFromString("#F4F4F5")
+        $nameTxt.MaxWidth = 520
+        $nameTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
+        $nameTxt.Margin = [System.Windows.Thickness]::new(0, 0, 28, 0)
+        $nameTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [System.Windows.Controls.Grid]::SetColumn($nameTxt, 1)
+        [void]$g.Children.Add($nameTxt)
+
+        $msiPill = New-Object System.Windows.Controls.Border
+        $msiPill.Background = $bc.ConvertFromString($(if ($d.MsiOn) { "#102A1E" } else { "#2A2410" }))
+        $msiPill.BorderBrush = $bc.ConvertFromString($(if ($d.MsiOn) { "#166534" } else { "#854D0E" }))
+        $msiPill.BorderThickness = [System.Windows.Thickness]::new(1)
+        $msiPill.CornerRadius = [System.Windows.CornerRadius]::new(4)
+        $msiPill.Padding = [System.Windows.Thickness]::new(7, 2, 7, 2)
+        $msiPill.Margin = [System.Windows.Thickness]::new(0, 0, 20, 0)
+        $msiPill.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+        $msiPill.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        $msiTxt = New-Object System.Windows.Controls.TextBlock
+        $msiTxt.Text = $d.MsiText; $msiTxt.FontSize = 11; $msiTxt.FontWeight = [System.Windows.FontWeights]::SemiBold
+        $msiTxt.Foreground = $bc.ConvertFromString($(if ($d.MsiOn) { "#4ADE80" } else { "#FBBF24" }))
+        $msiPill.Child = $msiTxt
+        [System.Windows.Controls.Grid]::SetColumn($msiPill, 2)
+        [void]$g.Children.Add($msiPill)
+
+        $polTxt = New-Object System.Windows.Controls.TextBlock
+        $polTxt.Text = $d.PolicyText
+        $polTxt.FontSize = 11.5; $polTxt.Foreground = $bc.ConvertFromString("#D4D4D8")
+        $polTxt.TextWrapping = [System.Windows.TextWrapping]::Wrap
+        $polTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+        [System.Windows.Controls.Grid]::SetColumn($polTxt, 3)
+        [void]$g.Children.Add($polTxt)
+
+        $card.Child = $g
+        [void]$MsiPanel.Children.Add($card)
+    }
+}
+
+function Switch-PcDiagSubTab {
+    param([string]$SubTab, [switch]$NoLoad)
+    $Script:PcDiagActiveSubTab = $SubTab
+    $bc = [System.Windows.Media.BrushConverter]::new()
+    $map = @{
+        "Health" = @{ Btn = $BtnDiagTabHealth; Panel = $PnlDiagHealth; Accent = "#4ADE80" }
+        "Dpc"    = @{ Btn = $BtnDiagTabDpc;    Panel = $PnlDiagDpc;    Accent = "#38BDF8" }
+        "Msi"    = @{ Btn = $BtnDiagTabMsi;    Panel = $PnlDiagMsi;    Accent = "#38BDF8" }
+    }
+    foreach ($k in $map.Keys) {
+        $isAct = ($k -eq $SubTab)
+        $b = $map[$k].Btn
+        $p = $map[$k].Panel
+        if ($p) { $p.Visibility = if ($isAct) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed } }
+        if ($b) {
+            $b.Background  = $bc.ConvertFromString($(if ($isAct) { "#26262C" } else { "Transparent" }))
+            $b.BorderBrush = $bc.ConvertFromString($(if ($isAct) { $map[$k].Accent } else { "Transparent" }))
+            $b.Foreground  = $bc.ConvertFromString($(if ($isAct) { $map[$k].Accent } else { "#9CA3AF" }))
+        }
+    }
+    if ($NoLoad) { return }
+    if ($SubTab -eq "Health" -and -not $Script:PcHealthTabLoaded) {
+        Refresh-PcHealthCheckTab
+    } elseif ($SubTab -eq "Msi" -and -not $Script:MsiTabLoaded) {
+        Refresh-MsiAffinityTab
+    }
+}
+
+# --- ZEROHOOK PROFILE EXPORT / IMPORT ---
+# Exports portable user preferences (options, Windows tweaks, Game launchers, RGB protector and Exclusions List)
+# with %USERPROFILE% normalized so moving to another PC or Windows username stays clean and private.
+function ConvertTo-PortableExclusionId {
+    param([string]$Id)
+    if ([string]::IsNullOrWhiteSpace($Id)) { return "" }
+    $prof = if ($Script:UserContext -and $Script:UserContext.ProfilePath) { $Script:UserContext.ProfilePath.TrimEnd('\') } else { "$env:USERPROFILE".TrimEnd('\') }
+    if ($prof -and $Id.IndexOf($prof, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        return ([regex]::Replace($Id, [regex]::Escape($prof), '%USERPROFILE%', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase))
+    }
+    return $Id
+}
+
+function ConvertFrom-PortableExclusionId {
+    param([string]$Id)
+    if ([string]::IsNullOrWhiteSpace($Id)) { return "" }
+    $prof = if ($Script:UserContext -and $Script:UserContext.ProfilePath) { $Script:UserContext.ProfilePath.TrimEnd('\') } else { "$env:USERPROFILE".TrimEnd('\') }
+    if ($prof -and $Id.IndexOf('%USERPROFILE%', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        return ([regex]::Replace($Id, '%USERPROFILE%', $prof.Replace('$', '$$'), [System.Text.RegularExpressions.RegexOptions]::IgnoreCase))
+    }
+    return $Id
+}
+
+function Get-ZeroHookProfileObject {
+    $excl = @()
+    foreach ($id in @(Get-SavedExclusions)) {
+        $p = ConvertTo-PortableExclusionId -Id "$id"
+        if ($p) { $excl += $p }
+    }
+    return [PSCustomObject][ordered]@{
+        Format        = "ZeroHookProfile"
+        SchemaVersion = 1
+        AppVersion    = $AppVersion
+        ExportedUtc   = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+        Options       = [PSCustomObject][ordered]@{
+            BlockSteamFossilize      = [bool](Get-BlockSteamFossilize)
+            BlockSteamWebHelper      = [bool](Get-BlockSteamWebHelper)
+            BlockAiServices          = [bool](Get-BlockAiServices)
+            BlockTelemetry           = [bool](Get-BlockTelemetry)
+            BlockUpdaters            = [bool](Get-BlockUpdaters)
+            BlockWindowsExtras       = [bool](Get-BlockWindowsExtras)
+            BlockBrowserAi           = [bool](Get-BlockBrowserAi)
+            BlockPrivacy             = [bool](Get-BlockPrivacy)
+            BlockGameBarBackground   = [bool](Get-BlockGameBarBackground)
+            BlockOfficePush          = [bool](Get-BlockOfficePush)
+            BlockNzxtCam             = [bool](Get-BlockNzxtCam)
+            BlockAmdSoftware         = [bool](Get-BlockAmdSoftware)
+            BlockAmdOverlay          = [bool](Get-BlockAmdOverlay)
+            BlockAmdEvents           = [bool](Get-BlockAmdEvents)
+            BlockNvTelemetry         = [bool](Get-BlockNvTelemetry)
+            BlockDeepDvc             = [bool](Get-BlockDeepDvc)
+            BlockBonjour             = [bool](Get-BlockBonjour)
+            BlockedGameLaunchers     = @(Get-BlockedGameLaunchers)
+            EnabledWindowsTweaks     = @(Get-EnabledWindowsTweaks)
+            RgbProtector             = [bool](Get-RgbProtectorEnabled)
+            RgbProtectorApps         = @(Get-RgbProtectorSelectedKeys)
+            CheckForUpdates          = [bool](Get-CheckForUpdates)
+            AutoInstallUpdates       = [bool](Get-AutoInstallUpdates)
+            DefenderRemoveOnRestore  = [bool](Get-DefenderRemoveOnRestore)
+            DefenderFolderAlsoExes   = [bool](Get-DefenderFolderAlsoExes)
+        }
+        Exclusions    = @($excl | Sort-Object -Unique)
+    }
+}
+
+function Invoke-ExportProfile {
+    $dlg = New-Object Microsoft.Win32.SaveFileDialog
+    $dlg.Title = "Export ZeroHook Profile"
+    $dlg.Filter = "ZeroHook Profile (*.json)|*.json"
+    $dlg.FileName = "ZeroHook-Profile-$(Get-Date -Format 'yyyy-MM-dd').json"
+    try { $dlg.InitialDirectory = [Environment]::GetFolderPath("Desktop") } catch { }
+    if ($dlg.ShowDialog($Window) -ne $true) { return }
+    try {
+        $prof = Get-ZeroHookProfileObject
+        $json = $prof | ConvertTo-Json -Depth 6
+        [System.IO.File]::WriteAllText($dlg.FileName, $json, (New-Object System.Text.UTF8Encoding($false)))
+        Write-DiagnosticLog -Level "INFO" -Source "PROFILE" -Message "Exported ZeroHook profile ($(@($prof.Exclusions).Count) exclusions) to $(Hide-Username $dlg.FileName)."
+        Add-Log -Badge "[PROFILE] " -Message "Exported ZeroHook profile ($(@($prof.Exclusions).Count) exclusions, options, tweaks, launchers and RGB protector choices) to $(Hide-Username $dlg.FileName)." -BadgeColor "Green"
+        [void](Show-ZeroHookMessage -Title "Export Profile" -Kind Info -Heading "Profile exported" `
+            -Text "Saved your ZeroHook options, Windows tweaks, Game launchers, RGB protector choices and $(@($prof.Exclusions).Count) Exclusions List item(s) to:`n`n$(Get-UserNameDisplayText $dlg.FileName)`n`nUser profile paths were normalized to %USERPROFILE% so this file is safe to move to another PC.")
+    } catch {
+        [void](Show-ZeroHookMessage -Title "Export Profile" -Kind Error -Heading "Could not export profile" -Text "$($_.Exception.Message)")
+    }
+}
+
+function Invoke-ImportProfile {
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Title = "Import ZeroHook Profile"
+    $dlg.Filter = "ZeroHook Profile (*.json)|*.json"
+    try { $dlg.InitialDirectory = [Environment]::GetFolderPath("Desktop") } catch { }
+    if ($dlg.ShowDialog($Window) -ne $true) { return }
+    try {
+        $fi = New-Object System.IO.FileInfo($dlg.FileName)
+        if (-not $fi.Exists -or $fi.Length -le 0 -or $fi.Length -gt 524288) {
+            [void](Show-ZeroHookMessage -Title "Import Profile" -Kind Warning -Heading "Invalid profile file" -Text "The selected file is empty or larger than 512 KB.")
+            return
+        }
+        $rawText = [System.IO.File]::ReadAllText($dlg.FileName)
+        $prof = $rawText | ConvertFrom-Json -ErrorAction Stop
+        if (-not $prof -or "$($prof.Format)" -ne "ZeroHookProfile" -or -not $prof.Options) {
+            [void](Show-ZeroHookMessage -Title "Import Profile" -Kind Warning -Heading "Not a ZeroHook profile" -Text "The selected JSON file does not have a valid ZeroHookProfile header.")
+            return
+        }
+
+        $opts = $prof.Options
+        $validLaunchers = @()
+        if ($opts.PSObject.Properties['BlockedGameLaunchers']) {
+            $validLaunchers = @($opts.BlockedGameLaunchers | Where-Object { $_ -and $GameLauncherProfiles.Contains("$_") } | Select-Object -Unique)
+        }
+        $validTweaks = @()
+        if ($opts.PSObject.Properties['EnabledWindowsTweaks']) {
+            $validTweaks = @($opts.EnabledWindowsTweaks | Where-Object { $_ -and $WindowsTweakProfiles.Contains("$_") } | Select-Object -Unique)
+        }
+        $validRgb = @()
+        if ($opts.PSObject.Properties['RgbProtectorApps']) {
+            $validRgb = @($opts.RgbProtectorApps | Where-Object { $_ -and $RgbProtectorProfiles.Contains("$_") } | Select-Object -Unique)
+        }
+        $importedExcl = [System.Collections.Generic.List[string]]::new()
+        if ($prof.PSObject.Properties['Exclusions']) {
+            foreach ($ex in @($prof.Exclusions)) {
+                $exp = ConvertFrom-PortableExclusionId -Id "$ex"
+                if (-not [string]::IsNullOrWhiteSpace($exp) -and -not $importedExcl.Contains($exp)) { [void]$importedExcl.Add($exp) }
+            }
+        }
+
+        # Count how many imported exclusions match items present on this PC
+        $matchedHere = 0
+        $targetsHere = @(Get-CachedBlockTargets -IncludeOptional)
+        if ($importedExcl.Count -gt 0 -and $targetsHere.Count -gt 0) {
+            $impSet = New-ExclusionKeySet -Ids $importedExcl.ToArray()
+            $matchedHere = @($targetsHere | Where-Object { $impSet.Contains($_.Id) }).Count
+        }
+        $unmatchedHere = [Math]::Max(0, $importedExcl.Count - $matchedHere)
+
+        $summary = @(
+            "From ZeroHook v$($prof.AppVersion) (exported $($prof.ExportedUtc)):",
+            "  - Block row options & update/Defender checkboxes",
+            "  - Game launchers selected: $($validLaunchers.Count)",
+            "  - Windows tweaks selected: $($validTweaks.Count)",
+            "  - RGB protector: $(if ($opts.PSObject.Properties['RgbProtector'] -and [bool]$opts.RgbProtector) { "On ($($validRgb.Count) apps)" } else { 'Off' })",
+            "  - Exclusions List: $($importedExcl.Count) item(s) ($matchedHere found on this PC$(if ($unmatchedHere -gt 0) { ", $unmatchedHere for apps not installed here - skipped automatically" }))",
+            "",
+            "This updates your saved ZeroHook settings and Exclusions List without running Block Everything yet. Continue?"
+        ) -join "`n"
+
+        $ok = Show-ZeroHookMessage -Title "Import Profile" -Kind Question -Heading "Import this ZeroHook profile?" -Text $summary -OkText "Import" -CancelText "Cancel"
+        if (-not $ok) { return }
+
+        if ($opts.PSObject.Properties['BlockSteamFossilize'])    { Set-BlockSteamFossilize    -Enabled ([bool]$opts.BlockSteamFossilize) }
+        if ($opts.PSObject.Properties['BlockSteamWebHelper'])    { Set-BlockSteamWebHelper    -Enabled ([bool]$opts.BlockSteamWebHelper) }
+        if ($opts.PSObject.Properties['BlockAiServices'])        { Set-BlockAiServices        -Enabled ([bool]$opts.BlockAiServices) }
+        if ($opts.PSObject.Properties['BlockTelemetry'])         { Set-BlockTelemetry         -Enabled ([bool]$opts.BlockTelemetry) }
+        if ($opts.PSObject.Properties['BlockUpdaters'])          { Set-BlockUpdaters          -Enabled ([bool]$opts.BlockUpdaters) }
+        if ($opts.PSObject.Properties['BlockWindowsExtras'])     { Set-BlockWindowsExtras     -Enabled ([bool]$opts.BlockWindowsExtras) }
+        if ($opts.PSObject.Properties['BlockBrowserAi'])         { Set-BlockBrowserAi         -Enabled ([bool]$opts.BlockBrowserAi) }
+        if ($opts.PSObject.Properties['BlockPrivacy'])           { Set-BlockPrivacy           -Enabled ([bool]$opts.BlockPrivacy) }
+        if ($opts.PSObject.Properties['BlockGameBarBackground']) { Set-BlockGameBarBackground -Enabled ([bool]$opts.BlockGameBarBackground) }
+        if ($opts.PSObject.Properties['BlockOfficePush'])        { Set-BlockOfficePush        -Enabled ([bool]$opts.BlockOfficePush) }
+        if ($opts.PSObject.Properties['BlockNzxtCam'])           { Set-BlockNzxtCam           -Enabled ([bool]$opts.BlockNzxtCam) }
+        if ($opts.PSObject.Properties['BlockAmdSoftware'])       { Set-BlockAmdSoftware       -Enabled ([bool]$opts.BlockAmdSoftware) }
+        if ($opts.PSObject.Properties['BlockAmdOverlay'])        { Set-BlockAmdOverlay        -Enabled ([bool]$opts.BlockAmdOverlay) }
+        if ($opts.PSObject.Properties['BlockAmdEvents'])         { Set-BlockAmdEvents         -Enabled ([bool]$opts.BlockAmdEvents) }
+        if ($opts.PSObject.Properties['BlockNvTelemetry'])       { Set-BlockNvTelemetry       -Enabled ([bool]$opts.BlockNvTelemetry) }
+        if ($opts.PSObject.Properties['BlockDeepDvc'])           { Set-BlockDeepDvc           -Enabled ([bool]$opts.BlockDeepDvc) }
+        if ($opts.PSObject.Properties['BlockBonjour'])           { Set-BlockBonjour           -Enabled ([bool]$opts.BlockBonjour) }
+        Set-BlockedGameLaunchers -Keys $validLaunchers
+        Set-EnabledWindowsTweaks -Keys $validTweaks
+        if ($opts.PSObject.Properties['RgbProtector'])           { Set-RgbProtectorEnabled -Enabled ([bool]$opts.RgbProtector) }
+        if ($opts.PSObject.Properties['RgbProtectorApps'])       { Save-ZeroHookSetting -Name 'RgbProtectorApps' -Value @($validRgb) }
+        if ($opts.PSObject.Properties['CheckForUpdates'])        { Save-ZeroHookSetting -Name 'CheckForUpdates' -Value ([bool]$opts.CheckForUpdates) }
+        if ($opts.PSObject.Properties['AutoInstallUpdates'])     { Save-ZeroHookSetting -Name 'AutoInstallUpdates' -Value ([bool]$opts.AutoInstallUpdates) }
+        if ($opts.PSObject.Properties['DefenderRemoveOnRestore']){ Save-ZeroHookSetting -Name 'DefenderRemoveOnRestore' -Value ([bool]$opts.DefenderRemoveOnRestore) }
+        if ($opts.PSObject.Properties['DefenderFolderAlsoExes']) { Save-ZeroHookSetting -Name 'DefenderFolderAlsoExes' -Value ([bool]$opts.DefenderFolderAlsoExes) }
+
+        # Keep only exclusions that exist on this PC or are portable non-path keys (SVC/TASK/GAMEBAR/REG/etc.), plus all valid entries cleanly
+        Save-Exclusions -Ids $importedExcl.ToArray()
+
+        # Sync all main UI controls immediately
+        $ChkBlockFossilize.IsChecked      = [bool](Get-BlockSteamFossilize)
+        $ChkBlockSteamWebHelper.IsChecked = [bool](Get-BlockSteamWebHelper)
+        $ChkBlockAiServices.IsChecked     = [bool](Get-BlockAiServices)
+        $ChkBlockTelemetry.IsChecked      = [bool](Get-BlockTelemetry)
+        $ChkBlockUpdaters.IsChecked       = [bool](Get-BlockUpdaters)
+        $ChkBlockWindows.IsChecked        = [bool](Get-BlockWindowsExtras)
+        $ChkBlockBrowserAi.IsChecked      = [bool](Get-BlockBrowserAi)
+        $ChkBlockPrivacy.IsChecked        = [bool](Get-BlockPrivacy)
+        $ChkBlockGameBarBg.IsChecked      = [bool](Get-BlockGameBarBackground)
+        $ChkBlockOfficePush.IsChecked     = [bool](Get-BlockOfficePush)
+        $ChkBlockAmdSoftware.IsChecked    = [bool](Get-BlockAmdSoftware)
+        $ChkBlockAmdOverlay.IsChecked     = [bool](Get-BlockAmdOverlay)
+        $ChkBlockAmdEvents.IsChecked      = [bool](Get-BlockAmdEvents)
+        $ChkBlockNvTelemetry.IsChecked    = [bool](Get-BlockNvTelemetry)
+        $ChkBlockDeepDvc.IsChecked        = [bool](Get-BlockDeepDvc)
+        $ChkBlockBonjour.IsChecked        = [bool](Get-BlockBonjour)
+        $ChkCheckUpdates.IsChecked        = [bool](Get-CheckForUpdates)
+        $ChkAutoUpdate.IsChecked          = [bool](Get-AutoInstallUpdates)
+        $ChkDefRemoveOnRestore.IsChecked  = [bool](Get-DefenderRemoveOnRestore)
+        $ChkDefFolderAlsoExes.IsChecked   = [bool](Get-DefenderFolderAlsoExes)
+        Update-AutoUpdateCheckboxState
+        Update-GameLaunchersButton
+        Update-WindowsTweaksButton
+        Update-RgbProtectorButton
+
+        Write-DiagnosticLog -Level "INFO" -Source "PROFILE" -Message "Imported ZeroHook profile from $(Hide-Username $dlg.FileName) ($($importedExcl.Count) exclusions, $matchedHere matched)."
+        Add-Log -Badge "[PROFILE] " -Message "Imported ZeroHook profile ($($importedExcl.Count) exclusions, $($validTweaks.Count) Windows tweaks, $($validLaunchers.Count) Game launchers). Click Block Everything when ready to apply." -BadgeColor "Green"
+        Update-Dashboard -Filter "NONE"
+        [void](Show-ZeroHookMessage -Title "Import Profile" -Kind Info -Heading "Profile imported" `
+            -Text "Your options and Exclusions List have been loaded.`n`nClick Block Everything (or Block Overlay Hooks Only) when you are ready to apply them on this PC.")
+    } catch {
+        [void](Show-ZeroHookMessage -Title "Import Profile" -Kind Error -Heading "Could not import profile" -Text "$($_.Exception.Message)")
+    }
+}
+
 function Show-ItemPicker {
     param(
         [object[]]$Candidates,
@@ -23307,6 +26084,41 @@ $LogKindInfo = [ordered]@{
     PROCESS  = @{ One = "Process";          Many = "Processes" }
 }
 
+# Reads %APPDATA%\discord*\settings.json to check whether Discord's Hardware Acceleration is still on.
+# In Discord's settings.json, enableHardwareAcceleration defaults to $true when omitted. Never throws.
+function Get-DiscordHardwareAccelStatus {
+    param([string[]]$RunningNames = @("Discord"))
+    $res = [PSCustomObject]@{ Checked = $false; AnyOn = $false; OnChannels = @(); OffChannels = @() }
+    $appData = if ($UserAppData) { $UserAppData } else { $env:APPDATA }
+    if (-not $appData) { return $res }
+    $chanMap = @(
+        @{ Proc = "Discord";       Folder = "discord";       Label = "Discord" },
+        @{ Proc = "DiscordPTB";    Folder = "discordptb";    Label = "Discord PTB" },
+        @{ Proc = "DiscordCanary"; Folder = "discordcanary"; Label = "Discord Canary" }
+    )
+    $onList = [System.Collections.Generic.List[string]]::new()
+    $offList = [System.Collections.Generic.List[string]]::new()
+    foreach ($ch in $chanMap) {
+        if ($RunningNames -and @($RunningNames | Where-Object { $_ -ieq $ch.Proc }).Count -eq 0) { continue }
+        $cfg = Join-Path (Join-Path $appData $ch.Folder) "settings.json"
+        if (-not (Test-Path -LiteralPath $cfg -PathType Leaf)) { continue }
+        try {
+            $obj = [System.IO.File]::ReadAllText($cfg) | ConvertFrom-Json -ErrorAction Stop
+            if ($null -eq $obj) { continue }
+            $res.Checked = $true
+            $hwaOn = $true
+            if ($obj.PSObject.Properties['enableHardwareAcceleration'] -and $null -ne $obj.enableHardwareAcceleration) {
+                $hwaOn = [bool]$obj.enableHardwareAcceleration
+            }
+            if ($hwaOn) { [void]$onList.Add($ch.Label) } else { [void]$offList.Add($ch.Label) }
+        } catch { }
+    }
+    $res.OnChannels = @($onList.ToArray())
+    $res.OffChannels = @($offList.ToArray())
+    $res.AnyOn = ($onList.Count -gt 0)
+    return $res
+}
+
 function Render-PerAppSummary {
     param([string]$AppFilter = "ALL APPS", [string]$CategoryFilter = "ALL", [switch]$ShowSteamTip, [switch]$KeepScroll)
     $D = $Script:ScanData
@@ -23430,7 +26242,7 @@ function Render-PerAppSummary {
                 $taskState $taskLevel "$($Task.TaskPath)$($Task.TaskName) [$(Get-TaskStateText $Task)]"))
         }
     }
-    if ($CategoryFilter -in @("ALL", "STARTUP")) {
+    if ($CategoryFilter -in @("ALL", "SETTINGS")) {
         $winOff = -not (Get-BlockWindowsExtras)
         foreach ($Pol in @($D.WindowsPolicies)) {
             if (-not $Pol) { continue }
@@ -23455,7 +26267,8 @@ function Render-PerAppSummary {
         "VULKAN"    { "VULKAN LAYERS" }
         "SERVICES"  { "RGB, UTILITY & AI SERVICES" }
         "STARTUP"   { "STARTUP APPS & TASKS" }
-        "LAUNCHERS" { "RUNNING IN BACKGROUND" }
+        "SETTINGS"  { "WINDOWS & BROWSER SETTINGS" }
+        "LAUNCHERS" { "RUNNING APPS" }
         default     { "ALL ITEMS" }
     }
     $HeaderTitle = "ACTIVITY & SCAN LOG - $AppFilter  [$CatLabel]"
@@ -23491,6 +26304,23 @@ function Render-PerAppSummary {
     # RivaTuner (RTSS) running while its hook DLL is blocked can't work and shows "Cannot load RTSSHooks.dll library!":
     # its group opens with a tip (Test-RtssHookExcluded says why its start with Windows is blocked with them)
     $rtssHookBlocked = @(@($D.Dlls) | Where-Object { $_ -and $_.IsBlocked -and "$($_.FullName)" -match $RtssHookDllRegex }).Count -gt 0
+    # Detect when 2+ distinct hardware monitoring tools run at the same time (contend on GPU/SMBus sensor locks)
+    $runningMonitorSet = [System.Collections.Generic.List[string]]::new()
+    foreach ($rp in @($D.RunningProcs)) {
+        if (-not $rp) { continue }
+        $rpn = "$($rp.Name)"
+        $monLbl = if ($rpn -match '(?i)^MSIAfterburner$') { "MSI Afterburner" }
+                  elseif ($rpn -match '(?i)^HWiNFO(64|32)$') { "HWiNFO" }
+                  elseif ($rpn -match '(?i)^HWMonitor$') { "HWMonitor" }
+                  elseif ($rpn -match '(?i)^GPU-Z$') { "GPU-Z" }
+                  elseif ($rpn -match '(?i)^LibreHardwareMonitor$') { "LibreHardwareMonitor" }
+                  elseif ($rpn -match '(?i)^OpenHardwareMonitor$') { "OpenHardwareMonitor" }
+                  elseif ($rpn -match '(?i)^aida64$') { "AIDA64" }
+                  else { "" }
+        if ($monLbl -and -not $runningMonitorSet.Contains($monLbl)) { [void]$runningMonitorSet.Add($monLbl) }
+    }
+    $multiMonitorWarn = ($runningMonitorSet.Count -ge 2)
+    $multiMonitorText = ($runningMonitorSet -join ", ")
     foreach ($Grp in $Grouped) {
         $items = @($Grp.Group)
         $blockable = @($items | Where-Object { $_.Level -in @("Blocked", "Active") })
@@ -23573,7 +26403,15 @@ function Render-PerAppSummary {
                 Add-Log -Badge "  [TIP] " -Message "NVIDIA Overlay runs outside your games. To stop it, turn off NVIDIA Overlay in the NVIDIA app (Settings > Features). Blocking NVIDIA's capture DLL already keeps it out of games." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
             if (@($procNames | Where-Object { $_ -match '(?i)^Discord(PTB|Canary)?$' }).Count) {
-                Add-Log -Badge "  [TIP] " -Message "Keep Discord Clips off (Discord > Settings > Clips > Enable Clipping) and turn off Settings > Game Overlay (Enable Overlay and Enable Legacy Overlay): Clips captures games via Windows Graphics Capture and Discord's newer widget overlay still draws over borderless games even with Discord's overlay DLLs blocked (if you keep the overlay, turn off Overlay Notifications and unpin the Voice widget)." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
+                $dcHwa = Get-DiscordHardwareAccelStatus -RunningNames $procNames
+                $hwaText = if ($dcHwa.Checked -and $dcHwa.AnyOn) {
+                    " Hardware Acceleration is ON in Discord ($($dcHwa.OnChannels -join ', ')) - turn off Settings > Advanced > Hardware Acceleration to avoid Chromium GPU wake-ups and VRAM overhead while gaming."
+                } elseif ($dcHwa.Checked -and -not $dcHwa.AnyOn) {
+                    " (Hardware Acceleration is already off.)"
+                } else {
+                    " Also consider turning off Settings > Advanced > Hardware Acceleration."
+                }
+                Add-Log -Badge "  [TIP] " -Message "Keep Discord Clips off (Discord > Settings > Clips > Enable Clipping) and turn off Settings > Game Overlay (Enable Overlay and Enable Legacy Overlay): Clips captures games via Windows Graphics Capture and Discord's newer widget overlay still draws over borderless games even with Discord's overlay DLLs blocked (if you keep the overlay, turn off Overlay Notifications and unpin the Voice widget).$hwaText" -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
             # Game Bar running while Game Bar background is ticked looks like the option didn't work: say what it does
             if (@($procNames | Where-Object { $_ -match '(?i)^GameBar(FTServer)?$' }).Count) {
@@ -23596,6 +26434,9 @@ function Render-PerAppSummary {
                 Add-Log -Badge "  [TIP] " -Message "AMD Ryzen Master keeps reading your CPU's sensors while it is open, even minimized. Those constant reads can cost 1% lows, so close it before you play. Settings you applied in it stay on after you close it." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
             if (@($procNames | Where-Object { $_ -match '(?i)^MSIAfterburner$' }).Count) {
+                if ($multiMonitorWarn) {
+                    Add-Log -Badge "  [WARN] " -Message "Multiple hardware monitors are running together ($multiMonitorText) - they contend on the same GPU/SMBus sensor locks and cause heavier 1% / 0.1% low hitches. Close the extra monitor(s) before playing." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll -NoDiag
+                }
                 $abSt = Get-AfterburnerPowerStatus
                 if ($abSt.HasSources -and $abSt.PowerPercentOn.Count -gt 0) {
                     $ppNames = $abSt.PowerPercentOn -join ", "
@@ -23629,6 +26470,7 @@ function Render-PerAppSummary {
                             if ($r.Ok -and $r.Changed.Count -gt 0) {
                                 $reMsg = if ($r.Reopened) { " and reopened MSI Afterburner" } else { "" }
                                 Set-LogLinkUsed -Link $linkSender -Text " Disabled $($r.Changed -join ', ')$reMsg."
+                                if ($Script:ScanData -and $Script:ScanData.ContainsKey("RunningProcs")) { [void](Set-RunningCardText -RunningProcs @($Script:ScanData.RunningProcs)) }
                             } elseif ($r.Ok) {
                                 Set-LogLinkUsed -Link $linkSender -Text " Power percent is already off."
                             } else {
@@ -23672,6 +26514,7 @@ function Render-PerAppSummary {
                                 if ($r.Ok) {
                                     $reMsg = if ($r.Reopened) { " and reopened MSI Afterburner" } else { "" }
                                     Set-LogLinkUsed -Link $linkSender -Text " Restored Power percent$reMsg."
+                                    if ($Script:ScanData -and $Script:ScanData.ContainsKey("RunningProcs")) { [void](Set-RunningCardText -RunningProcs @($Script:ScanData.RunningProcs)) }
                                 } else {
                                     Show-ZeroHookMessage -Title "MSI Afterburner" -Kind Warning -Heading "Could not restore MSI Afterburner" -Text "$($r.Error)"
                                 }
@@ -23688,6 +26531,9 @@ function Render-PerAppSummary {
                 }
             }
             if (@($procNames | Where-Object { $_ -match '(?i)^(HWiNFO(64|32)|HWMonitor|GPU-Z|LibreHardwareMonitor|OpenHardwareMonitor|aida64)$' }).Count) {
+                if ($multiMonitorWarn) {
+                    Add-Log -Badge "  [WARN] " -Message "Multiple hardware monitors are running together ($multiMonitorText) - they contend on the same GPU/SMBus sensor locks and cause heavier 1% / 0.1% low hitches. Close the extra monitor(s) before playing." -BadgeColor "Yellow" -MsgColor "Yellow" -NoScroll -NoDiag
+                }
                 Add-Log -Badge "  [TIP] " -Message "Hardware monitoring tools poll GPU, CPU and motherboard SMBus/EC sensors every 1-2 s (including the same NVIDIA power API calls as MSI Afterburner). Each poll can add ~1-3% CPU churn and 10-30+ ms GPU/SMBus stalls (worse when 2+ monitors run together and contend on the same sensor lock), causing repeating microstutters and lower 1% / 0.1% lows. Best used for diagnostics and closed before playing; if you keep HWiNFO open, right-click its GPU Power sensors > Disable Monitoring (or raise the polling interval)." -BadgeColor "Cyan" -MsgColor "Muted" -NoScroll -NoDiag
             }
             # Adobe's apps start these helpers themselves, so the tip about startup entries below isn't about them
@@ -23729,7 +26575,7 @@ $Script:ProgressYieldSw = [System.Diagnostics.Stopwatch]::StartNew()
 $ProgressLockedControls = @("BtnBlockAll", "BtnBlockOverlaysOnly", "BtnBlockSelected", "BtnCustomBlock", "BtnRestoreSelected", "BtnRestoreAll",
                             "BtnToggleTask", "BtnGameLaunchers", "BtnWindowsTweaks", "BtnRgbProtector", "BtnGameMode", "BtnRefresh",
                             "ChkBlockFossilize", "ChkBlockSteamWebHelper", "ChkBlockAiServices", "ChkBlockTelemetry", "ChkBlockWindows", "ChkBlockUpdaters", "ChkBlockBrowserAi", "ChkBlockPrivacy", "ChkBlockGameBarBg", "ChkBlockNvTelemetry", "ChkBlockDeepDvc", "ChkBlockAmdOverlay", "ChkBlockAmdSoftware", "ChkBlockAmdEvents", "ChkBlockBonjour", "ChkBlockOfficePush",
-                            "CmbAppFilter", "BtnQuickFilter", "BtnOverlayStatus", "BtnReapplyVulkan", "ChkDefRemoveOnRestore", "ChkDefFolderAlsoExes", "ChkStartMenu")
+                            "CmbAppFilter", "BtnQuickFilter", "BtnRunningApps", "BtnOverlayStatus", "BtnReapplyVulkan", "ChkDefRemoveOnRestore", "ChkDefFolderAlsoExes", "ChkStartMenu")
 
 $Script:ProgressLockedControlRefs = $null
 function Set-ProgressControlsEnabled {
@@ -23764,9 +26610,11 @@ function Start-UiProgress {
 # The bar above the activity log is on the first tab. An action started on the Defender Exclusions tab also shows its
 # progress in that tab's message bar: the same text, and a bar of its own that follows the other one.
 $Script:DefProgressShown = $false
+$Script:DefBannerReplacedByAction = $false
 function Start-DefenderTabProgress {
     param([string]$Text, [int]$Total = 0)
     $Script:DefProgressShown = $false
+    $Script:DefBannerReplacedByAction = $false
     try {
         if (-not $PrgDefAction -or -not $TabDefender -or -not $TabDefender.IsSelected) { return }
         $Script:DefProgressShown = $true
@@ -23776,6 +26624,8 @@ function Start-DefenderTabProgress {
         $PrgDefAction.Visibility = [System.Windows.Visibility]::Visible
         if ($BtnDefDismissBanner) { $BtnDefDismissBanner.Visibility = [System.Windows.Visibility]::Collapsed }
         Show-DefenderBanner -Message $Text -Kind Info
+        # Mark AFTER showing the progress text so Stop-UiProgress hides the banner if no real result message replaces it
+        $Script:DefBannerReplacedByAction = $false
     } catch { Write-DiagnosticSkip -Source "UI" -Context "Show progress on the Defender tab" -Target "PrgDefAction" -ErrorRecord $_ }
 }
 
@@ -23845,6 +26695,10 @@ function Stop-UiProgress {
             $PrgDefAction.Visibility = [System.Windows.Visibility]::Collapsed
             $PrgDefAction.IsIndeterminate = $false
             if ($BtnDefDismissBanner) { $BtnDefDismissBanner.Visibility = [System.Windows.Visibility]::Visible }
+            if (-not $Script:DefBannerReplacedByAction -and $DefBanner) {
+                $DefBanner.Visibility = [System.Windows.Visibility]::Collapsed
+                $Script:DefenderBannerMessage = ""
+            }
         } catch { Write-DiagnosticSkip -Source "UI" -Context "Hide progress on the Defender tab" -Target "PrgDefAction" -ErrorRecord $_ }
     }
 }
@@ -23900,10 +26754,9 @@ function Get-ProgressLabel {
     }
 }
 
-# The line above the status cards: everything ZeroHook blocks on this PC as one number. It adds up what the cards
-# count and the Windows and browser settings, which have no card of their own. Same rule as the cards: items kept
-# on the Exclusions List and items whose option is off are not counted. Each part is One / Many (its name),
-# Blocked and Total.
+# The line above the status cards: everything ZeroHook blocks on this PC as one number. It adds up what the five
+# block cards count. Same rule as the cards: items kept on the Exclusions List and items whose option is off are not
+# counted. Each part is One / Many (its name), Blocked and Total.
 function Update-TotalLine {
     param([object[]]$Parts = @(), [bool]$DvrOff, [bool]$DvrKept, [int]$Kept = 0)
     if (-not $TxtTotalStatus) { return }
@@ -23930,7 +26783,7 @@ function Update-TotalLine {
         $TxtTotalParts.Text = ($texts -join "  $dot  ")
         $TxtTotalKept.Text = if ($Kept -gt 0) { "$Kept kept (Exclusions)" } else { "" }
         $tip = "Everything ZeroHook found on this PC that it blocks, and how much of it is blocked now:`n" + (@($texts | ForEach-Object { "  $_" }) -join "`n")
-        $tip += "`n`nThe Windows and browser settings (privacy, telemetry, browser AI models and more) have no card of their own.`nNot counted: items on your Exclusions List and items whose option is unticked."
+        $tip += "`n`nNot counted: items on your Exclusions List and items whose option is unticked."
         $TotalBar.ToolTip = $tip
         $TotalBar.Visibility = [System.Windows.Visibility]::Visible
     } catch {
@@ -23986,7 +26839,7 @@ function Update-Dashboard {
         $stepSw.Restart()
     }
     if ($scanStoreFirst) {
-        $null = Get-InstalledStoreGames -Refresh
+        $null = Get-InstalledStoreGames -Refresh -UpdateProgress:$Progressive
         & $step "Store"
     }
 
@@ -24117,7 +26970,7 @@ function Update-Dashboard {
     & $step "Startup"
 
     $RunningProcs = @(Get-RunningLaunchers)
-    $runCounts = Set-RunningCardText -RunningProcs $RunningProcs
+    $runCounts = Set-RunningCardText -RunningProcs $RunningProcs -Dlls $Dlls
     $RunCount = $runCounts.Processes
     $RunApps = $runCounts.Apps
     & $step "Launchers"
@@ -24126,7 +26979,7 @@ function Update-Dashboard {
     if ($scanReg) { $WindowsPolicies = @(Get-WindowsPolicyItems) } else { $WindowsPolicies = @($Script:ScanData.WindowsPolicies) }
     & $step "WindowsPolicies"
 
-    # The total line above the cards: what the cards count, plus the Windows and browser settings, which have no card.
+    # Settings card (Card 6) + Total line above the cards.
     # In its own try/catch: a problem with the total must never stop the scan.
     $PolBlocked = 0; $PolActive = 0; $PolKept = 0; $PolCounted = 0
     try {
@@ -24137,6 +26990,10 @@ function Update-Dashboard {
             if ($polLevel -eq "Blocked") { $PolBlocked++ } elseif ($polLevel -eq "Active") { $PolActive++ } elseif ($polLevel -eq "Kept") { $PolKept++ }
         }
         $PolCounted = $PolBlocked + $PolActive
+        if ($PolCounted -eq 0) { $TxtCardSettingsStatus.Text = "NONE SELECTED"; $TxtCardSettingsStatus.Foreground = $BrushGreen }
+        elseif ($PolBlocked -eq $PolCounted) { $TxtCardSettingsStatus.Text = "$PolBlocked / $PolCounted OFF"; $TxtCardSettingsStatus.Foreground = $BrushGreen }
+        else { $TxtCardSettingsStatus.Text = "$PolBlocked / $PolCounted OFF"; $TxtCardSettingsStatus.Foreground = $BrushYellow }
+        & $setSub $TxtCardSettingsSub "Policies, Steam web views and tweaks" $PolKept
         $KeptAll = $KeptDlls + [int]$GameBarKept + $KeptLayers + $KeptSvcs + $KeptStartup + $PolKept
         Update-TotalLine -DvrOff ([bool]$GameBarOff) -DvrKept ([bool]$GameBarKept) -Kept $KeptAll -Parts @(
             [PSCustomObject]@{ One = "hook"; Many = "hooks"; Blocked = $BlockedDlls; Total = $TotalDlls }
@@ -24175,19 +27032,67 @@ function Update-Dashboard {
     }
 }
 
-# The RUNNING IN BACKGROUND card: how many apps from $LauncherProcesses run, and how many processes. Returns both.
+# The Running apps button next to Overlay status: how many apps from $LauncherProcesses are open, with a calm blue
+# label by default (muted at 0) and amber only when an active warning needs attention. Returns both counts.
 function Set-RunningCardText {
-    param([object[]]$RunningProcs)
-    $count = @($RunningProcs).Count
-    # One app (Steam, Discord ...) usually runs several helper processes; the card counts apps
-    $apps = @(@($RunningProcs) | ForEach-Object { Get-AppGroupName $_.ProcessName } | Sort-Object -Unique).Count
-    if ($count -eq 0) { $TxtCardLauncherStatus.Text = "0 RUNNING"; $TxtCardLauncherStatus.Foreground = $BrushGreen }
-    else { $TxtCardLauncherStatus.Text = "$apps RUNNING ($count PROCESSES)"; $TxtCardLauncherStatus.Foreground = $BrushYellow }
+    param([object[]]$RunningProcs, [object[]]$Dlls = $null)
+    $procs = @($RunningProcs | Where-Object { $_ })
+    $count = $procs.Count
+    # One app (Steam, Discord ...) usually runs several helper processes; the button counts apps
+    $appNames = @($procs | ForEach-Object { Get-AppGroupName $_.ProcessName } | Sort-Object -Unique)
+    $apps = $appNames.Count
+    $warns = [System.Collections.Generic.List[string]]::new()
+    try {
+        $procNames = @($procs | ForEach-Object { "$($_.ProcessName)" })
+        $dllList = if ($null -ne $Dlls) { @($Dlls) } elseif ($Script:ScanData -and $Script:ScanData.ContainsKey("Dlls")) { @($Script:ScanData.Dlls) } else { @() }
+        if (@($procNames | Where-Object { $_ -match '(?i)^RTSS(HooksLoader(64)?)?$' }).Count -gt 0 -and
+            @($dllList | Where-Object { $_ -and $_.IsBlocked -and "$($_.FullName)" -match $RtssHookDllRegex }).Count -gt 0) {
+            [void]$warns.Add("RTSS is running while its hook DLLs are blocked")
+        }
+        $monSet = [System.Collections.Generic.List[string]]::new()
+        foreach ($pn in $procNames) {
+            $ml = if ($pn -match '(?i)^MSIAfterburner$') { "MSI Afterburner" }
+                  elseif ($pn -match '(?i)^HWiNFO(64|32)$') { "HWiNFO" }
+                  elseif ($pn -match '(?i)^HWMonitor$') { "HWMonitor" }
+                  elseif ($pn -match '(?i)^GPU-Z$') { "GPU-Z" }
+                  elseif ($pn -match '(?i)^LibreHardwareMonitor$') { "LibreHardwareMonitor" }
+                  elseif ($pn -match '(?i)^OpenHardwareMonitor$') { "OpenHardwareMonitor" }
+                  elseif ($pn -match '(?i)^aida64$') { "AIDA64" }
+                  else { "" }
+            if ($ml -and -not $monSet.Contains($ml)) { [void]$monSet.Add($ml) }
+        }
+        if ($monSet.Count -ge 2) {
+            [void]$warns.Add("Multiple hardware monitors running ($($monSet -join ', '))")
+        }
+        if (@($procNames | Where-Object { $_ -match '(?i)^MSIAfterburner$' }).Count -gt 0) {
+            $abSt = Get-AfterburnerPowerStatus
+            if ($abSt -and $abSt.HasSources -and $abSt.PowerPercentOn.Count -gt 0) {
+                [void]$warns.Add("MSI Afterburner GPU Power percent polling is ON")
+            }
+        }
+    } catch { }
+    if ($BtnRunningApps) {
+        $BtnRunningApps.Content = "Running apps ($apps)"
+        if ($warns.Count -gt 0) {
+            $BtnRunningApps.Foreground = $BrushYellow
+        } elseif ($apps -gt 0) {
+            $BtnRunningApps.Foreground = $BrushCyan
+        } else {
+            $BtnRunningApps.Foreground = $BrushMuted
+        }
+        if ($apps -eq 0) {
+            $BtnRunningApps.ToolTip = "No watched apps are open right now. Click to check. ZeroHook never closes open apps on its own."
+        } else {
+            $tip = "Open now: $($appNames -join ', ') ($count process$(if ($count -ne 1) { 'es' })). Click for tips - ZeroHook never closes open apps on its own."
+            if ($warns.Count -gt 0) { $tip += "`n`nWorth checking: $($warns -join '; ')." }
+            $BtnRunningApps.ToolTip = $tip
+        }
+    }
     return [PSCustomObject]@{ Apps = $apps; Processes = $count }
 }
 
-# After a link in the activity log closed programs: reads the running programs again, so the RUNNING IN BACKGROUND
-# card and the log show what still runs without a Full Rescan (GS 2026-12-04), draws the log again with the same
+# After a link in the activity log closed programs: reads the running programs again, so the Running apps button
+# and the log show what still runs without a Full Rescan (GS 2026-12-04), draws the log again with the same
 # filters and scroll position, and says at its end what was closed.
 function Update-RunningAfterClose {
     param([string]$Badge, [string]$Text, [int[]]$ClosedIds = @())
@@ -25320,6 +28225,10 @@ $ThemeResources
             $stateText = "Windows 11 23H2+ only"
             $stateColor = "#FBBF24"
             $available = $false
+        } elseif ($key -in @("USBSUSPEND", "PCIEASPM") -and (Test-IsDesktopPc) -ne $true) {
+            $stateText = "Desktops only (saves battery)"
+            $stateColor = "#9CA3AF"
+            $available = $false
         } elseif ($mine.Count -eq 0) {
             $stateText = if ($key -eq "NICPOWER") { "No supported PCI NIC properties found" } else { "Not present on this PC" }
             $stateColor = "#9CA3AF"
@@ -25397,6 +28306,17 @@ $ThemeResources
         } elseif ($key -eq "NICPOWER" -and $mine.Count -gt 0) {
             $extra = New-Object System.Windows.Controls.TextBlock
             $extra.Text = "Detected on this PC: " + ((@($mine | ForEach-Object { $_.LogName })) -join " | ")
+            $extra.FontSize = 11.5
+            $extra.Foreground = $bc.ConvertFromString("#93C5FD")
+            $extra.TextWrapping = [System.Windows.TextWrapping]::Wrap
+            $extra.Margin = [System.Windows.Thickness]::new(24, 4, 0, 0)
+            [void]$stack.Children.Add($extra)
+        } elseif ($key -in @("USBSUSPEND", "PCIEASPM") -and $mine.Count -gt 0) {
+            $pObj = $mine[0].RawObject
+            $curLabel = if ($key -eq "USBSUSPEND") { if ($pObj.CurValue -eq 0) { "Off (Disabled)" } else { "On (Enabled)" } }
+                        else { switch ([int]$pObj.CurValue) { 0 { "Off" } 1 { "Moderate power savings" } 2 { "Maximum power savings" } default { "Value $($pObj.CurValue)" } } }
+            $extra = New-Object System.Windows.Controls.TextBlock
+            $extra.Text = "Active plan: $($pObj.SchemeName)  |  Current AC setting: $curLabel"
             $extra.FontSize = 11.5
             $extra.Foreground = $bc.ConvertFromString("#93C5FD")
             $extra.TextWrapping = [System.Windows.TextWrapping]::Wrap
@@ -26123,6 +29043,7 @@ function Show-DefenderBanner {
         default   { "#38BDF8" }
     }
     # A message can hold a path: the user name is hidden as in the lists, unless the user chose to show it
+    $Script:DefBannerReplacedByAction = $true
     $Script:DefenderBannerMessage = $Message
     $TxtDefBanner.Text = (Get-UserNameDisplayText $Message)
     $DefBanner.BorderBrush = $bc.ConvertFromString($borderHex)
@@ -27621,6 +30542,9 @@ function Refresh-DefenderExclusionsTab {
     $BtnDefRemoveManaged.IsEnabled = ($state.Available -and $state.ManagedTotalCount -gt 0)
     $BtnDefRemoveSelected.IsEnabled = ($state.Available -and (@($state.Paths).Count + @($state.Processes).Count) -gt 0)
     $BtnDefRemoveManaged.Content   = if ($state.ManagedTotalCount -gt 0) { "Remove ZeroHook Exclusions ($($state.ManagedTotalCount))" } else { "Remove ZeroHook Exclusions" }
+    $staleInfo = if ($state.Available -and $state.ManagedTotalCount -gt 0) { Get-StaleManagedDefenderExclusions -State $state } else { [PSCustomObject]@{ Stale = @(); OfflineDrives = 0 } }
+    $BtnDefCleanStale.IsEnabled    = ($state.Available -and $state.ManagedTotalCount -gt 0)
+    $BtnDefCleanStale.Content      = if (@($staleInfo.Stale).Count -gt 0) { "Clean up uninstalled ($(@($staleInfo.Stale).Count))" } else { "Clean up uninstalled" }
 
     Render-DefenderGamesPanel
     Render-DefenderActivePanel
@@ -27878,6 +30802,73 @@ function Invoke-DefenderRemoveAllManaged {
     Refresh-DefenderExclusionsTab
 }
 
+# Finds ZeroHook-managed Defender exclusions whose folder or executable path no longer exists on disk.
+# Skips paths on disconnected/offline drives (e.g. an unplugged external USB SSD) so their exclusions stay safe.
+function Get-StaleManagedDefenderExclusions {
+    param($State)
+    $stale = [System.Collections.Generic.List[object]]::new()
+    $offline = 0
+    if (-not $State -or -not $State.Available) { return [PSCustomObject]@{ Stale = @(); OfflineDrives = 0 } }
+    $checkPath = {
+        param([string]$Kind, [string]$NormPath, [string]$DisplayKind)
+        if ([string]::IsNullOrWhiteSpace($NormPath)) { return }
+        if ($NormPath -notmatch '^[A-Za-z]:\\') { return }
+        $root = [System.IO.Path]::GetPathRoot($NormPath)
+        if ($root -and -not (Test-Path -LiteralPath $root)) {
+            $script:_zhOfflineCount++
+            return
+        }
+        if (-not (Test-Path -LiteralPath $NormPath)) {
+            [void]$stale.Add([PSCustomObject]@{ Kind = $Kind; Value = $NormPath; DisplayKind = $DisplayKind })
+        }
+    }
+    $script:_zhOfflineCount = 0
+    foreach ($p in @($State.Paths | Where-Object { $_.ManagedByZeroHook })) {
+        & $checkPath "Path" $p.Normalized $p.Kind
+    }
+    foreach ($pr in @($State.Processes | Where-Object { $_.ManagedByZeroHook })) {
+        & $checkPath "Process" $pr.Normalized "Process"
+    }
+    $offline = $script:_zhOfflineCount
+    return [PSCustomObject]@{ Stale = $stale.ToArray(); OfflineDrives = $offline }
+}
+
+function Invoke-DefenderCleanStaleManaged {
+    $state = Get-DefenderExclusionState
+    if (-not $state.Available) {
+        Show-DefenderBanner -Message $state.ErrorMessage -Kind Error
+        return
+    }
+    $res = Get-StaleManagedDefenderExclusions -State $state
+    $stale = @($res.Stale)
+    $offNote = if ($res.OfflineDrives -gt 0) { " ($($res.OfflineDrives) exclusion(s) on disconnected drive(s) were left alone.)" } else { "" }
+    if ($stale.Count -eq 0) {
+        Show-DefenderBanner -Message "All ZeroHook Defender exclusions still exist on disk.$offNote" -Kind Info
+        Refresh-DefenderExclusionsTab
+        return
+    }
+    $preview = @($stale | ForEach-Object { "  [$($_.DisplayKind)] $(Get-UserNameDisplayText $_.Value)" })
+    if ($preview.Count -gt 25) { $preview = @($preview | Select-Object -First 25) + "  ... and $($stale.Count - 25) more" }
+    $ok = Show-ZeroHookMessage -Title "Clean Up Uninstalled Games" -Kind Question `
+        -Heading "Remove $($stale.Count) stale ZeroHook Defender exclusion$(if ($stale.Count -ne 1) { 's' })?" `
+        -Text "These folders or game executables were added through ZeroHook and no longer exist on disk:$offNote`n`n$($preview -join "`n")" `
+        -OkText "Remove ($($stale.Count))" -CancelText "Cancel"
+    if (-not $ok) { return }
+
+    $items = @($stale | ForEach-Object { [PSCustomObject]@{ Kind = $_.Kind; Value = $_.Value } })
+    Start-UiProgress -Text "Cleaning up uninstalled Defender exclusions" -Total $items.Count
+    try { $r = Remove-DefenderExclusionList -Items $items -ProgressText "Cleaning up uninstalled Defender exclusions" }
+    finally { Stop-UiProgress }
+    if (-not $r.Available) {
+        Show-DefenderBanner -Message $r.Message -Kind Error
+    } elseif ($r.Errors.Count -gt 0) {
+        Show-DefenderBanner -Message "Removed $($r.Removed) of $($r.Total) stale exclusions. Not removed: $(Join-DefenderErrorTexts $r.Errors)" -Kind Error
+    } else {
+        Show-DefenderBanner -Message "Removed $($r.Removed) stale Windows Defender exclusion$(if ($r.Removed -ne 1) { 's' }) for uninstalled games.$offNote" -Kind Success
+    }
+    Refresh-DefenderExclusionsTab
+}
+
 function Invoke-ToggleSteamFossilize {
     $enabled = [bool]$ChkBlockFossilize.IsChecked
     Set-BlockSteamFossilize -Enabled $enabled
@@ -27909,7 +30900,7 @@ function Get-OptionalCategoryKinds {
     if ($cat.Run -and @($cat.Run).Count -gt 0) { [void]$kinds.Add("RUN") }
     if ($cat.Shortcuts -and @($cat.Shortcuts).Count -gt 0) { [void]$kinds.Add("SHORTCUT") }
     if ($cat.Tasks -and @($cat.Tasks).Count -gt 0) { [void]$kinds.Add("TASK") }
-    if ($Key -eq "TWEAK_NICPOWER" -or @($WindowsPolicyItems | Where-Object { $_.Category -eq $Key -or ($Key -eq "WINDOWS" -and -not $_.Category) }).Count -gt 0) {
+    if ($Key -in @("TWEAK_NICPOWER", "TWEAK_USBSUSPEND", "TWEAK_PCIEASPM") -or @($WindowsPolicyItems | Where-Object { $_.Category -eq $Key -or ($Key -eq "WINDOWS" -and -not $_.Category) }).Count -gt 0) {
         [void]$kinds.Add("REG")
     }
     if ($kinds.Count -eq 0) { return @("SVC", "RUN", "SHORTCUT", "TASK", "REG") }
@@ -28470,7 +31461,7 @@ $ThemeResources
         @{ Head = "AUTO-RUN TURNS ON WITH IT"; Color = "#C084FC"
            Text = "Block Everything also turns on Auto-Run, which re-applies your blocks a minute after every sign-in. Steam and app updates turn some of them back on, and Auto-Run keeps them blocked. Click Auto-Run (above the activity log) to turn it off." },
         @{ Head = "USING RGB LIGHTING? TURN ON RGB PROTECTOR"; Color = "#F472B6"
-           Text = "Block Everything stops your RGB app starting with Windows. RGB protector (the button at the right end of the Block row) then starts it about a minute after you sign in, lets it set your lighting and closes it again. With no RGB app polling your hardware while you play, your 1% lows get a boost." },
+           Text = "Block Everything stops your RGB app starting with Windows. RGB protector (in the More row below the Block checkboxes) then starts it about a minute after you sign in, lets it set your lighting and closes it again. With no RGB app polling your hardware while you play, your 1% lows get a boost." },
         @{ Head = "THEN RESTART WINDOWS"; Color = "#38BDF8"
            Text = "After the restart, check that everything still works: RGB lighting, mouse and keyboard software, controllers." },
         @{ Head = "YOU CAN CLOSE ZEROHOOK"; Color = "#2DD4BF"
@@ -28843,7 +31834,7 @@ function Show-RgbProtectorOffer {
         $ok = Show-ZeroHookMessage -Title "RGB protector - ZeroHook" -Kind Question -Heading "Using RGB lighting? Turn on RGB protector" -Text $text -OkText "Set up RGB protector" -CancelText "Not now"
         Write-DiagnosticLog -Level "INFO" -Source "RGB" -Message "First Block Everything: RGB protector offered for $(if ($apps.Count) { @($apps | ForEach-Object { $_.Key }) -join ', ' } else { 'no app (-ShowAllApps)' }) | $(if ($ok) { 'set up' } else { 'not now' })."
         if (-not $ok) {
-            Add-Log -Badge "[TIP] " -Message "Using RGB lighting? RGB protector, the button at the right end of the Block row, sets it after every sign-in: it starts your RGB apps, lets them set the lighting and closes them again." -BadgeColor "Yellow" -NoScroll -NoDiag
+            Add-Log -Badge "[TIP] " -Message "Using RGB lighting? RGB protector, in the More row below the Block checkboxes, sets it after every sign-in: it starts your RGB apps, lets them set the lighting and closes them again." -BadgeColor "Yellow" -NoScroll -NoDiag
             return
         }
         if ($apps.Count -and @(Get-RgbProtectorSelectedKeys).Count -eq 0) {
@@ -29972,7 +32963,7 @@ $BtnDiagnostics.Add_Click({
     $PopDiagnostics.IsOpen = -not $PopDiagnostics.IsOpen
 })
 # Close the menu before these open a window or a folder (registered before their own handlers, so it runs first)
-foreach ($diagBtn in @($BtnSaveBugReport, $BtnOpenLogs)) {
+foreach ($diagBtn in @($BtnDiagExportProfile, $BtnDiagImportProfile, $BtnSaveBugReport, $BtnOpenLogs)) {
     $diagBtn.Add_Click({ $PopDiagnostics.IsOpen = $false })
 }
 
@@ -30034,6 +33025,28 @@ $ChkStartMenu.Add_Click({
 $BtnDebugMode.Add_Click({ Invoke-UiAction "Toggle debug mode" { Invoke-ToggleDebugMode } })
 $BtnAboutInfo.Add_Click({ Invoke-UiAction "Open guide" { Show-AboutInfoWindow } })
 $BtnFpsCost.Add_Click({ Invoke-UiAction "Open FPS cost" { Show-KeepCostInfoWindow -Owner $Window -PresentGroups @(Get-PresentKeepCostGroups) } })
+$BtnDiagExportProfile.Add_Click({ Invoke-UiAction "Export profile" { Invoke-ExportProfile } })
+$BtnDiagImportProfile.Add_Click({ Invoke-UiAction "Import profile" { Invoke-ImportProfile } })
+$BtnDiagTabHealth.Add_Click({ Invoke-UiAction "Show PC Health Check" -Quiet { Switch-PcDiagSubTab -SubTab "Health" } })
+$BtnDiagTabDpc.Add_Click({ Invoke-UiAction "Show DPC & Latency Check" -Quiet { Switch-PcDiagSubTab -SubTab "Dpc" } })
+$BtnDiagTabMsi.Add_Click({ Invoke-UiAction "Show MSI Mode & Interrupts" -Quiet { Switch-PcDiagSubTab -SubTab "Msi" } })
+$BtnHcRefresh.Add_Click({ Invoke-UiAction "Refresh PC Health Check" -Quiet { Refresh-PcHealthCheckTab } })
+$BtnHcCopy.Add_Click({
+    try {
+        [System.Windows.Clipboard]::SetText((Format-PcHealthCheckText -Items $Script:PcHealthItems))
+        $TxtHcCopyNote.Text = "Copied to clipboard."
+    } catch { $TxtHcCopyNote.Text = "Could not copy." }
+})
+$BtnMsiRefresh.Add_Click({ Invoke-UiAction "Refresh MSI Mode & Interrupts" -Quiet { Refresh-MsiAffinityTab } })
+$BtnMsiCopy.Add_Click({
+    try {
+        [System.Windows.Clipboard]::SetText((Format-MsiInterruptText -Devices $Script:MsiDevices))
+        $TxtMsiNote.Text = "Copied to clipboard."
+    } catch { $TxtMsiNote.Text = "Could not copy." }
+})
+Initialize-DpcLatencyTab
+Switch-PcDiagSubTab -SubTab "Health" -NoLoad
+$BtnRunningApps.Add_Click({ Invoke-UiAction "Show running apps" { Show-DashboardCategory -Filter "LAUNCHERS" } })
 $BtnOverlayStatus.Add_Click({ Invoke-UiAction "Open overlay DLL status" { Show-OverlayStatusWindow } })
 $BtnRefresh.Add_Click({
     Invoke-UiAction "Full rescan" {
@@ -30069,7 +33082,7 @@ $CardVulkan.Add_Click({ Invoke-UiAction "Show Vulkan layers" { Show-DashboardCat
 $BtnReapplyVulkan.Add_Click({ param($s, $e) $e.Handled = $true; Invoke-UiAction "Reapply Vulkan layer block" { Invoke-ReapplyVulkanBlock } })
 $CardServices.Add_Click({ Invoke-UiAction "Show services" { Show-DashboardCategory -Filter "SERVICES" } })
 $CardStartup.Add_Click({ Invoke-UiAction "Show startup items" { Show-DashboardCategory -Filter "STARTUP" } })
-$CardLaunchers.Add_Click({ Invoke-UiAction "Show launchers" { Show-DashboardCategory -Filter "LAUNCHERS" } })
+$CardSettings.Add_Click({ Invoke-UiAction "Show Windows & browser settings" { Show-DashboardCategory -Filter "SETTINGS" } })
 
 $BtnBlockAll.Add_Click({ Invoke-UiAction "Block Everything" { Invoke-BlockEverything } })
 $BtnCustomBlock.Add_Click({ Invoke-UiAction "Exclusions List" { Show-ExclusionsDialog } })
@@ -30362,6 +33375,7 @@ $BtnClearHookLog.Add_Click({
     $Script:HookTimeline.Clear()
     Write-DiagnosticLog -Level "DEBUG" -Source "UI" -Message "Cleared Live DLL Hook log."
 })
+$BtnCopyHookSummary.Add_Click({ Invoke-UiAction "Copy Live DLL Hooks summary" { Invoke-CopyLiveHookSummary } })
 
 $BtnHookExcludeDefender.Add_Click({
     Invoke-UiAction "Exclude selected game in Defender" {
@@ -30414,6 +33428,10 @@ $BtnDefPickRunning.Add_Click({
 
 $BtnDefRemoveManaged.Add_Click({
     Invoke-UiAction "Remove ZeroHook Defender exclusions" { Invoke-DefenderRemoveAllManaged }
+})
+
+$BtnDefCleanStale.Add_Click({
+    Invoke-UiAction "Clean up uninstalled Defender exclusions" { Invoke-DefenderCleanStaleManaged }
 })
 
 $BtnDefRemoveSelected.Add_Click({
@@ -30593,7 +33611,7 @@ function Start-IdleStoreRefresh {
     $Script:IdleStoreTimer.Start()
 }
 
-# The Live DLL Hooks process list and Defender Exclusions tab are filled the first time each tab is opened, not at launch
+# The Live DLL Hooks process list, Defender Exclusions and PC Diagnostics tabs are filled lazily on first open, not at launch
 $Script:HookListLoaded = $false
 $MainTabs.Add_SelectionChanged({
     param($sender, $eventArgs)
@@ -30604,6 +33622,12 @@ $MainTabs.Add_SelectionChanged({
         Invoke-UiAction "Load Windows Defender exclusions" -Quiet {
             Start-UiProgress -Text "Reading Windows Defender exclusions..."
             try { Refresh-DefenderExclusionsTab } finally { Stop-UiProgress }
+        }
+    } elseif ($MainTabs.SelectedIndex -eq 3) {
+        if ($Script:PcDiagActiveSubTab -eq "Health" -and -not $Script:PcHealthTabLoaded) {
+            Invoke-UiAction "Load PC Health Check" -Quiet { Refresh-PcHealthCheckTab }
+        } elseif ($Script:PcDiagActiveSubTab -eq "Msi" -and -not $Script:MsiTabLoaded) {
+            Invoke-UiAction "Load MSI Mode & Interrupts" -Quiet { Refresh-MsiAffinityTab }
         }
     }
 })
@@ -30672,6 +33696,7 @@ $Window.Add_Closing({
         try { Add-Log -Badge "[WAIT] " -Message "ZeroHook closes when the current action is finished (the bar above the log)." -BadgeColor "Yellow" -NoDiag } catch {}
         return
     }
+    Stop-ActiveDpcTrace -SaveEtl $false
     try { Save-MainWindowBounds } catch { Write-DiagnosticSkip -Source "UI" -Context "Save window size" -Target "WindowBounds" -ErrorRecord $_ }
 })
 
@@ -30732,9 +33757,13 @@ $Window.Add_ContentRendered({
         Start-IdleGameModeLog
         Start-TaskbarIdentity
         $Script:LaunchScanRunning = $false
-        # Opened Live DLL Hooks or Defender Exclusions while the launch scan was still running
+        # Opened Live DLL Hooks, Defender Exclusions or PC Diagnostics while the launch scan was still running
         if ($MainTabs.SelectedIndex -eq 1 -and -not $Script:HookListLoaded) { Refresh-HookProcessList }
         if ($MainTabs.SelectedIndex -eq 2 -and -not $Script:DefenderTabLoaded) { Refresh-DefenderExclusionsTab }
+        if ($MainTabs.SelectedIndex -eq 3) {
+            if ($Script:PcDiagActiveSubTab -eq "Health" -and -not $Script:PcHealthTabLoaded) { Refresh-PcHealthCheckTab }
+            elseif ($Script:PcDiagActiveSubTab -eq "Msi" -and -not $Script:MsiTabLoaded) { Refresh-MsiAffinityTab }
+        }
         # First launch ever: recommend every option and Block Everything, unless something is already blocked (an older version was used)
         $alreadyBlocked = $Script:ScanData -and (@($Script:ScanData.Dlls | Where-Object { $_.IsBlocked }).Count -gt 0 -or
                                                   @($Script:ScanData.VulkanLayers | Where-Object { $_.IsDisabled }).Count -gt 0)
